@@ -1,0 +1,144 @@
+"""Local persistence: candles in Parquet, everything else in SQLite."""
+import json
+import sqlite3
+import threading
+import time
+import uuid
+from collections import OrderedDict
+from contextlib import contextmanager
+from pathlib import Path
+
+import pandas as pd
+
+from .aggregate import FIELDS, TIMEFRAMES, BadRequest, aggregate, check_day
+
+SCHEMA = """
+CREATE TABLE IF NOT EXISTS datasets (id TEXT PRIMARY KEY, symbol TEXT, created REAL, info TEXT);
+CREATE TABLE IF NOT EXISTS drawings (symbol TEXT PRIMARY KEY, items TEXT);
+CREATE TABLE IF NOT EXISTS runs (id TEXT PRIMARY KEY, created REAL, summary TEXT, result TEXT);
+"""
+CACHE_SIZE = 12
+
+
+class NotFound(LookupError):
+    pass
+
+
+class Store:
+    def __init__(self, root: Path):
+        self.root = Path(root)
+        (self.root / "candles").mkdir(parents=True, exist_ok=True)
+        self._cache = OrderedDict()
+        self._lock = threading.RLock()
+        with self._db() as db:
+            db.executescript(SCHEMA)
+
+    @contextmanager
+    def _db(self):
+        connection = sqlite3.connect(str(self.root / "app.db"))
+        try:
+            with connection:
+                yield connection
+        finally:
+            connection.close()
+
+    def candle_path(self, dataset_id: str) -> Path:
+        return self.root / "candles" / ("%s.parquet" % dataset_id)
+
+    # datasets
+
+    def add_dataset(self, symbol: str, bars: pd.DataFrame, report: dict) -> dict:
+        dataset_id = uuid.uuid4().hex[:12]
+        info = {"id": dataset_id, "symbol": symbol, "rows": len(bars), "base_seconds": report["base_seconds"],
+                "start": int(bars["time"].iloc[0]), "end": int(bars["time"].iloc[-1]), "report": report}
+        bars.to_parquet(self.candle_path(dataset_id), index=False)
+        with self._db() as db:
+            db.execute("INSERT INTO datasets VALUES (?,?,?,?)", (dataset_id, symbol, time.time(), json.dumps(info)))
+        return info
+
+    def datasets(self) -> list:
+        with self._db() as db:
+            return [json.loads(row[0]) for row in db.execute("SELECT info FROM datasets ORDER BY created")]
+
+    def dataset(self, dataset_id: str) -> dict:
+        with self._db() as db:
+            row = db.execute("SELECT info FROM datasets WHERE id=?", (dataset_id,)).fetchone()
+        if not row:
+            raise NotFound("Dataset tidak ditemukan.")
+        return json.loads(row[0])
+
+    def delete_dataset(self, dataset_id: str):
+        self.dataset(dataset_id)
+        with self._db() as db:
+            db.execute("DELETE FROM datasets WHERE id=?", (dataset_id,))
+        with self._lock:
+            for key in [key for key in self._cache if key[0] == dataset_id]:
+                del self._cache[key]
+        self.candle_path(dataset_id).unlink()
+
+    # candles
+
+    def _cached(self, key, build):
+        with self._lock:
+            if key in self._cache:
+                self._cache.move_to_end(key)
+                return self._cache[key]
+            value = self._cache[key] = build()
+            while len(self._cache) > CACHE_SIZE:
+                self._cache.popitem(last=False)
+            return value
+
+    def base(self, dataset_id: str):
+        def build():
+            frame = pd.read_parquet(self.candle_path(dataset_id))
+            return {field: frame[field].to_numpy() for field in FIELDS}
+
+        self.dataset(dataset_id)
+        return self._cached((dataset_id,), build)
+
+    def candles(self, dataset_id: str, timeframe: str, day_tz: str, day_hour: int):
+        info = self.dataset(dataset_id)
+        if timeframe not in TIMEFRAMES:
+            raise BadRequest("Timeframe tidak dikenal: %s" % timeframe)
+        if TIMEFRAMES[timeframe] < min(info["base_seconds"], TIMEFRAMES["D1"]):
+            raise BadRequest("Data dasar lebih kasar daripada %s." % timeframe)
+        check_day(day_tz, day_hour)
+        return self._cached((dataset_id, timeframe, day_tz, day_hour),
+                            lambda: aggregate(self.base(dataset_id), timeframe, day_tz, day_hour))
+
+    # drawings
+
+    def drawings(self, symbol: str) -> list:
+        with self._db() as db:
+            row = db.execute("SELECT items FROM drawings WHERE symbol=?", (symbol,)).fetchone()
+        return json.loads(row[0]) if row else []
+
+    def save_drawings(self, symbol: str, items: list):
+        with self._db() as db:
+            db.execute("INSERT OR REPLACE INTO drawings VALUES (?,?)", (symbol, json.dumps(items)))
+
+    # backtest runs
+
+    def add_run(self, summary: dict, result: dict) -> str:
+        run_id = uuid.uuid4().hex[:12]
+        summary = dict(summary, id=run_id, created=int(time.time() * 1000))
+        with self._db() as db:
+            db.execute("INSERT INTO runs VALUES (?,?,?,?)",
+                       (run_id, time.time(), json.dumps(summary), json.dumps(result)))
+        return run_id
+
+    def runs(self) -> list:
+        with self._db() as db:
+            return [json.loads(row[0]) for row in db.execute("SELECT summary FROM runs ORDER BY created DESC")]
+
+    def run(self, run_id: str) -> dict:
+        with self._db() as db:
+            row = db.execute("SELECT summary, result FROM runs WHERE id=?", (run_id,)).fetchone()
+        if not row:
+            raise NotFound("Run tidak ditemukan.")
+        return dict(json.loads(row[0]), **json.loads(row[1]))
+
+    def delete_run(self, run_id: str):
+        self.run(run_id)
+        with self._db() as db:
+            db.execute("DELETE FROM runs WHERE id=?", (run_id,))

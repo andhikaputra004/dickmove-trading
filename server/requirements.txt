@@ -1,0 +1,9 @@
+fastapi
+uvicorn
+pandas
+numpy
+pyarrow
+python-multipart
+tzdata
+pytest
+httpx
