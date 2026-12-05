@@ -4,10 +4,10 @@
 
 **Blocked by:** 08: Strategi MA cross ke chart
 
-**Status:** ready-for-agent
+**Status:** done
 
 **User stories:** 28, 29 (lihat `../spec.md`)
 
-- [ ] Equity curve dan drawdown tampil
-- [ ] Net profit, win rate, profit factor, expectancy benar, termasuk kasus tanpa trade atau tanpa loss
-- [ ] Run tersimpan beserta parameter dan bisa dibuka lagi
+- [x] Equity curve dan drawdown tampil
+- [x] Net profit, win rate, profit factor, expectancy benar, termasuk kasus tanpa trade atau tanpa loss
+- [x] Run tersimpan beserta parameter dan bisa dibuka lagi

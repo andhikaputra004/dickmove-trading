@@ -4,11 +4,11 @@
 
 **Blocked by:** 01: Impor CSV sampai tampil di chart
 
-**Status:** ready-for-agent
+**Status:** done
 
 **User stories:** 7-10 (lihat `../spec.md`)
 
-- [ ] Agregasi dari data dasar cocok dengan hitungan manual; gap tidak diisi
-- [ ] Batas hari D1/H4 bisa diatur, default New York 17:00
-- [ ] Histori lama dimuat saat digeser
-- [ ] MA, EMA, RSI, MACD, volume bisa ditambah dan dihapus
+- [x] Agregasi dari data dasar cocok dengan hitungan manual; gap tidak diisi
+- [x] Batas hari D1/H4 bisa diatur, default New York 17:00
+- [x] Histori lama dimuat saat digeser
+- [x] MA, EMA, RSI, MACD, volume bisa ditambah dan dihapus

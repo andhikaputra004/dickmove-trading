@@ -1,0 +1,64 @@
+export interface DrawingPoint { timestamp?: number | null; value?: number | null }
+
+export interface Drawing {
+  id: string
+  name: string
+  points: DrawingPoint[]
+  lock: boolean
+  visible: boolean
+  styles: Record<string, unknown> | null
+  extendData: unknown
+}
+
+const LIMIT = 100
+
+/** The drawings of one symbol with undo/redo. A locked drawing only accepts lock/visibility changes. */
+export class DrawingHistory {
+  private past: Drawing[][] = []
+  private future: Drawing[][] = []
+
+  constructor(public items: Drawing[]) {}
+
+  get canUndo() { return this.past.length > 0 }
+  get canRedo() { return this.future.length > 0 }
+
+  add(drawing: Drawing) {
+    this.commit([...this.items, drawing])
+  }
+
+  update(id: string, change: Partial<Drawing>) {
+    const current = this.items.find((d) => d.id === id)
+    if (!current) return
+    if (current.lock && Object.keys(change).some((key) => key !== 'lock' && key !== 'visible')) return
+    const next = { ...current, ...change }
+    if (JSON.stringify(next) === JSON.stringify(current)) return
+    this.commit(this.items.map((d) => (d.id === id ? next : d)))
+  }
+
+  remove(id: string) {
+    const current = this.items.find((d) => d.id === id)
+    if (!current || current.lock) return
+    this.commit(this.items.filter((d) => d.id !== id))
+  }
+
+  undo() {
+    const previous = this.past.pop()
+    if (!previous) return
+    this.future.push(this.items)
+    this.items = previous
+  }
+
+  redo() {
+    const next = this.future.pop()
+    if (!next) return
+    this.past.push(this.items)
+    this.items = next
+  }
+
+  private commit(items: Drawing[]) {
+    this.past.push(this.items)
+    if (this.past.length > LIMIT) this.past.shift()
+    this.future = []
+    this.items = items
+  }
+}

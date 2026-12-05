@@ -4,11 +4,11 @@
 
 **Blocked by:** 01: Impor CSV sampai tampil di chart
 
-**Status:** ready-for-agent
+**Status:** done
 
 **User stories:** 2-5 (lihat `../spec.md`)
 
-- [ ] Kolom bisa dipetakan dengan pratinjau; volume opsional
-- [ ] Zona waktu sumber dikonversi ke UTC, termasuk pergantian DST
-- [ ] Duplikat, urutan salah, OHLC tidak masuk akal, dan gap dilaporkan
-- [ ] Dataset bisa didaftar dan dihapus
+- [x] Kolom bisa dipetakan dengan pratinjau; volume opsional
+- [x] Zona waktu sumber dikonversi ke UTC, termasuk pergantian DST
+- [x] Duplikat, urutan salah, OHLC tidak masuk akal, dan gap dilaporkan
+- [x] Dataset bisa didaftar dan dihapus

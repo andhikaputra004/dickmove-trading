@@ -4,11 +4,11 @@
 
 **Blocked by:** 05: Drawing dasar tersimpan
 
-**Status:** ready-for-agent
+**Status:** done
 
 **User stories:** 22, 23 (lihat `../spec.md`)
 
-- [ ] Magnet menempel ke O/H/L/C terdekat
-- [ ] Lock mencegah perubahan; hide menyembunyikan tanpa menghapus
-- [ ] Undo/redo untuk buat, ubah, hapus
-- [ ] Warna dan ketebalan tersimpan
+- [x] Magnet menempel ke O/H/L/C terdekat
+- [x] Lock mencegah perubahan; hide menyembunyikan tanpa menghapus
+- [x] Undo/redo untuk buat, ubah, hapus
+- [x] Warna dan ketebalan tersimpan

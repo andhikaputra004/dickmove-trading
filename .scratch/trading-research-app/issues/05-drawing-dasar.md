@@ -4,9 +4,9 @@
 
 **Blocked by:** 03: Timeframe, muat bertahap, indikator
 
-**Status:** ready-for-agent
+**Status:** done
 
 **User stories:** 16, 20, 21 (lihat `../spec.md`)
 
-- [ ] Trend line, garis horizontal, rectangle bisa dibuat, dipilih, digeser, diubah, dihapus
-- [ ] Tersimpan per simbol, tetap di (waktu, harga) yang sama setelah reload dan ganti timeframe
+- [x] Trend line, garis horizontal, rectangle bisa dibuat, dipilih, digeser, diubah, dihapus
+- [x] Tersimpan per simbol, tetap di (waktu, harga) yang sama setelah reload dan ganti timeframe

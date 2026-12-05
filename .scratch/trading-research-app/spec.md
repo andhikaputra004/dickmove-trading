@@ -1,6 +1,6 @@
 # Spec: Aplikasi riset trading pribadi
 
-**Status:** ready-for-agent
+**Status:** implemented
 
 ## Problem Statement
 Saya ingin meriset strategi trading dengan data saya sendiri (utama XAUUSD), dengan chart, replay, dan drawing tools seperti yang saya kenal di TradingView, plus backtest dan script quant yang bisa saya tambahkan sendiri.

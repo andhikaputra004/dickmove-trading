@@ -4,10 +4,10 @@
 
 **Blocked by:** None (can start immediately)
 
-**Status:** ready-for-agent
+**Status:** done
 
 **User stories:** 1, 6 (lihat `../spec.md`)
 
-- [ ] CSV standar tersimpan dan muncul di chart dengan zoom, pan, crosshair
-- [ ] File tidak valid ditolak dengan pesan jelas
-- [ ] Test API dan satu test Playwright berjalan dengan satu perintah; cara menjalankan tercatat di README
+- [x] CSV standar tersimpan dan muncul di chart dengan zoom, pan, crosshair
+- [x] File tidak valid ditolak dengan pesan jelas
+- [x] Test API dan satu test Playwright berjalan dengan satu perintah; cara menjalankan tercatat di README

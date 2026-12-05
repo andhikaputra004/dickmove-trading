@@ -4,12 +4,12 @@
 
 **Blocked by:** 05: Drawing dasar tersimpan
 
-**Status:** ready-for-agent
+**Status:** done
 
 **User stories:** 17-19 (lihat `../spec.md`)
 
-- [ ] Daftar overlay bawaan dicek dan dicatat
-- [ ] Ray, extended, vertikal, parallel channel, Fibonacci
-- [ ] Posisi long/short menampilkan risk-reward
-- [ ] Teks, ukur, brush
-- [ ] Semua yang disimpan (selain ukur) bertahan setelah reload
+- [x] Daftar overlay bawaan dicek dan dicatat
+- [x] Ray, extended, vertikal, parallel channel, Fibonacci
+- [x] Posisi long/short menampilkan risk-reward
+- [x] Teks, ukur, brush
+- [x] Semua yang disimpan (selain ukur) bertahan setelah reload

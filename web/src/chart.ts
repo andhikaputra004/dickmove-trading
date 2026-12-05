@@ -1,0 +1,282 @@
+import { dispose, init, registerIndicator, type Chart, type KLineData, type Overlay, type OverlayEvent, type Period } from 'klinecharts'
+import { api, type Candle, type Day, type IndicatorResult, type Trade } from './api'
+import type { Drawing } from './drawings'
+import { registerCustomOverlays } from './overlays'
+
+registerCustomOverlays()
+
+export const TIMEFRAMES: Record<string, { seconds: number; period: Period }> = {
+  M1: { seconds: 60, period: { type: 'minute', span: 1 } },
+  M5: { seconds: 300, period: { type: 'minute', span: 5 } },
+  M15: { seconds: 900, period: { type: 'minute', span: 15 } },
+  M30: { seconds: 1800, period: { type: 'minute', span: 30 } },
+  H1: { seconds: 3600, period: { type: 'hour', span: 1 } },
+  H4: { seconds: 14400, period: { type: 'hour', span: 4 } },
+  D1: { seconds: 86400, period: { type: 'day', span: 1 } },
+}
+
+export const BUILTIN_INDICATORS = ['MA', 'EMA', 'VOL', 'RSI', 'MACD']
+const ON_CANDLES = ['MA', 'EMA']
+const PAGE = 1000
+const MAX_TRADE_MARKS = 500
+
+export interface View extends Day {
+  datasetId: string
+  symbol: string
+  timeframe: string
+  /** replay position; null when not replaying */
+  cursor: number | null
+  /** jump to this moment in history */
+  anchor: number | null
+}
+
+export interface ChartEvents {
+  onError: (error: Error) => void
+  onData: () => void
+}
+
+export interface DrawingEvents {
+  onDrawn: (drawing: Drawing) => void
+  onMoved: (id: string, points: Drawing['points']) => void
+  onSelect: (id: string | null) => void
+}
+
+export type Magnet = 'normal' | 'weak_magnet' | 'strong_magnet'
+
+const pointsOf = (overlay: Overlay) => overlay.points.map(({ timestamp, value }) => ({ timestamp: timestamp ?? null, value: value ?? null }))
+const overlayPoints = (points: Drawing['points']) =>
+  points.map((p) => ({ ...(p.timestamp != null && { timestamp: p.timestamp }), ...(p.value != null && { value: p.value }) }))
+
+export function precisionOf(candles: Candle[]) {
+  let digits = 2
+  for (const { close } of candles.slice(-200)) {
+    const text = String(close)
+    const dot = text.indexOf('.')
+    if (dot >= 0) digits = Math.max(digits, Math.min(5, text.length - dot - 1))
+  }
+  return digits
+}
+
+const scriptValues = new Map<string, Map<number, Record<string, number>>>()
+
+export class ChartController {
+  readonly chart: Chart
+  private view: View | null = null
+  private generation = 0
+  private push: ((bar: KLineData) => void) | null = null
+  private pending: string | null = null
+  private builtins = new Map<string, string>()
+  private scripts = new Map<string, { id: string | null; version: number }>()
+  private trades: Trade[] = []
+  magnet: Magnet = 'normal'
+  private drawingEvents: DrawingEvents | null = null
+
+  constructor(private container: HTMLElement, private events: ChartEvents) {
+    this.chart = init(container, { styles: 'dark', timezone: 'Etc/UTC' })!
+    this.chart.setDataLoader({
+      getBars: async ({ type, timestamp, callback }) => {
+        const view = this.view
+        if (!view) return callback([], false)
+        // Every full (re)load supersedes whatever is still in flight. The library decides how many it starts.
+        if (type === 'init') this.generation++
+        const generation = this.generation
+        const seconds = TIMEFRAMES[view.timeframe].seconds
+        const replaying = view.cursor !== null
+        try {
+          const page = await api.candles(view.datasetId, {
+            timeframe: view.timeframe, day_tz: view.day_tz, day_hour: view.day_hour, limit: PAGE, until: view.cursor,
+            before: type === 'forward' ? timestamp! : type === 'init' && view.anchor !== null ? view.anchor + 200 * seconds * 1000 : undefined,
+            after: type === 'backward' ? timestamp! : undefined,
+          })
+          if (generation !== this.generation) return
+          callback(page.candles, { forward: page.has_older, backward: !replaying && page.has_newer })
+          if (type === 'init' && view.anchor !== null) this.chart.scrollToTimestamp(view.anchor)
+          this.renderTrades()
+          this.events.onData()
+        } catch (error) {
+          if (generation !== this.generation) return
+          callback([], false)
+          this.events.onError(error as Error)
+        }
+      },
+      subscribeBar: ({ callback }) => { this.push = callback },
+      unsubscribeBar: () => { this.push = null },
+    })
+  }
+
+  destroy() {
+    this.generation++
+    dispose(this.container)
+  }
+
+  show(view: View, precision: number) {
+    this.view = view
+    // setSymbol always reloads; setPeriod only when the period differs.
+    this.chart.setSymbol({ ticker: view.symbol, pricePrecision: precision, volumePrecision: 0 })
+    this.chart.setPeriod(TIMEFRAMES[view.timeframe].period)
+  }
+
+  /** Move the replay cursor without reloading: update the open candle and append new ones. */
+  advance(cursor: number, candles: Candle[]) {
+    if (!this.view) return
+    this.view.cursor = cursor
+    for (const candle of candles) this.push?.({ ...candle })
+    this.renderTrades()
+    this.events.onData()
+  }
+
+  range() {
+    const data = this.chart.getDataList()
+    return data.length ? { first: data[0].timestamp, last: data[data.length - 1].timestamp } : null
+  }
+
+  /** Newest candle currently in view. */
+  visibleLast() {
+    const data = this.chart.getDataList()
+    return data[Math.min(data.length, this.chart.getVisibleRange().to) - 1]?.timestamp ?? null
+  }
+
+  /** Candle timestamp under a horizontal pixel position inside the container. */
+  timestampAt(clientX: number) {
+    const x = clientX - this.container.getBoundingClientRect().left
+    const [point] = this.chart.convertFromPixel([{ x }], { paneId: 'candle_pane' }) as { dataIndex?: number }[]
+    const data = this.chart.getDataList()
+    const index = Math.max(0, Math.min(data.length - 1, point.dataIndex ?? data.length - 1))
+    return data[index]?.timestamp ?? null
+  }
+
+  // indicators
+
+  toggleBuiltin(name: string, on: boolean) {
+    const id = this.builtins.get(name)
+    if (!on && id) {
+      this.chart.removeIndicator({ id })
+      this.builtins.delete(name)
+    } else if (on && !id) {
+      const created = ON_CANDLES.includes(name)
+        ? this.chart.createIndicator({ name, paneId: 'candle_pane' }, true)
+        : this.chart.createIndicator({ name })
+      if (created) this.builtins.set(name, created)
+    }
+  }
+
+  setScript(name: string, result: IndicatorResult) {
+    const key = `py:${name}`
+    const keys = Object.keys(result.series)
+    const values = new Map<number, Record<string, number>>()
+    result.timestamps.forEach((timestamp, index) => {
+      const row: Record<string, number> = {}
+      for (const series of keys) {
+        const value = result.series[series][index]
+        if (value !== null) row[series] = value
+      }
+      values.set(timestamp, row)
+    })
+    scriptValues.set(key, values)
+    const current = this.scripts.get(name)
+    if (current?.id) {
+      current.version++
+      this.chart.overrideIndicator({ id: current.id, name: key, extendData: current.version })
+      return
+    }
+    const main = result.pane === 'main'
+    registerIndicator({
+      name: key, shortName: name, series: main ? 'price' : 'normal', precision: this.chart.getSymbol()?.pricePrecision ?? 2,
+      figures: keys.map((series) => ({ key: series, title: `${series}: `, type: 'line' })),
+      shouldUpdate: (previous, next) => previous.extendData !== next.extendData,
+      calc: (data) => data.map((bar) => scriptValues.get(key)?.get(bar.timestamp) ?? {}),
+    })
+    const create = { name: key, extendData: 0, ...(main && { paneId: 'candle_pane' }) }
+    this.scripts.set(name, { id: this.chart.createIndicator(create, main), version: 0 })
+  }
+
+  removeScript(name: string) {
+    const current = this.scripts.get(name)
+    if (current?.id) this.chart.removeIndicator({ id: current.id })
+    this.scripts.delete(name)
+  }
+
+  // drawings
+
+  private overlayEvents() {
+    const keep = (event: OverlayEvent<unknown>) => (event as { preventDefault?: () => void }).preventDefault?.()
+    return {
+      onSelected: (event: OverlayEvent<unknown>) => this.drawingEvents?.onSelect(event.overlay.id),
+      onDeselected: () => this.drawingEvents?.onSelect(null),
+      // The library deletes on right click by default; deleting goes through the toolbar so it can be undone.
+      onRightClick: keep,
+      onPressedMoveEnd: (event: OverlayEvent<unknown>) => this.drawingEvents?.onMoved(event.overlay.id, pointsOf(event.overlay)),
+    }
+  }
+
+  renderDrawings(drawings: Drawing[], events: DrawingEvents) {
+    this.drawingEvents = events
+    this.cancelDrawing()
+    this.chart.removeOverlay({ groupId: 'user' })
+    for (const drawing of drawings) {
+      this.chart.createOverlay({
+        id: drawing.id, name: drawing.name, groupId: 'user', points: overlayPoints(drawing.points), lock: drawing.lock,
+        visible: drawing.visible, mode: this.magnet, extendData: drawing.extendData, ...(drawing.styles && { styles: drawing.styles }),
+        ...this.overlayEvents(),
+      })
+    }
+  }
+
+  /** Let the user place a new drawing. Measurements are temporary and never reported. */
+  startDrawing(name: string, extendData: unknown, styles: Drawing['styles'], done: () => void) {
+    this.cancelDrawing()
+    this.chart.removeOverlay({ groupId: 'measure' })
+    const temporary = name === 'measure'
+    const id = crypto.randomUUID()
+    this.pending = id
+    this.chart.createOverlay({
+      id, name, groupId: temporary ? 'measure' : 'user', mode: this.magnet, extendData, ...(styles && { styles }),
+      ...(!temporary && this.overlayEvents()),
+      onDrawEnd: (event: OverlayEvent<unknown>) => {
+        this.pending = null
+        if (!temporary) {
+          this.drawingEvents?.onDrawn({ id, name, points: pointsOf(event.overlay), lock: false, visible: true, styles, extendData })
+        }
+        done()
+      },
+    })
+  }
+
+  cancelDrawing() {
+    if (this.pending) this.chart.removeOverlay({ id: this.pending })
+    this.pending = null
+  }
+
+  clearMeasure() {
+    this.chart.removeOverlay({ groupId: 'measure' })
+  }
+
+  setMagnet(magnet: Magnet) {
+    this.magnet = magnet
+    for (const overlay of this.chart.getOverlays({ groupId: 'user' })) this.chart.overrideOverlay({ id: overlay.id, mode: magnet })
+  }
+
+  // backtest trades
+
+  setTrades(trades: Trade[]) {
+    this.trades = trades
+    this.renderTrades()
+  }
+
+  /** Marks only for trades inside the loaded candles (and never beyond the replay position). */
+  private renderTrades() {
+    this.chart.removeOverlay({ groupId: 'trades' })
+    const range = this.range()
+    if (!range || !this.view) return
+    const until = this.view.cursor ?? Infinity
+    const end = range.last + TIMEFRAMES[this.view.timeframe].seconds * 1000
+    const visible = this.trades.filter((t) => t.exit_time >= range.first && t.entry_time < end && t.exit_time <= until)
+    for (const trade of visible.slice(-MAX_TRADE_MARKS)) {
+      this.chart.createOverlay({
+        name: 'tradeMark', groupId: 'trades', lock: true,
+        points: [{ timestamp: trade.entry_time, value: trade.entry_price }, { timestamp: trade.exit_time, value: trade.exit_price }],
+        extendData: { win: trade.pnl > 0, side: trade.side, text: `${trade.pnl > 0 ? '+' : ''}${trade.pnl.toFixed(2)}` },
+      })
+    }
+  }
+}

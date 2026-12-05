@@ -4,11 +4,11 @@
 
 **Blocked by:** 03: Timeframe, muat bertahap, indikator
 
-**Status:** ready-for-agent
+**Status:** done
 
 **User stories:** 24, 25, 33 (lihat `../spec.md`)
 
-- [ ] Pilih strategi contoh, dataset, timeframe, rentang, lalu jalankan
-- [ ] Order market terisi di open bar berikutnya
-- [ ] Daftar trade dan penanda entry/exit tampil
-- [ ] Test anti-lookahead lulus
+- [x] Pilih strategi contoh, dataset, timeframe, rentang, lalu jalankan
+- [x] Order market terisi di open bar berikutnya
+- [x] Daftar trade dan penanda entry/exit tampil
+- [x] Test anti-lookahead lulus

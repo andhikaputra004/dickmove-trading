@@ -4,11 +4,11 @@
 
 **Blocked by:** 03: Timeframe, muat bertahap, indikator
 
-**Status:** ready-for-agent
+**Status:** done
 
 **User stories:** 11-15 (lihat `../spec.md`)
 
-- [ ] Pilih candle awal, play, pause, step, kecepatan, keluar
-- [ ] Server tidak mengirim data sesudah posisi replay
-- [ ] Ganti timeframe mempertahankan posisi; candle besar tampil parsial
-- [ ] Indikator hanya memakai data sampai posisi
+- [x] Pilih candle awal, play, pause, step, kecepatan, keluar
+- [x] Server tidak mengirim data sesudah posisi replay
+- [x] Ganti timeframe mempertahankan posisi; candle besar tampil parsial
+- [x] Indikator hanya memakai data sampai posisi

@@ -4,12 +4,12 @@
 
 **Blocked by:** 08: Strategi MA cross ke chart
 
-**Status:** ready-for-agent
+**Status:** done
 
 **User stories:** 30-32 (lihat `../spec.md`)
 
-- [ ] File baru di folder strategi/indikator muncul di UI
-- [ ] Indikator Python tergambar di chart, termasuk benar saat replay bila replay tersedia
-- [ ] Parameter bisa diubah dari UI
-- [ ] Error dan timeout tampil, server tetap hidup
-- [ ] README menyatakan script bukan sandbox keamanan
+- [x] File baru di folder strategi/indikator muncul di UI
+- [x] Indikator Python tergambar di chart, termasuk benar saat replay bila replay tersedia
+- [x] Parameter bisa diubah dari UI
+- [x] Error dan timeout tampil, server tetap hidup
+- [x] README menyatakan script bukan sandbox keamanan
