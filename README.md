@@ -66,6 +66,8 @@ Dihitung pada candle yang sedang dimuat ditambah 1000 candle pemanasan. Saat rep
 - **Script bukan sandbox keamanan.** Script berjalan di proses terpisah dengan timeout (`SCRIPT_TIMEOUT`, default 300 detik), tetapi punya akses penuh ke komputer Anda. Baca script orang lain sebelum menjalankannya.
 - PnL mengasumsikan mata uang kuotasi sama dengan mata uang akun (USD untuk XAUUSD, GBPUSD, AUDUSD).
 - Tidak ada simulasi margin: equity bisa minus tanpa margin call.
-- Gambar yang titiknya lebih tua daripada histori yang sudah dimuat bisa tampak bergeser sampai histori itu dimuat (geser chart ke kiri). Jangan menggeser gambar dalam keadaan itu.
-- Di timeframe besar, titik gambar menempel ke candle timeframe tersebut; menggeser gambar di sana menyimpan posisi yang sudah menempel.
+- Chart memuat histori mundur sampai titik gambar tertua, maksimal 50.000 candle. Gambar yang lebih tua dari itu bisa tampak bergeser dan terkunci sampai histori dimuat (geser chart ke kiri).
+- Di timeframe besar, gambar menempel ke candle timeframe tersebut. Titik yang tidak berpindah candle tetap menyimpan waktu aslinya.
+- Warna dan ketebalan berlaku untuk garis, bentuk, dan teks; kotak posisi long/short selalu merah/hijau.
+- Risiko per trade hanya berlaku untuk order yang punya SL (`ma_cross`: isi `stop_distance`); selain itu dipakai lot tetap dan jumlahnya ditampilkan.
 - Waktu di chart ditampilkan dalam UTC.

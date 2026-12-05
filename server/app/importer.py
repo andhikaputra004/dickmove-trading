@@ -25,6 +25,7 @@ DATETIME_FORMATS = (
     "%d.%m.%Y %H:%M:%S.%f", "%Y%m%d %H%M%S", "%Y%m%d %H:%M:%S",
 )
 DATE_PATTERN = re.compile(r"^\d{4}[.\-/]?\d{2}[.\-/]?\d{2}$|^\d{2}[./]\d{2}[./]\d{4}$")
+OFFSET_PATTERN = re.compile(r"\d{2}:\d{2}.*(Z|[+-]\d{2}:?\d{2})$")
 TIME_PATTERN = re.compile(r"^\d{2}:\d{2}(:\d{2})?$|^\d{6}$")
 
 
@@ -107,7 +108,8 @@ def _parse_times(text: pd.Series, fmt: Optional[str], has_header: bool) -> pd.Se
                 continue
         fmt = fmt or "ISO8601"
     try:
-        parsed = pd.to_datetime(text, format=fmt, errors="coerce")
+        # Values carrying their own offset are converted to UTC right away (offsets may differ per row).
+        parsed = pd.to_datetime(text, format=fmt, errors="coerce", utc=bool(OFFSET_PATTERN.search(text.iloc[0])))
     except ValueError as error:
         raise ImportFailed("Kolom waktu tidak bisa dibaca: %s" % error)
     return _checked(parsed, text, has_header)
@@ -130,7 +132,9 @@ def _to_utc_ms(times: pd.Series, timezone: str) -> np.ndarray:
             ZoneInfo(zone)
         except Exception:
             raise ImportFailed("Zona waktu tidak dikenal: %s" % timezone)
-        times = (times - shift).dt.tz_localize(zone, ambiguous=np.ones(len(times), dtype=bool), nonexistent="shift_forward")
+        # In the repeated hour when summer time ends, the second time a wall clock value appears is winter time.
+        times = times - shift
+        times = times.dt.tz_localize(zone, ambiguous=(~times.duplicated()).to_numpy(), nonexistent="shift_forward")
     utc = times.dt.tz_convert("UTC").dt.tz_localize(None)
     return utc.to_numpy().astype("datetime64[ms]").astype("int64")
 
@@ -187,7 +191,7 @@ def _clean(bars: pd.DataFrame):
 
     times = bars["time"].to_numpy()
     steps = np.diff(times)
-    base = int(steps.min()) if len(steps) else 60_000
+    base = _base_step(steps)
     gap_at = np.flatnonzero(steps > base)
     largest = gap_at[np.argsort(steps[gap_at])[::-1][:10]]
     report = {
@@ -201,6 +205,15 @@ def _clean(bars: pd.DataFrame):
         "dense_from": _dense_from(times, steps, base),
     }
     return bars, report
+
+
+def _base_step(steps) -> int:
+    """Smallest bar spacing that really occurs, ignoring a few stray rows in large files."""
+    if not len(steps):
+        return 60_000
+    values, counts = np.unique(steps, return_counts=True)
+    common = values[counts >= max(1, len(steps) // 1000)]
+    return int(common[0] if len(common) else values[counts.argmax()])
 
 
 def _dense_from(times, steps, base) -> int:

@@ -215,3 +215,34 @@ test('a drawing can be moved, restyled and locked; the magnet snaps to a candle 
   const prices = [candle.open, candle.high, candle.low, candle.close]
   expect(Math.min(...prices.map((p) => Math.abs(p - line.points[0].value)))).toBeLessThan(0.005)
 })
+
+test('switching timeframe while replay is playing keeps the position and never shows the future', async ({ page }) => {
+  await page.request.put('/api/drawings/TEST', { data: [] })
+  await open(page, 'M5')
+  await page.getByRole('button', { name: 'Replay', exact: true }).click()
+  await clickChart(page, 0.3, 0.4)
+  await page.getByLabel('Kecepatan').selectOption('10')
+  await page.getByRole('button', { name: 'Play', exact: true }).click()
+  await page.waitForTimeout(450)
+  await page.getByRole('button', { name: 'M1', exact: true }).click()
+  await page.waitForTimeout(600)
+  const position = await cursorTime(page)
+  await expect.poll(() => lastOnChart(page)).toBe(position)
+  await page.getByRole('button', { name: 'Step' }).click()
+  await expect.poll(() => cursorTime(page)).toBe(position + 60_000)
+  await expect.poll(() => lastOnChart(page)).toBe(position + 60_000)
+})
+
+test('an old drawing makes the chart load history back to it', async ({ page }) => {
+  const long = ['time,open,high,low,close,volume', ...Array.from({ length: 3000 }, (_, i) =>
+    `${new Date(START + i * 60_000).toISOString().slice(0, 16).replace('T', ' ')},10,11,9,10,1`)].join('\n')
+  const imported = await page.request.post('/api/datasets', { multipart: { symbol: 'LONG', file: { name: 'long.csv', mimeType: 'text/csv', buffer: Buffer.from(long) } } })
+  const { id } = await imported.json()
+  await page.request.put('/api/drawings/LONG', { data: [{ id: 'old', name: 'segment', points: [{ timestamp: START + 60_000, value: 10 }, { timestamp: START + 120_000, value: 11 }] }] })
+  await page.addInitScript((dataset) => { localStorage.setItem('dataset', JSON.stringify(dataset)); localStorage.setItem('timeframe', '"M1"') }, id)
+  const reached = page.waitForResponse((r) => r.url().includes(`/${id}/candles`) && r.url().includes('since='))
+  await page.goto('/')
+  const { candles } = await (await reached).json()
+  expect(candles[0].timestamp).toBeLessThanOrEqual(START + 60_000)
+  await page.request.delete(`/api/datasets/${id}`)
+})

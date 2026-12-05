@@ -1,6 +1,6 @@
 import { dispose, init, registerIndicator, type Chart, type KLineData, type Overlay, type OverlayEvent, type Period } from 'klinecharts'
 import { api, type Candle, type Day, type IndicatorResult, type Trade } from './api'
-import type { Drawing } from './drawings'
+import { keepTimes, type Drawing } from './drawings'
 import { registerCustomOverlays } from './overlays'
 
 registerCustomOverlays()
@@ -70,6 +70,8 @@ export class ChartController {
   private trades: Trade[] = []
   magnet: Magnet = 'normal'
   private drawingEvents: DrawingEvents | null = null
+  private drawings: Drawing[] = []
+  private reachedBack = false
 
   constructor(private container: HTMLElement, private events: ChartEvents) {
     this.chart = init(container, { styles: 'dark', timezone: 'Etc/UTC' })!
@@ -85,14 +87,17 @@ export class ChartController {
         try {
           const page = await api.candles(view.datasetId, {
             timeframe: view.timeframe, day_tz: view.day_tz, day_hour: view.day_hour, limit: PAGE, until: view.cursor,
+            since: type === 'init' && view.anchor === null ? this.oldestPoint() ?? undefined : undefined,
             before: type === 'forward' ? timestamp! : type === 'init' && view.anchor !== null ? view.anchor + 200 * seconds * 1000 : undefined,
             after: type === 'backward' ? timestamp! : undefined,
           })
           if (generation !== this.generation) return
           callback(page.candles, { forward: page.has_older, backward: !replaying && page.has_newer })
           if (type === 'init' && view.anchor !== null) this.chart.scrollToTimestamp(view.anchor)
+          this.guardDrawings()
           this.renderTrades()
           this.events.onData()
+          if (type === 'init') this.reachBack()
         } catch (error) {
           if (generation !== this.generation) return
           callback([], false)
@@ -110,17 +115,24 @@ export class ChartController {
   }
 
   show(view: View, precision: number) {
+    this.reachedBack = false
     this.view = view
+    // Values computed for the previous view must not stay on screen: they may include the future of a replay.
+    for (const [name, script] of this.scripts) {
+      scriptValues.get(`py:${name}`)?.clear()
+      if (script.id) this.chart.overrideIndicator({ id: script.id, name: `py:${name}`, extendData: ++script.version })
+    }
     // setSymbol always reloads; setPeriod only when the period differs.
     this.chart.setSymbol({ ticker: view.symbol, pricePrecision: precision, volumePrecision: 0 })
     this.chart.setPeriod(TIMEFRAMES[view.timeframe].period)
   }
 
   /** Move the replay cursor without reloading: update the open candle and append new ones. */
-  advance(cursor: number, candles: Candle[]) {
-    if (!this.view) return
-    this.view.cursor = cursor
-    for (const candle of candles) this.push?.({ ...candle })
+  advance(view: View, cursor: number, candles: Candle[]) {
+    view.cursor = cursor
+    if (this.view !== view) return // a reload is being prepared and will start from the new cursor
+    if (!this.push) return this.chart.resetData() // still loading: load again up to the new cursor
+    for (const candle of candles) this.push({ ...candle })
     this.renderTrades()
     this.events.onData()
   }
@@ -205,12 +217,54 @@ export class ChartController {
       onDeselected: () => this.drawingEvents?.onSelect(null),
       // The library deletes on right click by default; deleting goes through the toolbar so it can be undone.
       onRightClick: keep,
-      onPressedMoveEnd: (event: OverlayEvent<unknown>) => this.drawingEvents?.onMoved(event.overlay.id, pointsOf(event.overlay)),
+      onPressedMoveEnd: (event: OverlayEvent<unknown>) => this.moved(event.overlay),
     }
+  }
+
+  /** Earliest time any drawing refers to, so the first page can reach back to it. */
+  private oldestPoint() {
+    const times = this.drawings.flatMap((d) => d.points.map((p) => p.timestamp)).filter((t): t is number => t != null)
+    return times.length ? Math.min(...times) : null
+  }
+
+  /** Reload once per view if a drawing is older than the first page (data and drawings arrive in any order). */
+  private reachBack() {
+    const first = this.range()?.first
+    const oldest = this.oldestPoint()
+    if (!this.view || this.view.anchor !== null || this.reachedBack || first === undefined || oldest === null || oldest >= first) return
+    this.reachedBack = true
+    this.chart.resetData()
+  }
+
+  /** Drawings reaching before the loaded history are shown but locked: moving them would save wrong times. */
+  private guardDrawings() {
+    const first = this.range()?.first
+    if (first === undefined) return
+    for (const drawing of this.drawings) {
+      const outside = drawing.points.some((p) => p.timestamp != null && p.timestamp < first)
+      this.chart.overrideOverlay({ id: drawing.id, lock: drawing.lock || outside })
+    }
+  }
+
+  private snap = (timestamp: number) => {
+    const filter = { paneId: 'candle_pane' }
+    const pixel = this.chart.convertToPixel({ timestamp, value: 0 }, filter) as { x: number }
+    const [point] = this.chart.convertFromPixel([{ x: pixel.x }], filter) as { timestamp: number }[]
+    return point.timestamp
+  }
+
+  private moved(overlay: Overlay) {
+    const before = this.drawings.find((d) => d.id === overlay.id)?.points ?? []
+    // brush strokes are stored with sub-candle precision already
+    const after = overlay.name === 'brush' ? pointsOf(overlay) : keepTimes(before, pointsOf(overlay), this.snap)
+    this.drawings = this.drawings.map((d) => (d.id === overlay.id ? { ...d, points: after } : d))
+    this.drawingEvents?.onMoved(overlay.id, after)
   }
 
   renderDrawings(drawings: Drawing[], events: DrawingEvents) {
     this.drawingEvents = events
+    this.drawings = drawings
+    this.reachBack()
     this.cancelDrawing()
     this.chart.removeOverlay({ groupId: 'user' })
     for (const drawing of drawings) {
@@ -220,6 +274,7 @@ export class ChartController {
         ...this.overlayEvents(),
       })
     }
+    this.guardDrawings()
   }
 
   /** Let the user place a new drawing. Measurements are temporary and never reported. */
@@ -235,7 +290,9 @@ export class ChartController {
       onDrawEnd: (event: OverlayEvent<unknown>) => {
         this.pending = null
         if (!temporary) {
-          this.drawingEvents?.onDrawn({ id, name, points: pointsOf(event.overlay), lock: false, visible: true, styles, extendData })
+          const drawing = { id, name, points: pointsOf(event.overlay), lock: false, visible: true, styles, extendData }
+          this.drawings = [...this.drawings, drawing]
+          this.drawingEvents?.onDrawn(drawing)
         }
         done()
       },

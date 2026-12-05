@@ -1,7 +1,9 @@
 """HTTP API of the local trading research app."""
 import json
+import re
 from pathlib import Path
 from typing import Any, List, Optional
+from urllib.parse import urlsplit
 
 import numpy as np
 from fastapi import FastAPI, File, Form, HTTPException, UploadFile
@@ -15,6 +17,7 @@ from .aggregate import BadRequest, to_candles, truncated
 from .backtest import DEFAULT_CONFIG
 from .storage import NotFound, Store
 
+LOOPBACK = ["127.0.0.1", "localhost", "testserver"]
 DAY_TZ = "America/New_York"
 DAY_HOUR = 17
 
@@ -61,7 +64,15 @@ def create_app(data_dir, strategies_dir, indicators_dir, script_timeout: float =
     store = Store(Path(data_dir))
     app = FastAPI(title="Trading research")
     # Only answer to loopback names, so a web page cannot reach this server through DNS rebinding.
-    app.add_middleware(TrustedHostMiddleware, allowed_hosts=["127.0.0.1", "localhost", "testserver"])
+    app.add_middleware(TrustedHostMiddleware, allowed_hosts=LOOPBACK)
+
+    @app.middleware("http")
+    async def same_machine_origin(request, call_next):
+        # Browsers send Origin on cross-site form posts, which need no preflight.
+        origin = request.headers.get("origin")
+        if request.method not in ("GET", "HEAD") and origin and urlsplit(origin).hostname not in LOOPBACK:
+            return JSONResponse({"detail": "Permintaan dari situs lain ditolak."}, status_code=403)
+        return await call_next(request)
 
     for error, status in ((NotFound, 404), (BadRequest, 400), (importer.ImportFailed, 400)):
         def handler(_request, exc, status=status):
@@ -76,7 +87,7 @@ def create_app(data_dir, strategies_dir, indicators_dir, script_timeout: float =
     @app.post("/api/datasets")
     def add_dataset(file: UploadFile = File(...), symbol: str = Form(...), timezone: str = Form("UTC"),
                     mapping: Optional[str] = Form(None)):
-        symbol = symbol.strip().upper()
+        symbol = re.sub(r"[^A-Z0-9._-]", "", symbol.upper()).strip(".")
         if not symbol:
             raise HTTPException(400, "Simbol wajib diisi.")
         try:
@@ -97,7 +108,7 @@ def create_app(data_dir, strategies_dir, indicators_dir, script_timeout: float =
 
     @app.get("/api/datasets/{dataset_id}/candles")
     def candles(dataset_id: str, timeframe: str, limit: int = 1000, before: Optional[int] = None,
-                until: Optional[int] = None, after: Optional[int] = None,
+                until: Optional[int] = None, after: Optional[int] = None, since: Optional[int] = None,
                 day_tz: str = DAY_TZ, day_hour: int = DAY_HOUR):
         full = store.candles(dataset_id, timeframe, day_tz, day_hour)
         bars = truncated(store.base(dataset_id), full, until, timeframe, day_tz, day_hour)
@@ -108,6 +119,9 @@ def create_app(data_dir, strategies_dir, indicators_dir, script_timeout: float =
         else:
             stop = total if before is None else int(np.searchsorted(bars["time"], before, side="left"))
             start = max(0, stop - size)
+            if since is not None:  # reach further back (bounded), e.g. to show old drawings in the right place
+                wanted = max(0, int(np.searchsorted(bars["time"], since, side="right")) - 1)
+                start = max(min(start, wanted), stop - 50_000, 0)
         return {"candles": to_candles(bars, start, stop), "has_older": start > 0, "has_newer": stop < total}
 
     @app.get("/api/datasets/{dataset_id}/replay/step")
@@ -161,7 +175,8 @@ def create_app(data_dir, strategies_dir, indicators_dir, script_timeout: float =
     def backtest(request: BacktestRequest):
         path = scripts.find(folders["strategies"], request.strategy)
         bad = [key for key, value in request.config.items()
-               if key not in DEFAULT_CONFIG or not isinstance(value, (int, float)) or value < 0]
+               if key not in DEFAULT_CONFIG or not isinstance(value, (int, float)) or value < 0
+               or (value == 0 and key in ("capital", "contract_size"))]
         if bad:
             raise HTTPException(400, "Pengaturan tidak valid: %s" % ", ".join(bad))
         result = scripts.execute(job("backtest", path, request), script_timeout)

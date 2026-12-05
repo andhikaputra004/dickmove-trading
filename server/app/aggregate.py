@@ -44,8 +44,10 @@ def aggregate(base: Bars, timeframe: str, day_tz: str = "America/New_York", day_
         local = local.tz_localize(None).to_numpy().astype("datetime64[ms]").astype("int64")
         keys = (local - day_hour * HOUR) // size
         first = np.flatnonzero(np.r_[True, keys[1:] != keys[:-1]])
-        offsets = local[first] - times[first]
-        starts = keys[first] * size + day_hour * HOUR - offsets
+        # The offset in force at the boundary itself, which may differ from the one at the first bar.
+        opens = pd.DatetimeIndex((keys[first] * size + day_hour * HOUR).astype("datetime64[ms]"))
+        opens = opens.tz_localize(day_tz, ambiguous=np.ones(len(opens), dtype=bool), nonexistent="shift_forward")
+        starts = opens.tz_convert("UTC").tz_localize(None).to_numpy().astype("datetime64[ms]").astype("int64")
     last = np.r_[first[1:], len(times)] - 1
     return {
         "time": starts,

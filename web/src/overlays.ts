@@ -41,7 +41,8 @@ function position(side: 'long' | 'short'): OverlayTemplate {
 
 const textNote: OverlayTemplate = {
   ...base, name: 'textNote', totalStep: 2,
-  createPointFigures: ({ coordinates: [a], overlay }) => (a ? [label(a.x, a.y, String(overlay.extendData || 'Catatan'))] : []),
+  createPointFigures: ({ coordinates: [a], overlay }) =>
+    a ? [label(a.x, a.y, String(overlay.extendData || 'Catatan'), (overlay.styles?.line?.color as string | undefined) ?? undefined)] : [],
 }
 
 const measure: OverlayTemplate = {

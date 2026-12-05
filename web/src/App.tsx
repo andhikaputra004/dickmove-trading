@@ -3,6 +3,7 @@ import { api, type Dataset, type Day, type Run } from './api'
 import { BacktestPanel } from './BacktestPanel'
 import { BUILTIN_INDICATORS, ChartController, precisionOf, TIMEFRAMES, type Magnet, type View } from './chart'
 import { formatTime, parseUtc } from './format'
+import { restyled, styleFor } from './drawings'
 import { ImportDialog } from './ImportDialog'
 import { TOOLS } from './overlays'
 import { ParamsForm } from './ParamsForm'
@@ -10,11 +11,8 @@ import { ReplayController } from './replay'
 import { useDrawings } from './useDrawings'
 import { useScriptIndicators } from './useScriptIndicators'
 
-const DAYS: [string, Day][] = [
-  ['Hari tutup 17:00 New York', { day_tz: 'America/New_York', day_hour: 17 }],
-  ['Hari mulai 00:00 UTC', { day_tz: 'UTC', day_hour: 0 }],
-  ['Hari mulai 00:00 WIB', { day_tz: 'Asia/Jakarta', day_hour: 0 }],
-]
+const DAY_ZONES: [string, string][] = [['America/New_York', 'New York'], ['UTC', 'UTC'], ['Asia/Jakarta', 'WIB'], ['Europe/London', 'London'], ['Etc/GMT-2', 'GMT+2'], ['Etc/GMT-3', 'GMT+3']]
+const DEFAULT_DAY: Day = { day_tz: 'America/New_York', day_hour: 17 }
 const SPEEDS = [0.5, 1, 2, 5, 10]
 
 function stored<T>(key: string, fallback: T): T {
@@ -27,7 +25,7 @@ export function App() {
   const [datasets, setDatasets] = useState<Dataset[]>([])
   const [datasetId, setDatasetId] = useState(() => stored('dataset', ''))
   const [timeframe, setTimeframe] = useState(() => stored('timeframe', 'H1'))
-  const [dayIndex, setDayIndex] = useState(() => stored('day', 0))
+  const [day, setDay] = useState<Day>(() => stored('dayBoundary', DEFAULT_DAY))
   const [anchor, setAnchor] = useState<number | null>(null)
   const [error, setError] = useState('')
   const [showData, setShowData] = useState(false)
@@ -43,7 +41,6 @@ export function App() {
   const [, setReplayVersion] = useState(0)
 
   const dataset = datasets.find((d) => d.id === datasetId) ?? null
-  const day = DAYS[dayIndex]?.[1] ?? DAYS[0][1]
   const timeframes = Object.keys(TIMEFRAMES).filter((t) => !dataset || TIMEFRAMES[t].seconds >= Math.min(dataset.base_seconds, 86400))
   const view = useRef<View | null>(null)
   const fail = (e: Error) => setError(e.message)
@@ -65,7 +62,7 @@ export function App() {
         const step = chosen === 'chart' || TIMEFRAMES[chosen].seconds > TIMEFRAMES[current.timeframe].seconds ? current.timeframe : chosen
         return api.step(current.datasetId, { cursor, timeframe: current.timeframe, interval: step, day_tz: current.day_tz, day_hour: current.day_hour })
       },
-      apply: (result) => chartRef.current?.advance(result.cursor, result.candles),
+      apply: (result) => chartRef.current?.advance(view.current!, result.cursor, result.candles),
       onChange: () => setReplayVersion((v) => v + 1),
       onError: fail,
     })
@@ -105,9 +102,9 @@ export function App() {
   useEffect(() => {
     localStorage.setItem('dataset', JSON.stringify(datasetId))
     localStorage.setItem('timeframe', JSON.stringify(timeframe))
-    localStorage.setItem('day', JSON.stringify(dayIndex))
+    localStorage.setItem('dayBoundary', JSON.stringify(day))
     localStorage.setItem('indicators', JSON.stringify(builtins))
-  }, [datasetId, timeframe, dayIndex, builtins])
+  }, [datasetId, timeframe, day, builtins])
 
   // a different symbol ends the replay; a different timeframe keeps its position
   useEffect(() => { replay.exit(); setPicking(false); setAnchor(null) }, [datasetId])
@@ -120,11 +117,12 @@ export function App() {
     try {
       const sample = await api.candles(dataset.id, { timeframe, limit: 200, until: next.cursor, ...day })
       if (view.current !== next) return
+      next.cursor = replay.cursor
       setError('')
       controller.show(next, precisionOf(sample.candles))
     } catch (e) { fail(e as Error) }
   }
-  useEffect(() => { replay.pause(); void load() }, [controller, dataset?.id, timeframe, dayIndex, anchor])
+  useEffect(() => { replay.interrupt(); void load() }, [controller, dataset?.id, timeframe, day.day_tz, day.day_hour, anchor])
 
   useEffect(() => { BUILTIN_INDICATORS.forEach((name) => controller?.toggleBuiltin(name, builtins.includes(name))) }, [controller, builtins])
   useEffect(() => { controller?.setTrades(run && run.dataset_id === datasetId ? run.trades : []) }, [controller, run, datasetId])
@@ -152,15 +150,15 @@ export function App() {
     controller?.cancelDrawing()
     controller?.clearMeasure()
     if (!name || !drawings.ready) return
-    const styles = { line: { color, size: width }, polygon: { color: `${color}22`, borderColor: color, borderSize: width } }
+    const styles = styleFor(color, width)
     controller?.startDrawing(name, name === 'textNote' ? 'Catatan' : null, styles, () => setTool(null))
   }
 
-  function restyle(nextColor: string, nextWidth: number) {
-    setColor(nextColor); setWidth(nextWidth)
-    if (drawings.selected) {
-      drawings.update(drawings.selected.id, { styles: { line: { color: nextColor, size: nextWidth }, polygon: { color: `${nextColor}22`, borderColor: nextColor, borderSize: nextWidth } } })
-    }
+  /** Sets the style for new drawings and changes only the picked property of the selected one. */
+  function restyle(change: { color?: string; width?: number }) {
+    if (change.color) setColor(change.color)
+    if (change.width) setWidth(change.width)
+    if (drawings.selected) drawings.update(drawings.selected.id, { styles: restyled(drawings.selected.styles, change) })
   }
 
   useEffect(() => {
@@ -180,6 +178,7 @@ export function App() {
   function jumpTo(target: Run, time: number) {
     if (replay.cursor !== null) replay.exit()
     if (target.dataset_id !== datasetId) setDatasetId(target.dataset_id)
+    setDay({ day_tz: target.day_tz, day_hour: target.day_hour }) // show the candles the run actually used
     setTimeframe(target.timeframe)
     // leave some candles after the entry so the whole trade start is readable
     const focus = time + 40 * TIMEFRAMES[target.timeframe].seconds * 1000
@@ -200,9 +199,14 @@ export function App() {
         </select>
         <button onClick={() => setShowData(true)}>Data</button>
         <span className="group">{timeframes.map((t) => <button key={t} className={t === timeframe ? 'active' : ''} onClick={() => setTimeframe(t)}>{t}</button>)}</span>
-        <select aria-label="Batas hari" value={dayIndex} onChange={(e) => setDayIndex(Number(e.target.value))}>
-          {DAYS.map(([text], i) => <option key={text} value={i}>{text}</option>)}
-        </select>
+        <label className="inline">Hari mulai
+          <select aria-label="Jam batas hari" value={day.day_hour} onChange={(e) => setDay({ ...day, day_hour: Number(e.target.value) })}>
+            {Array.from({ length: 24 }, (_, h) => <option key={h} value={h}>{String(h).padStart(2, '0')}:00</option>)}
+          </select>
+          <select aria-label="Zona batas hari" value={day.day_tz} onChange={(e) => setDay({ ...day, day_tz: e.target.value })}>
+            {DAY_ZONES.map(([value, text]) => <option key={value} value={value}>{text}</option>)}
+          </select>
+        </label>
         <details className="menu">
           <summary>Indikator</summary>
           <div>
@@ -258,8 +262,8 @@ export function App() {
           }}>{magnet === 'strong_magnet' ? '🧲+' : '🧲'}</button>
           <button title="Undo (Ctrl/Cmd+Z)" aria-label="Undo" disabled={!drawings.canUndo} onClick={drawings.undo}>↶</button>
           <button title="Redo (Ctrl/Cmd+Shift+Z)" aria-label="Redo" disabled={!drawings.canRedo} onClick={drawings.redo}>↷</button>
-          <input type="color" title="Warna" value={color} onChange={(e) => restyle(e.target.value, width)} />
-          <select title="Ketebalan" value={width} onChange={(e) => restyle(color, Number(e.target.value))}>{[1, 2, 3, 4].map((n) => <option key={n}>{n}</option>)}</select>
+          <input type="color" title="Warna" value={color} onChange={(e) => restyle({ color: e.target.value })} />
+          <select title="Ketebalan" value={width} onChange={(e) => restyle({ width: Number(e.target.value) })}>{[1, 2, 3, 4].map((n) => <option key={n}>{n}</option>)}</select>
           <details className="menu side">
             <summary title="Daftar gambar">≡ {drawings.items.length}</summary>
             <div data-testid="drawing-list">

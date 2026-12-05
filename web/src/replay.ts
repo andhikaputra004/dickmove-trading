@@ -30,6 +30,11 @@ export class ReplayController {
     this.reset(null)
   }
 
+  /** The chart is about to be rebuilt: stop and forget any answer still on its way. */
+  interrupt() {
+    this.reset(this.cursor)
+  }
+
   private reset(cursor: number | null) {
     this.session++
     this.busy = false

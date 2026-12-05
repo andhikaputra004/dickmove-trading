@@ -21,10 +21,10 @@ export interface Metrics {
   max_drawdown: number; max_drawdown_percent: number
 }
 export interface RunSummary {
-  id: string; created: number; strategy: string; symbol: string; dataset_id: string; timeframe: string
+  id: string; created: number; strategy: string; symbol: string; dataset_id: string; timeframe: string; day_tz: string; day_hour: number
   params: Record<string, unknown>; config: Record<string, number>; metrics: Metrics; start: number; end: number
 }
-export interface Run extends RunSummary { trades: Trade[]; equity: { timestamp: number; equity: number; drawdown: number }[]; skipped_orders: number }
+export interface Run extends RunSummary { trades: Trade[]; equity: { timestamp: number; equity: number; drawdown: number }[]; skipped_orders: number; fixed_lot_orders?: number }
 
 async function request<T>(path: string, init?: RequestInit): Promise<T> {
   const response = await fetch(`/api${path}`, init)
@@ -53,7 +53,7 @@ export const api = {
   importCsv: (file: File, symbol: string, timezone: string, mapping: Mapping) =>
     request<Dataset>('/datasets', form({ file, symbol, timezone, mapping: JSON.stringify(mapping) })),
   deleteDataset: (id: string) => request(`/datasets/${id}`, { method: 'DELETE' }),
-  candles: (id: string, params: Day & { timeframe: string; limit?: number; before?: number; after?: number; until?: number | null }) =>
+  candles: (id: string, params: Day & { timeframe: string; limit?: number; before?: number; after?: number; since?: number; until?: number | null }) =>
     request<Page>(`/datasets/${id}/candles?${query(params)}`),
   step: (id: string, params: Day & { timeframe: string; interval: string; cursor: number }) =>
     request<StepResult>(`/datasets/${id}/replay/step?${query(params)}`),

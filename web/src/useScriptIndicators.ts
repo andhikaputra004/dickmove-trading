@@ -28,7 +28,8 @@ export function useScriptIndicators(controller: ChartController | null, view: Re
             dataset_id: current.datasetId, timeframe: current.timeframe, params: script.params, day_tz: current.day_tz,
             day_hour: current.day_hour, start: range.first, end: range.last, until: current.cursor,
           })
-          const stillWanted = activeRef.current.includes(script) && view.current?.datasetId === current.datasetId && view.current.timeframe === current.timeframe
+          // a new view object exists for every reload (including entering replay), so older answers are dropped
+          const stillWanted = activeRef.current.includes(script) && view.current === current
           if (stillWanted) { controller.setScript(script.name, result); setError('') }
         } catch (e) { setError(`${script.name}: ${(e as Error).message}`) }
       }

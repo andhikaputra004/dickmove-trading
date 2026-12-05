@@ -77,6 +77,7 @@ class Broker:
         self.balance = float(config["capital"])
         self.trades = []
         self.skipped = 0
+        self.fixed = 0
 
     def exit(self, time, price, reason):
         position = self.context.position
@@ -114,7 +115,10 @@ class Broker:
 
     def size(self, side, price, sl):
         risk = self.config["risk_percent"]
-        if not risk or sl is None:
+        if not risk:
+            return float(self.config["lots"])
+        if sl is None:
+            self.fixed += 1
             return float(self.config["lots"])
         distance = (price - sl) if side == "long" else (sl - price)
         if distance <= 0:
@@ -186,6 +190,7 @@ def run_backtest(base, bars, on_bar, params, config) -> dict:
     return {
         "trades": broker.trades,
         "skipped_orders": broker.skipped,
+        "fixed_lot_orders": broker.fixed,
         "metrics": metrics(broker.trades, drawdown, peaks),
         "equity": equity_points(bars["time"], equity, drawdown),
         "config": config,

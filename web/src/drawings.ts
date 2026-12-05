@@ -10,6 +10,32 @@ export interface Drawing {
   extendData: unknown
 }
 
+/**
+ * The chart snaps point times to its candles. A point that stayed on the same candle keeps its exact
+ * time, so editing on H4 does not throw away the M1 position.
+ */
+export function keepTimes(before: DrawingPoint[], after: DrawingPoint[], snap: (timestamp: number) => number): DrawingPoint[] {
+  if (before.length !== after.length) return after
+  return after.map((point, i) => {
+    const old = before[i].timestamp
+    return old != null && point.timestamp != null && snap(old) === point.timestamp ? { ...point, timestamp: old } : point
+  })
+}
+
+export const styleFor = (color: string, width: number) => ({
+  line: { color, size: width }, polygon: { color: `${color}22`, borderColor: color, borderSize: width },
+})
+
+export function styleOf(styles: Drawing['styles']) {
+  const line = (styles as ReturnType<typeof styleFor> | null)?.line
+  return { color: line?.color ?? '#2962ff', width: line?.size ?? 1 }
+}
+
+export function restyled(styles: Drawing['styles'], change: { color?: string; width?: number }) {
+  const next = { ...styleOf(styles), ...change }
+  return styleFor(next.color, next.width)
+}
+
 const LIMIT = 100
 
 /** The drawings of one symbol with undo/redo. A locked drawing only accepts lock/visibility changes. */

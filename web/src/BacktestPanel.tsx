@@ -118,6 +118,7 @@ function Result({ run, onJump }: { run: Run; onJump: Props['onJump'] }) {
       <div className="stats">{stats.map(([label, value]) => <div key={label}><small>{label}</small><b data-testid={label}>{value}</b></div>)}</div>
       <p className="note">{run.strategy} · {run.symbol} {run.timeframe} · {formatTime(run.start)} – {formatTime(run.end)}
         {run.skipped_orders ? ` · ${run.skipped_orders} order dilewati (ukuran posisi tidak bisa dihitung)` : ''}</p>
+      {!!run.fixed_lot_orders && <p className="error">{run.fixed_lot_orders} order tanpa SL memakai lot tetap, bukan risiko per trade.</p>}
       <Curve title="Equity" values={run.equity.map((e) => e.equity)} color="#26a69a" />
       <Curve title="Drawdown" values={run.equity.map((e) => -e.drawdown)} color="#ef5350" />
       <table>

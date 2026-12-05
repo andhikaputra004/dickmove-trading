@@ -84,3 +84,24 @@ describe('replay controller', () => {
     expect(errors).toEqual(['server mati'])
   })
 })
+
+describe('replay interrupted by a chart change', () => {
+  it('drops the answer in flight, pauses, keeps the position and can step again', async () => {
+    const answers: ((step: StepResult) => void)[] = []
+    const applied: number[] = []
+    const controller = new ReplayController({
+      fetchStep: () => new Promise((resolve) => answers.push(resolve)), apply: (step) => applied.push(step.cursor),
+    })
+    controller.start(5)
+    controller.play()
+    const old = controller.step()
+    controller.interrupt()
+    answers[0](result(6))
+    await old
+    expect([controller.cursor, controller.playing, applied]).toEqual([5, false, []])
+    const next = controller.step()
+    answers[1](result(7))
+    await next
+    expect(applied).toEqual([7])
+  })
+})
