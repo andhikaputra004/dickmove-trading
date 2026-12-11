@@ -39,13 +39,18 @@ def perform(job):
         times = full["time"]
         low = 0 if job["start"] is None else int(np.searchsorted(times, job["start"], side="left"))
         high = len(times) if job["end"] is None else int(np.searchsorted(times, job["end"], side="right"))
+        if job.get("part"):
+            cut = low + int(round((high - low) * float(job.get("split") or 0.7)))
+            low, high = (low, cut) if job["part"] == "train" else (cut, high)
         if low >= high:
             raise ValueError("Tidak ada candle pada rentang yang dipilih.")
         bars = {key: value[low:high] for key, value in full.items()}
         stop = int(full["first"][high]) if high < len(times) else len(base["time"])
         sliced = {field: base[field][:stop] for field in FIELDS}
-        result = run_backtest(sliced, bars, required(module, "on_bar"), params, job["config"])
-        result.update(params=params, start=int(bars["time"][0]), end=int(bars["time"][-1]), candles=high - low)
+        result = run_backtest(sliced, bars, required(module, "on_bar"), params, job["config"],
+                              job.get("symbol", ""), timeframe)
+        result.update(params=params, start=int(bars["time"][0]), end=int(bars["time"][-1]), candles=high - low,
+                      last=int(sliced["time"][-1]), part=job.get("part"))
         return result
 
     bars = truncated(base, full, job["until"], timeframe, *day)

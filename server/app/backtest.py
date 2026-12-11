@@ -4,6 +4,7 @@ Conservative rules: market orders fill at the next candle open; stop and target 
 if both are hit inside one base bar the stop wins; a gap through a level fills at the open.
 """
 import math
+from datetime import datetime, timezone
 from typing import Optional
 
 import numpy as np
@@ -14,14 +15,17 @@ DEFAULT_CONFIG = {"spread": 0.0, "slippage": 0.0, "commission": 0.0, "contract_s
                   "capital": 10000.0, "lots": 1.0, "risk_percent": 0.0}
 LOT_STEP = 0.01
 MAX_EQUITY_POINTS = 2000
+YEAR_MS = 365.25 * 86400_000
 
 
 class Position:
-    __slots__ = ("side", "lots", "entry_time", "entry_price", "sl", "tp")
+    __slots__ = ("side", "lots", "entry_time", "entry_price", "sl", "tp", "initial_sl", "stops")
 
     def __init__(self, side, lots, entry_time, entry_price, sl, tp):
         self.side, self.lots, self.entry_time, self.entry_price, self.sl, self.tp = (
             side, lots, entry_time, entry_price, sl, tp)
+        self.initial_sl = sl
+        self.stops = []  # [time, stop] for every move of the stop
 
     @property
     def direction(self):
@@ -31,17 +35,21 @@ class Position:
 class Context:
     """Everything a strategy may see. Series only ever contain closed candles."""
 
-    def __init__(self, bars, params):
+    def __init__(self, bars, params, symbol="", timeframe=""):
         self._source = bars
         # Separate buffers filled one candle at a time: even `series.base` never contains the future.
         self._buffers = {field: np.zeros_like(bars[field]) for field in FIELDS}
         self.params = params
+        self.symbol = symbol
+        self.timeframe = timeframe
+        self.warnings = []
         self.state = {}
         self.index = -1
         self.position: Optional[Position] = None
         self.balance = 0.0
         self.equity = 0.0
         self._order = None
+        self._now = None  # time of the last base bar of the candle that just closed
 
     def _advance(self, index):
         for field in FIELDS:
@@ -60,14 +68,32 @@ class Context:
     closes = property(lambda self: self._series("close"))
     volumes = property(lambda self: self._series("volume"))
 
-    def buy(self, sl=None, tp=None):
-        self._order = ("long", sl, tp)
+    def buy(self, sl=None, tp=None, risk=None, target_r=None, weight=None):
+        """`risk`: percent of the balance for this order; `target_r`: target at that many R from the fill price;
+        `weight`: notional as a multiple of the equity (1.0 = the whole equity). An order with a weight on the side
+        already held re-sizes the position when the lots differ (close and open again at the next open)."""
+        self._order = ("long", sl, tp, risk, target_r, weight)
 
-    def sell(self, sl=None, tp=None):
-        self._order = ("short", sl, tp)
+    def sell(self, sl=None, tp=None, risk=None, target_r=None, weight=None):
+        self._order = ("short", sl, tp, risk, target_r, weight)
 
     def close(self):
-        self._order = ("flat", None, None)
+        self._order = ("flat", None, None, None, None, None)
+
+    def move_stop(self, price):
+        """Move the stop of the open position. It applies from the next candle on."""
+        position = self.position
+        if position is None or price is None:
+            return
+        price = float(price)
+        if price != position.sl:
+            position.sl = price
+            position.stops.append([int(self._now), price])
+
+    def warn(self, text):
+        """A note shown with the report (each text once)."""
+        if str(text) not in self.warnings:
+            self.warnings.append(str(text))
 
 
 class Broker:
@@ -84,10 +110,16 @@ class Broker:
         commission = self.config["commission"] * position.lots
         pnl = (price - position.entry_price) * position.direction * position.lots * self.config["contract_size"] - commission
         self.balance += pnl
+        risked = None if position.initial_sl is None else (position.entry_price - position.initial_sl) * position.direction
+        r_multiple = (price - position.entry_price) * position.direction / risked if risked and risked > 0 else None
+        if reason == "sl" and position.stops:
+            reason = "trail"
         self.trades.append({
             "side": position.side, "lots": position.lots, "entry_time": int(position.entry_time),
             "entry_price": float(position.entry_price), "exit_time": int(time), "exit_price": float(price),
             "sl": position.sl, "tp": position.tp, "reason": reason, "commission": commission, "pnl": float(pnl),
+            "initial_sl": position.initial_sl, "stops": position.stops,
+            "r_multiple": None if r_multiple is None else float(r_multiple),
         })
         self.context.position = None
 
@@ -97,24 +129,35 @@ class Broker:
         self.exit(time, bid - slip if long else bid + self.config["spread"] + slip, reason)
 
     def execute(self, order, time, bid):
-        side, sl, tp = order
+        side, sl, tp, risk, target_r, weight = order
         position = self.context.position
+        slip = self.config["slippage"]
+        price = bid + self.config["spread"] + slip if side == "long" else bid - slip
+        if weight is not None and side != "flat":
+            lots = self.weighted(price, weight, self.balance + self.unrealized(bid))
+            if position and position.side == side and lots != position.lots:
+                self.exit_at_market(time, bid, "resize")
         if position and position.side != side:
             self.exit_at_market(time, bid, "signal")
         if side == "flat" or self.context.position:
             return
-        slip = self.config["slippage"]
-        price = bid + self.config["spread"] + slip if side == "long" else bid - slip
         sl = None if sl is None else float(sl)
         tp = None if tp is None else float(tp)
-        lots = self.size(side, price, sl)
+        if target_r and sl is not None:
+            tp = price + float(target_r) * (price - sl)
+        if weight is None:
+            lots = self.size(side, price, sl, risk)
         if lots <= 0:
             self.skipped += 1
             return
         self.context.position = Position(side, lots, time, price, sl, tp)
 
-    def size(self, side, price, sl):
-        risk = self.config["risk_percent"]
+    def weighted(self, price, weight, equity):
+        raw = max(equity, 0.0) * abs(float(weight)) / (price * self.config["contract_size"])
+        return round(math.floor(raw / LOT_STEP + 1e-9) * LOT_STEP, 2)
+
+    def size(self, side, price, sl, risk=None):
+        risk = self.config["risk_percent"] if risk is None else float(risk)
         if not risk:
             return float(self.config["lots"])
         if sl is None:
@@ -153,10 +196,10 @@ class Broker:
         return (price - position.entry_price) * position.direction * position.lots * self.config["contract_size"]
 
 
-def run_backtest(base, bars, on_bar, params, config) -> dict:
+def run_backtest(base, bars, on_bar, params, config, symbol="", timeframe="") -> dict:
     """`bars` are the strategy candles (with `first` indices into `base`)."""
     config = dict(DEFAULT_CONFIG, **{k: float(v) for k, v in config.items() if k in DEFAULT_CONFIG})
-    context = Context(bars, params)
+    context = Context(bars, params, symbol, timeframe)
     broker = Broker(context, config)
     count = len(bars["time"])
     ends = np.r_[bars["first"][1:], len(base["time"])] if count else []
@@ -178,6 +221,7 @@ def run_backtest(base, bars, on_bar, params, config) -> dict:
         context.balance = broker.balance
         context.equity = broker.balance + broker.unrealized(close)
         context._advance(index)
+        context._now = base_time[end - 1]
         on_bar(context)
         equity[index] = context.equity
 
@@ -191,18 +235,22 @@ def run_backtest(base, bars, on_bar, params, config) -> dict:
         "trades": broker.trades,
         "skipped_orders": broker.skipped,
         "fixed_lot_orders": broker.fixed,
-        "metrics": metrics(broker.trades, drawdown, peaks),
+        "metrics": metrics(broker.trades, drawdown, peaks, bars["time"], equity, config["capital"]),
+        "warnings": context.warnings,
         "equity": equity_points(bars["time"], equity, drawdown),
         "config": config,
     }
 
 
-def metrics(trades, drawdown, peaks) -> dict:
+def metrics(trades, drawdown, peaks, times, equity, capital) -> dict:
     results = [t["pnl"] for t in trades]
     gains = sum(r for r in results if r > 0)
     losses = -sum(r for r in results if r < 0)
     total = len(results)
     worst = int(np.argmax(drawdown)) if len(drawdown) else 0
+    final = float(equity[-1]) if len(equity) else capital
+    total_return = (final / capital - 1) * 100
+    drawdown_percent = float(np.max(drawdown / peaks) * 100) if len(drawdown) else 0.0
     return {
         "trades": total,
         "net_profit": float(sum(results)),
@@ -210,8 +258,34 @@ def metrics(trades, drawdown, peaks) -> dict:
         "profit_factor": float(gains / losses) if losses else None,
         "expectancy": float(sum(results) / total) if total else None,
         "max_drawdown": float(drawdown[worst]) if len(drawdown) else 0.0,
-        "max_drawdown_percent": float(np.max(drawdown / peaks) * 100) if len(drawdown) else 0.0,
+        "max_drawdown_percent": drawdown_percent,
+        "total_return_percent": total_return,
+        "cagr": cagr(times, final, capital),
+        "return_to_drawdown": total_return / drawdown_percent if drawdown_percent else None,
+        "yearly": yearly(times, equity, capital),
     }
+
+
+def cagr(times, final, capital):
+    """Yearly growth rate in percent; left out for less than a month, where it means little."""
+    if len(times) < 2 or final <= 0:
+        return None
+    years = (int(times[-1]) - int(times[0])) / YEAR_MS
+    if years < 1 / 12:
+        return None
+    return float(((final / capital) ** (1 / years) - 1) * 100)
+
+
+def yearly(times, equity, capital) -> list:
+    """Return of every calendar year (UTC), from the equity at the end of the year before."""
+    result, before = [], capital
+    years = [datetime.fromtimestamp(int(t) / 1000, timezone.utc).year for t in times]
+    for index, year in enumerate(years):
+        if index + 1 == len(years) or years[index + 1] != year:
+            after = float(equity[index])
+            result.append({"year": year, "return_percent": (after / before - 1) * 100 if before > 0 else None})
+            before = after
+    return result
 
 
 def equity_points(times, equity, drawdown) -> list:

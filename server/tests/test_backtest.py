@@ -160,3 +160,12 @@ def test_runs_are_saved_with_parameters_and_can_be_reopened(client):
 def test_unknown_strategy_is_404(client):
     assert backtest(client, load(client, flat(1, 2)), strategy="nope").status_code == 404
     assert backtest(client, load(client, flat(1, 2)), strategy="../scripted").status_code == 404
+
+
+def test_result_names_the_last_base_bar_of_the_range(client, dirs):
+    write(dirs, "scripted", SCRIPTED)
+    ds = load(client, flat(*range(10, 22)))
+    whole = run(client, ds, timeframe="M5")
+    assert whole["last"] - whole["start"] == 11 * 60_000
+    part = run(client, ds, timeframe="M5", end=whole["start"] + 5 * 60_000)
+    assert part["last"] - part["start"] == 9 * 60_000

@@ -2,7 +2,7 @@
 import json
 import re
 from pathlib import Path
-from typing import Any, List, Optional
+from typing import Any, List, Literal, Optional
 from urllib.parse import urlsplit
 
 import numpy as np
@@ -48,6 +48,8 @@ class BacktestRequest(BaseModel):
     end: Optional[int] = None
     day_tz: str = DAY_TZ
     day_hour: int = DAY_HOUR
+    part: Optional[Literal["train", "test"]] = None  # first or last part of the range, for out of sample checks
+    split: float = Field(0.7, ge=0.1, le=0.9)
 
 
 class Drawing(BaseModel):
@@ -164,6 +166,7 @@ def create_app(data_dir, strategies_dir, indicators_dir, script_timeout: float =
     def job(kind, path, request):
         store.candles(request.dataset_id, request.timeframe, request.day_tz, request.day_hour)  # validates
         return dict(request.model_dump(), kind=kind, script=str(path.resolve()),
+                    symbol=store.dataset(request.dataset_id)["symbol"],
                     candles=str(store.candle_path(request.dataset_id).resolve()))
 
     @app.post("/api/indicators/{name}")
@@ -182,7 +185,8 @@ def create_app(data_dir, strategies_dir, indicators_dir, script_timeout: float =
         result = scripts.execute(job("backtest", path, request), script_timeout)
         symbol = store.dataset(request.dataset_id)["symbol"]
         summary = {"strategy": request.strategy, "symbol": symbol, "dataset_id": request.dataset_id,
-                   "timeframe": request.timeframe, "day_tz": request.day_tz, "day_hour": request.day_hour}
+                   "timeframe": request.timeframe, "day_tz": request.day_tz, "day_hour": request.day_hour,
+                   "part": request.part, "split": request.split}
         for key in ("params", "config", "start", "end", "metrics"):
             summary[key] = result[key]
         run_id = store.add_run(summary, result)
