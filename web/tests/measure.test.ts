@@ -19,3 +19,16 @@ describe('measure', () => {
     expect(text).toBe('+10.00 (+10.00%) · 12 bar · 3j 1m')
   })
 })
+
+import { effectiveMagnet } from '../src/drawings'
+
+describe('temporary magnet', () => {
+  it('forces a strong magnet while the modifier is held', () => {
+    expect(effectiveMagnet('normal', true)).toBe('strong_magnet')
+    expect(effectiveMagnet('weak_magnet', true)).toBe('strong_magnet')
+  })
+  it('uses the toolbar choice otherwise', () => {
+    expect(effectiveMagnet('normal', false)).toBe('normal')
+    expect(effectiveMagnet('weak_magnet', false)).toBe('weak_magnet')
+  })
+})

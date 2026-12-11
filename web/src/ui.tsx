@@ -15,17 +15,18 @@ export interface DropdownOption { value: string; label: string }
  * A select with a native-select-like API: the accessible name is `label`, the options are plain data.
  * Radix forbids an item with an empty value; an empty `value` clears the selection and shows `placeholder`.
  */
-export function Dropdown({ label, value, options, onChange, placeholder, disabled, size = 'sm' }: {
+export function Dropdown({ label, value, options, onChange, placeholder, disabled, onOpen, size = 'sm' }: {
   label: string
   value: string
   options: DropdownOption[]
   onChange: (value: string) => void
   placeholder?: string
   disabled?: boolean
+  onOpen?: () => void
   size?: 'sm' | 'md' | 'lg'
 }) {
   return (
-    <Select value={value} onValueChange={onChange} disabled={disabled} size={size}>
+    <Select value={value} onValueChange={onChange} onOpenChange={(open) => open && onOpen?.()} disabled={disabled} size={size}>
       <SelectTrigger aria-label={label} size={size}><SelectValue placeholder={placeholder ?? label} /></SelectTrigger>
       <SelectContent>{options.map((o) => <SelectItem key={o.value} value={o.value}>{o.label}</SelectItem>)}</SelectContent>
     </Select>

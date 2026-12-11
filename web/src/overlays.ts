@@ -20,6 +20,12 @@ const rect: OverlayTemplate = {
     b ? [{ type: 'polygon', attrs: box(a.x, a.y, b.x, b.y), styles: { style: 'stroke_fill' } }] : [],
 }
 
+/** One click: a horizontal line from the point to the right edge of the chart. */
+const rightRay: OverlayTemplate = {
+  ...base, name: 'rightRay', totalStep: 2,
+  createPointFigures: ({ coordinates: [a], bounding }) => [{ type: 'line', attrs: { coordinates: [{ x: a.x, y: a.y }, { x: bounding.width, y: a.y }] } }],
+}
+
 function position(side: 'long' | 'short'): OverlayTemplate {
   return {
     ...base, name: `${side}Position`, totalStep: 4,
@@ -93,14 +99,19 @@ const openTrade: OverlayTemplate<{ side: string; labels: string[] }> = {
 }
 
 export function registerCustomOverlays() {
-  for (const template of [rect, position('long'), position('short'), textNote, measure, tradeMark, openTrade]) registerOverlay(template as OverlayTemplate)
+  for (const template of [rect, rightRay, position('long'), position('short'), textNote, measure, tradeMark, openTrade]) registerOverlay(template as OverlayTemplate)
 }
+
+/** Tools shown in the floating toolbar, in order; the side toolbar lists the rest. */
+export const FLOATING = ['longPosition', 'shortPosition', 'segment', 'rightRay', 'verticalRayLine', 'priceChannelLine', 'measure']
 
 export const TOOLS: { name: string; label: string; icon: string }[] = [
   { name: 'segment', label: 'Trend line', icon: '╱' },
   { name: 'rayLine', label: 'Ray', icon: '↗' },
   { name: 'straightLine', label: 'Extended line', icon: '⤢' },
+  { name: 'rightRay', label: 'Sinar horizontal', icon: '⟼' },
   { name: 'horizontalStraightLine', label: 'Garis horizontal', icon: '─' },
+  { name: 'verticalRayLine', label: 'Sinar vertikal', icon: '↥' },
   { name: 'verticalStraightLine', label: 'Garis vertikal', icon: '│' },
   { name: 'rect', label: 'Rectangle', icon: '▭' },
   { name: 'priceChannelLine', label: 'Parallel channel', icon: '⫽' },

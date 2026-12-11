@@ -88,3 +88,8 @@ export class DrawingHistory {
     this.items = items
   }
 }
+
+export type Magnet = 'normal' | 'weak_magnet' | 'strong_magnet'
+
+/** Holding the modifier forces a strong magnet; otherwise the toolbar choice applies. */
+export const effectiveMagnet = (magnet: Magnet, held: boolean): Magnet => (held ? 'strong_magnet' : magnet)

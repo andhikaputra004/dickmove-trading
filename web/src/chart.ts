@@ -1,6 +1,6 @@
 import { dispose, init, registerIndicator, type Chart, type KLineData, type Overlay, type OverlayEvent, type Period } from 'klinecharts'
 import { api, type Candle, type Day, type IndicatorResult, type Trade } from './api'
-import { keepTimes, type Drawing } from './drawings'
+import { effectiveMagnet, keepTimes, type Drawing, type Magnet } from './drawings'
 import { stopAt } from './simulation'
 import { registerCustomOverlays } from './overlays'
 
@@ -42,7 +42,7 @@ export interface DrawingEvents {
   onSelect: (id: string | null) => void
 }
 
-export type Magnet = 'normal' | 'weak_magnet' | 'strong_magnet'
+export type { Magnet }
 
 const pointsOf = (overlay: Overlay) => overlay.points.map(({ timestamp, value }) => ({ timestamp: timestamp ?? null, value: value ?? null }))
 const overlayPoints = (points: Drawing['points']) =>
@@ -70,6 +70,7 @@ export class ChartController {
   private scripts = new Map<string, { id: string | null; version: number }>()
   private trades: Trade[] = []
   magnet: Magnet = 'normal'
+  private held = false
   private drawingEvents: DrawingEvents | null = null
   private drawings: Drawing[] = []
   private reachedBack = false
@@ -278,7 +279,7 @@ export class ChartController {
     for (const drawing of drawings) {
       this.chart.createOverlay({
         id: drawing.id, name: drawing.name, groupId: 'user', points: overlayPoints(drawing.points), lock: drawing.lock,
-        visible: drawing.visible, mode: this.magnet, extendData: drawing.extendData, ...(drawing.styles && { styles: drawing.styles }),
+        visible: drawing.visible, mode: effectiveMagnet(this.magnet, this.held), extendData: drawing.extendData, ...(drawing.styles && { styles: drawing.styles }),
         ...this.overlayEvents(),
       })
     }
@@ -293,7 +294,7 @@ export class ChartController {
     const id = crypto.randomUUID()
     this.pending = id
     this.chart.createOverlay({
-      id, name, groupId: temporary ? 'measure' : 'user', mode: this.magnet, extendData, ...(styles && { styles }),
+      id, name, groupId: temporary ? 'measure' : 'user', mode: effectiveMagnet(this.magnet, this.held), extendData, ...(styles && { styles }),
       ...(!temporary && this.overlayEvents()),
       onDrawEnd: (event: OverlayEvent<unknown>) => {
         this.pending = null
@@ -316,9 +317,28 @@ export class ChartController {
     this.chart.removeOverlay({ groupId: 'measure' })
   }
 
+  /** Zoom the time axis; above 1 shows fewer, wider bars. */
+  zoom(scale: number) {
+    this.chart.zoomAtCoordinate(scale, undefined, 120)
+  }
+
   setMagnet(magnet: Magnet) {
     this.magnet = magnet
-    for (const overlay of this.chart.getOverlays({ groupId: 'user' })) this.chart.overrideOverlay({ id: overlay.id, mode: magnet })
+    this.applyMagnet()
+  }
+
+  /** Hold Ctrl/Cmd for a temporary strong magnet: points snap to the nearest open/high/low/close. */
+  holdMagnet(on: boolean) {
+    if (this.held === on) return
+    this.held = on
+    this.applyMagnet()
+  }
+
+  private applyMagnet() {
+    const mode = effectiveMagnet(this.magnet, this.held)
+    const ids = [...this.chart.getOverlays({ groupId: 'user' }), ...this.chart.getOverlays({ groupId: 'measure' })].map((o) => o.id)
+    if (this.pending && !ids.includes(this.pending)) ids.push(this.pending)
+    for (const id of ids) this.chart.overrideOverlay({ id, mode })
   }
 
   // backtest trades

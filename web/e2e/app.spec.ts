@@ -73,6 +73,38 @@ test('shortcuts ignore open widgets', async ({ page }) => {
   await expect(page.getByRole('button', { name: 'Trend line' })).toHaveAttribute('aria-pressed', 'true')
 })
 
+test('dragging the chart while picking a replay start does not start the replay', async ({ page }) => {
+  await open(page, 'M5')
+  const started: string[] = []
+  page.on('request', (r) => r.url().includes('/candles') && r.url().includes('until=') && started.push(r.url()))
+  await page.getByRole('button', { name: 'Replay', exact: true }).click()
+  const box = (await page.getByTestId('chart').boundingBox())!
+  await page.mouse.move(box.x + box.width * 0.5, box.y + box.height * 0.4)
+  await page.mouse.down()
+  await page.mouse.move(box.x + box.width * 0.8, box.y + box.height * 0.4, { steps: 8 })
+  await page.mouse.up()
+  await page.waitForTimeout(500)
+  expect(started).toEqual([])
+  await expect(page.getByTestId('cursor')).toHaveCount(0)
+  await expect(page.getByRole('button', { name: /Klik candle awal/ })).toBeVisible()
+  await expect(page.getByRole('group', { name: 'Konfirmasi replay' })).toHaveCount(0)
+  await clickChart(page, 0.5, 0.4) // a still click asks for confirmation first
+  const confirm = page.getByRole('group', { name: 'Konfirmasi replay' })
+  await expect(confirm).toBeVisible()
+  await confirm.getByRole('button', { name: 'Batal' }).click()
+  expect(started).toEqual([])
+  await clickChart(page, 0.5, 0.4)
+  await confirm.getByRole('button', { name: 'Mulai' }).click()
+  await expect(page.getByTestId('cursor')).toBeVisible()
+})
+
+test('replay can start from a typed date', async ({ page }) => {
+  await open(page, 'M5')
+  await page.getByLabel('Replay dari tanggal').fill('2024-01-02T12:00')
+  await page.getByRole('button', { name: 'Mulai', exact: true }).click()
+  await expect(page.getByTestId('cursor')).toContainText('2024-01-02')
+})
+
 test('replay hides the future and moves forward', async ({ page }) => {
   await open(page, 'M5')
   await page.getByRole('button', { name: 'Replay', exact: true }).click()
@@ -80,6 +112,7 @@ test('replay hides the future and moves forward', async ({ page }) => {
   const unbounded: string[] = []
   page.on('request', (r) => r.url().includes('/candles') && !r.url().includes('until=') && unbounded.push(r.url()))
   await clickChart(page, 0.5, 0.4)
+  await page.getByRole('group', { name: 'Konfirmasi replay' }).getByRole('button', { name: 'Mulai' }).click()
   const candles = (await (await request).json()).candles
   const cursor = page.getByTestId('cursor')
   const before = await cursor.textContent()
@@ -308,11 +341,84 @@ test('a drawing can be moved, restyled and locked; the magnet snaps to a candle 
   expect(Math.min(...prices.map((p) => Math.abs(p - line.points[0].value)))).toBeLessThan(0.005)
 })
 
+test('holding Ctrl snaps a drawing to the candle high or low nearest the mouse', async ({ page }) => {
+  await page.request.put('/api/drawings/TEST', { data: [] })
+  await open(page)
+  const box = (await page.getByTestId('chart').boundingBox())!
+  const place = async (held: boolean, y: number) => {
+    await page.getByRole('button', { name: 'Garis horizontal' }).click()
+    if (held) await page.keyboard.down('Control')
+    const saved = drawingsSaved(page)
+    await page.mouse.move(box.x + box.width * 0.4, box.y + box.height * y, { steps: 3 })
+    await page.mouse.click(box.x + box.width * 0.4, box.y + box.height * y)
+    await saved
+    if (held) await page.keyboard.up('Control')
+    return (await savedDrawings(page)).at(-1)!
+  }
+  const candlesOf = async () => {
+    const id = await page.evaluate(() => JSON.parse(localStorage.getItem('dataset')!) as string)
+    return (await (await page.request.get('/api/datasets/' + id + '/candles?timeframe=M1&limit=1000')).json()).candles as { timestamp: number; open: number; high: number; low: number; close: number }[]
+  }
+  const candles = await candlesOf()
+  const near = (d: { points: { timestamp: number; value: number }[] }) => {
+    const c = candles.find((k) => k.timestamp === d.points[0].timestamp)!
+    return Math.min(...[c.open, c.high, c.low, c.close].map((p) => Math.abs(p - d.points[0].value)))
+  }
+  expect(near(await place(true, 0.2))).toBeLessThan(0.005)
+  expect(near(await place(true, 0.8))).toBeLessThan(0.005)
+  // Without Ctrl the point stays where the mouse is (the magnet is off).
+  expect(near(await place(false, 0.5))).toBeGreaterThan(0.005)
+})
+
+test('the floating toolbar draws, can be dragged, and zooms the chart', async ({ page }) => {
+  await page.request.put('/api/drawings/TEST', { data: [] })
+  await open(page)
+  const bar = page.getByRole('toolbar', { name: 'Alat cepat' })
+  for (const name of ['Posisi long: klik entry, stop, target', 'Posisi short: klik entry, stop, target', 'Trend line', 'Sinar horizontal', 'Sinar vertikal', 'Parallel channel', 'Ukur (tidak disimpan)', 'Zoom in', 'Zoom out'])
+    await expect(bar.getByRole('button', { name })).toBeVisible()
+
+  const before = (await bar.boundingBox())!
+  const g = (await bar.locator('.grip').boundingBox())!
+  await page.mouse.move(g.x + g.width / 2, g.y + g.height / 2)
+  await page.mouse.down()
+  await page.mouse.move(g.x + 150, g.y + 120, { steps: 6 })
+  await page.mouse.up()
+  const after = (await bar.boundingBox())!
+  expect(after.x).toBeGreaterThan(before.x + 100)
+  expect(after.y).toBeGreaterThan(before.y + 80)
+  await page.reload()
+  expect(Math.abs((await page.getByRole('toolbar', { name: 'Alat cepat' }).boundingBox())!.x - after.x)).toBeLessThan(2)
+
+  const chart = page.getByTestId('chart')
+  const shot = async () => (await chart.screenshot({ mask: [page.getByRole('toolbar', { name: 'Alat cepat' })] })).toString('base64')
+  const still = await shot()
+  await page.getByRole('toolbar', { name: 'Alat cepat' }).getByRole('button', { name: 'Zoom in' }).click()
+  await page.waitForTimeout(400)
+  const zoomed = await shot()
+  expect(zoomed).not.toBe(still)
+  await page.getByRole('toolbar', { name: 'Alat cepat' }).getByRole('button', { name: 'Zoom out' }).click()
+  await page.waitForTimeout(400)
+
+  await page.getByRole('toolbar', { name: 'Alat cepat' }).getByRole('button', { name: 'Sinar horizontal' }).click()
+  const saved = drawingsSaved(page)
+  await clickChart(page, 0.5, 0.6)
+  await saved
+  const ray = (await savedDrawings(page)).at(-1)!
+  expect(ray.name).toBe('rightRay')
+  expect(ray.points).toHaveLength(1)
+  // The line runs from the click to the right edge only: left of the click the chart is untouched.
+  const area = (await chart.boundingBox())!
+  const row = (x: number) => page.screenshot({ clip: { x: area.x + area.width * x, y: area.y + area.height * 0.6 - 1, width: 40, height: 3 } })
+  await page.mouse.move(area.x + area.width * 0.5, area.y + 5)
+  expect((await row(0.7)).equals(await row(0.2))).toBe(false)
+})
+
 test('switching timeframe while replay is playing keeps the position and never shows the future', async ({ page }) => {
   await page.request.put('/api/drawings/TEST', { data: [] })
   await open(page, 'M5')
   await page.getByRole('button', { name: 'Replay', exact: true }).click()
   await clickChart(page, 0.3, 0.4)
+  await page.getByRole('group', { name: 'Konfirmasi replay' }).getByRole('button', { name: 'Mulai' }).click()
   await chooseOption(page, 'Kecepatan', '10×/detik')
   await page.getByRole('button', { name: 'Play', exact: true }).click()
   await page.waitForTimeout(450)

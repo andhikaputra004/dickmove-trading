@@ -5,7 +5,8 @@ import { BUILTIN_INDICATORS, ChartController, precisionOf, TIMEFRAMES, type Magn
 import { formatTime, parseUtc } from './format'
 import { restyled, styleFor } from './drawings'
 import { ImportDialog } from './ImportDialog'
-import { TOOLS } from './overlays'
+import { FLOATING, TOOLS } from './overlays'
+import { FloatingToolbar } from './FloatingToolbar'
 import { ParamsForm } from './ParamsForm'
 import { ReplayController } from './replay'
 import { nextEvent } from './simulation'
@@ -38,6 +39,10 @@ export function App() {
   /** the backtest run being played back on the chart */
   const [simulation, setSimulation] = useState<Run | null>(null)
   const [simulationRequest, setSimulationRequest] = useState(0)
+  /** a candle clicked while picking, waiting for the user to confirm the replay start */
+  const [pending, setPending] = useState<{ time: number; x: number; y: number } | null>(null)
+  const [startText, setStartText] = useState('')
+  const downPos = useRef<{ x: number; y: number } | null>(null)
   const pendingSimulation = useRef<{ run: Run; cursor: number } | null>(null)
   const [tool, setTool] = useState<string | null>(null)
   const [magnet, setMagnet] = useState<Magnet>('normal')
@@ -106,6 +111,14 @@ export function App() {
     } catch (e) { fail(e as Error) }
   }
   useEffect(() => { void reloadDatasets() }, [])
+  // data imported elsewhere (another tab, the API) shows up without a manual reload
+  const refreshDatasets = useRef(reloadDatasets)
+  refreshDatasets.current = reloadDatasets
+  useEffect(() => {
+    const onFocus = () => void refreshDatasets.current()
+    window.addEventListener('focus', onFocus)
+    return () => window.removeEventListener('focus', onFocus)
+  }, [])
 
   useEffect(() => {
     localStorage.setItem('dataset', JSON.stringify(datasetId))
@@ -115,7 +128,7 @@ export function App() {
   }, [datasetId, timeframe, day, builtins])
 
   // a different symbol ends the replay; a different timeframe keeps its position
-  useEffect(() => { replay.exit(); setPicking(false); setAnchor(null); setSimulation(null) }, [datasetId])
+  useEffect(() => { replay.exit(); setPicking(false); setPending(null); setAnchor(null); setSimulation(null) }, [datasetId])
   useEffect(() => { if (dataset && !timeframes.includes(timeframe)) setTimeframe(timeframes[0]) }, [dataset?.id])
 
   async function load() {
@@ -147,6 +160,7 @@ export function App() {
     const current = view.current
     if (!current) return
     setPicking(false)
+    setPending(null)
     try {
       const first = await api.step(current.datasetId, { cursor: timestamp - 1, timeframe: current.timeframe, interval: current.timeframe, day_tz: current.day_tz, day_hour: current.day_hour })
       replay.start(first.cursor, limit)
@@ -204,7 +218,7 @@ export function App() {
     const onKey = (event: KeyboardEvent) => {
       if ((event.target as HTMLElement).closest('input, select, textarea, [role="listbox"], [role="dialog"], [role="menu"], [role="combobox"]')) return
       const mod = event.metaKey || event.ctrlKey
-      if (event.key === 'Escape') { pickTool(null); setPicking(false) }
+      if (event.key === 'Escape') { if (pending) { setPending(null); return } pickTool(null); setPicking(false) }
       else if ((event.key === 'Delete' || event.key === 'Backspace') && drawings.selected) drawings.remove(drawings.selected.id)
       else if (mod && event.key.toLowerCase() === 'z') { event.preventDefault(); if (event.shiftKey) drawings.redo(); else drawings.undo() }
       else if (mod && event.key.toLowerCase() === 'y') { event.preventDefault(); drawings.redo() }
@@ -213,6 +227,23 @@ export function App() {
     window.addEventListener('keydown', onKey)
     return () => window.removeEventListener('keydown', onKey)
   })
+
+  useEffect(() => {
+    if (!controller) return
+    const sync = (event: KeyboardEvent) => controller.holdMagnet(event.ctrlKey || event.metaKey)
+    const release = () => controller.holdMagnet(false)
+    window.addEventListener('keydown', sync)
+    window.addEventListener('keyup', sync)
+    window.addEventListener('blur', release)
+    document.addEventListener('visibilitychange', release)
+    return () => {
+      window.removeEventListener('keydown', sync)
+      window.removeEventListener('keyup', sync)
+      window.removeEventListener('blur', release)
+      document.removeEventListener('visibilitychange', release)
+      release()
+    }
+  }, [controller])
 
   function jumpTo(target: Run, time: number) {
     if (replay.cursor !== null) { replay.exit(); setSimulation(null) }
@@ -233,7 +264,7 @@ export function App() {
   return (
     <div className="app">
       <nav className="topbar">
-        <Dropdown label="Dataset" value={datasetId} placeholder="(belum ada data)" options={datasets.map((d) => ({ value: d.id, label: d.symbol }))} onChange={setDatasetId} />
+        <Dropdown label="Dataset" value={datasetId} placeholder="(belum ada data)" options={datasets.map((d) => ({ value: d.id, label: d.symbol }))} onChange={setDatasetId} onOpen={() => void reloadDatasets()} />
         <Button size="small" variant="secondary" onClick={() => setShowData(true)}>Data</Button>
         <span className="group">{timeframes.map((t) => <Button key={t} size="small" variant={t === timeframe ? 'primary' : 'secondary'} onClick={() => setTimeframe(t)}>{t}</Button>)}</span>
         <span className="inline">Hari mulai
@@ -262,7 +293,7 @@ export function App() {
         </details>
         <label className="inline">Ke tanggal<Input type="datetime-local" size="small" disabled={replaying} onChange={(e) => { const time = parseUtc(e.target.value); if (!time || time > 0) setAnchor(time) }} /></label>
         <span className="group replay">
-          {!replaying && <Button size="small" variant={picking ? 'primary' : 'secondary'} disabled={!dataset} onClick={() => setPicking(!picking)}>{picking ? 'Klik candle awal…' : 'Replay'}</Button>}
+          {!replaying && <Button size="small" variant={picking ? 'primary' : 'secondary'} disabled={!dataset} onClick={() => { setPicking(!picking); setPending(null) }}>{picking ? 'Klik candle awal… (Esc batal)' : 'Replay'}</Button>}
           {replaying && (
             <>
               <Button size="small" variant="secondary" onClick={() => (replay.playing ? replay.pause() : replay.play())} disabled={replay.atEnd}>{replay.playing ? 'Pause' : 'Play'}</Button>
@@ -272,6 +303,12 @@ export function App() {
               <span data-testid="cursor">{formatTime(replay.cursor!)} UTC{replay.atEnd ? (simulation ? ' (selesai)' : ' (akhir data)') : ''}</span>
               {simulation && <Button size="small" variant="secondary" disabled={upcoming === null} onClick={() => void startReplay(upcoming!, simulation.last ?? null)}>Trade berikutnya</Button>}
               <Button size="small" variant="secondary" onClick={exitReplay}>Keluar replay</Button>
+            </>
+          )}
+          {!replaying && (
+            <>
+              <label className="inline">Replay dari<Input type="datetime-local" size="small" aria-label="Replay dari tanggal" value={startText} disabled={!dataset} onChange={(e) => setStartText(e.target.value)} /></label>
+              <Button size="small" variant="secondary" disabled={!dataset || !parseUtc(startText)} onClick={() => void startReplay(parseUtc(startText)!)}>Mulai</Button>
             </>
           )}
         </span>
@@ -290,9 +327,9 @@ export function App() {
       <div className="workspace">
         <aside className="tools" aria-label="Alat gambar">
           <IconButton size="small" variant={tool === null ? 'primary' : 'tertiary'} aria-pressed={tool === null} title="Kursor (Esc)" aria-label="Kursor" icon="↖" onClick={() => pickTool(null)} />
-          {TOOLS.map((t) => <IconButton key={t.name} size="small" variant={tool === t.name ? 'primary' : 'tertiary'} aria-pressed={tool === t.name} title={t.label} aria-label={t.label} disabled={!drawings.ready} icon={t.icon} onClick={() => pickTool(t.name)} />)}
+          {TOOLS.filter((t) => !FLOATING.includes(t.name)).map((t) => <IconButton key={t.name} size="small" variant={tool === t.name ? 'primary' : 'tertiary'} aria-pressed={tool === t.name} title={t.label} aria-label={t.label} disabled={!drawings.ready} icon={t.icon} onClick={() => pickTool(t.name)} />)}
           <hr />
-          <IconButton size="small" variant={magnet !== 'normal' ? 'primary' : 'tertiary'} title={`Magnet: ${magnet}`} aria-label="Magnet" icon={magnet === 'strong_magnet' ? '🧲+' : '🧲'} onClick={() => {
+          <IconButton size="small" variant={magnet !== 'normal' ? 'primary' : 'tertiary'} title={`Magnet: ${magnet} (tahan Ctrl untuk magnet sementara)`} aria-label="Magnet" icon={magnet === 'strong_magnet' ? '🧲+' : '🧲'} onClick={() => {
             const next: Magnet = magnet === 'normal' ? 'weak_magnet' : magnet === 'weak_magnet' ? 'strong_magnet' : 'normal'
             setMagnet(next); controller?.setMagnet(next)
           }} />
@@ -325,8 +362,27 @@ export function App() {
               <Button size="extra-small" variant="secondary" buttonType="destructive" disabled={selected.lock} onClick={() => drawings.remove(selected.id)}>Hapus</Button>
             </div>
           )}
+          <FloatingToolbar tool={tool} ready={drawings.ready} onPick={pickTool} onZoom={(scale) => controller?.zoom(scale)} />
           <div ref={container} data-testid="chart" className={`chart ${picking ? 'picking' : ''}`}
-            onClickCapture={(e) => { if (picking) { const time = controller?.timestampAt(e.clientX); if (time) void startReplay(time) } }} />
+            onPointerDownCapture={(e) => { downPos.current = { x: e.clientX, y: e.clientY } }}
+            onClickCapture={(e) => {
+              if (!picking) return
+              const d = downPos.current
+              downPos.current = null
+              // a drag (panning the chart) also ends in a click: only a still click picks the start candle
+              if (d && Math.hypot(e.clientX - d.x, e.clientY - d.y) > 5) return
+              const time = controller?.timestampAt(e.clientX)
+              if (!time) return
+              const box = e.currentTarget.getBoundingClientRect()
+              setPending({ time, x: e.clientX - box.left, y: e.clientY - box.top })
+            }} />
+          {pending && (
+            <div className="confirm" role="group" aria-label="Konfirmasi replay" style={{ left: Math.min(pending.x + 12, (container.current?.clientWidth ?? 400) - 260), top: pending.y + 12 }}>
+              <span>Mulai replay dari {formatTime(pending.time)} UTC?</span>
+              <Button size="extra-small" variant="primary" onClick={() => void startReplay(pending.time)}>Mulai</Button>
+              <Button size="extra-small" variant="secondary" onClick={() => setPending(null)}>Batal</Button>
+            </div>
+          )}
         </main>
       </div>
 
