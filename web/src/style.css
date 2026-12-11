@@ -1,5 +1,6 @@
 /* Layout only. How controls look comes from OpenUI components and the OpenUI theme. */
-* { box-sizing: border-box; }
+* { box-sizing: border-box; scrollbar-width: thin; scrollbar-color: var(--openui-border-default) transparent; }
+:root { color-scheme: dark; }
 html, body, #root { margin: 0; height: 100%; }
 body { background: var(--openui-background); color: var(--openui-text-neutral-primary); font-family: var(--openui-font-body, system-ui, sans-serif); font-size: var(--openui-font-size-sm, 13px); line-height: 1.4; }
 h2, h3, h4 { font-family: var(--openui-font-heading, inherit); }
@@ -15,7 +16,7 @@ button, input, label, summary { font-family: inherit; }
 .group { display: inline-flex; gap: 2px; align-items: center; }
 .inline { display: inline-flex; gap: 6px; align-items: center; }
 .workspace { display: flex; flex: 1; min-height: 240px; overflow: hidden; }
-.tools { display: flex; flex-direction: column; align-items: center; gap: 3px; padding: 4px; width: 52px; flex: none; border-right: 1px solid var(--openui-border-default); overflow-y: auto; }
+.tools { display: flex; flex-direction: column; align-items: center; gap: 3px; padding: 4px; width: 56px; flex: none; border-right: 1px solid var(--openui-border-default); overflow-x: hidden; overflow-y: auto; }
 .tools > * { flex: none; }
 .tools hr { width: 100%; border: 0; border-top: 1px solid var(--openui-border-default); }
 main { flex: 1; min-width: 0; position: relative; }
@@ -31,17 +32,17 @@ main { flex: 1; min-width: 0; position: relative; }
 .menu > div { position: absolute; z-index: 20; top: 100%; left: 0; min-width: 230px; max-height: 60vh; overflow: auto; background: var(--openui-elevated); border: 1px solid var(--openui-border-default); border-radius: 8px; padding: 8px; }
 .menu.side > div { position: fixed; left: 56px; top: auto; bottom: 12px; min-width: 400px; }
 .menu.side .row { display: flex; gap: 4px; margin-bottom: 4px; }
-.params { padding-left: 20px; }
-.params label { display: flex; justify-content: space-between; gap: 8px; margin: 3px 0; align-items: center; }
+.params { padding-left: 0; width: 100%; }
+.params label:not(.openui-checkbox-item-container) { display: flex; justify-content: space-between; gap: 8px; margin: 3px 0; align-items: center; }
 
-.panel { display: flex; gap: 12px; height: 45%; border-top: 1px solid var(--openui-border-default); padding: 8px; overflow: hidden; }
-.column { display: flex; flex-direction: column; align-items: flex-start; gap: 6px; overflow: auto; width: 290px; }
+.panel { display: grid; grid-template-columns: 340px minmax(0, 1fr) 400px; gap: 16px; height: 40%; min-height: 240px; border-top: 1px solid var(--openui-border-default); padding: 8px 12px; overflow: hidden; }
+.column { display: flex; flex-direction: column; align-items: flex-start; gap: 6px; overflow: auto; min-width: 0; padding-right: 6px; }
 .column > * { flex: none; }
 .column > span { display: flex; justify-content: space-between; align-items: center; gap: 8px; width: 100%; }
-.column > span > :last-child { width: 190px; }
-.column label > :last-child, .params label > :last-child { width: 190px; flex: none; }
-.column.grow { flex: 1; width: auto; align-items: stretch; }
-.column label { display: flex; justify-content: space-between; gap: 8px; align-items: center; width: 100%; white-space: nowrap; }
+.column > span > :last-child { width: 210px; }
+.column label:not(.openui-checkbox-item-container) > :last-child, .params label > :last-child { width: 210px; flex: none; }
+.column.grow { align-items: stretch; }
+.column label:not(.openui-checkbox-item-container) { display: flex; justify-content: space-between; gap: 8px; align-items: center; width: 100%; white-space: nowrap; }
 .stats { display: flex; flex-wrap: wrap; gap: 16px; }
 .stats div { display: flex; flex-direction: column; }
 .stats b { font-size: 16px; }
@@ -62,3 +63,4 @@ tbody tr[title="Lihat di chart"] { cursor: pointer; }
 .panel th, .panel td { padding: 4px 8px; }
 .compare small { margin-left: 6px; }
 .dialog > button { align-self: flex-end; }
+.column details { width: 100%; }
