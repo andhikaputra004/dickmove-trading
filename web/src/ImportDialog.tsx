@@ -1,6 +1,7 @@
 import { useState } from 'react'
 import { api, type Dataset, type Mapping } from './api'
 import { formatTime } from './format'
+import { Button, Callout, CheckBoxItem, Input, Modal, Dropdown, Table, TableBody, TableCell, TableRow } from './ui'
 
 const FIELDS = ['time', 'open', 'high', 'low', 'close', 'volume'] as const
 const ZONES = [
@@ -57,38 +58,35 @@ export function ImportDialog({ datasets, onClose, onChanged }: { datasets: Datas
   const columns = rows[0]?.length ?? 0
 
   return (
-    <div className="modal" role="dialog" aria-label="Data">
+    <Modal title="Data" open onOpenChange={(open) => !open && onClose()} size="lg">
       <div className="dialog">
-        <header><h2>Data</h2><button onClick={onClose}>Tutup</button></header>
         <div className="fields">
           <label>File CSV<input type="file" accept=".csv,.txt" onChange={(e) => pick(e.target.files?.[0] ?? null)} /></label>
-          <label>Simbol<input value={symbol} onChange={(e) => setSymbol(e.target.value)} /></label>
-          <label>Zona waktu sumber
-            <select value={timezone} onChange={(e) => setTimezone(e.target.value)}>
-              {ZONES.map(([value, text]) => <option key={value} value={value}>{text}</option>)}
-            </select>
-          </label>
+          <label>Simbol<Input size="small" value={symbol} onChange={(e) => setSymbol(e.target.value)} /></label>
+          <span>Zona waktu sumber
+            <Dropdown label="Zona waktu sumber" value={timezone} options={ZONES.map(([value, label]) => ({ value, label }))} onChange={setTimezone} />
+          </span>
         </div>
         {mapping && (
           <>
             <div className="fields">
               {FIELDS.map((field) => (
-                <label key={field}>{field}
-                  <select value={column(field)} onChange={(e) => setColumn(field, e.target.value)}>
-                    <option value="">{field === 'volume' ? '(tidak ada)' : '(pilih)'}</option>
-                    {Array.from({ length: columns }, (_, i) => <option key={i} value={i}>kolom {i + 1}</option>)}
-                    {field === 'time' && columns > 1 && <option value="0+1">kolom 1 + 2</option>}
-                  </select>
-                </label>
+                <span key={field}>{field}
+                  <Dropdown label={field} value={String(column(field)) || '-'} onChange={(v) => setColumn(field, v === '-' ? '' : v)} options={[
+                    { value: '-', label: field === 'volume' ? '(tidak ada)' : '(pilih)' },
+                    ...Array.from({ length: columns }, (_, i) => ({ value: String(i), label: `kolom ${i + 1}` })),
+                    ...(field === 'time' && columns > 1 ? [{ value: '0+1', label: 'kolom 1 + 2' }] : []),
+                  ]} />
+                </span>
               ))}
-              <label>Ada baris judul<input type="checkbox" checked={mapping.has_header} onChange={(e) => setMapping({ ...mapping, has_header: e.target.checked })} /></label>
-              <label>Format waktu<input placeholder="otomatis, mis. %d/%m/%Y %H:%M" value={mapping.datetime_format ?? ''} onChange={(e) => setMapping({ ...mapping, datetime_format: e.target.value || null })} /></label>
+              <CheckBoxItem label="Ada baris judul" checked={mapping.has_header} onChange={(on) => setMapping({ ...mapping, has_header: on })} />
+              <label>Format waktu<Input size="small" placeholder="otomatis, mis. %d/%m/%Y %H:%M" value={mapping.datetime_format ?? ''} onChange={(e) => setMapping({ ...mapping, datetime_format: e.target.value || null })} /></label>
             </div>
-            <table className="preview"><tbody>{rows.slice(0, 6).map((row, i) => <tr key={i}>{row.map((cell, j) => <td key={j}>{cell}</td>)}</tr>)}</tbody></table>
-            <button className="primary" disabled={busy || !symbol.trim()} onClick={submit}>{busy ? 'Mengimpor…' : 'Impor'}</button>
+            <Table className="preview"><TableBody>{rows.slice(0, 6).map((row, i) => <TableRow key={i}>{row.map((cell, j) => <TableCell key={j}>{cell}</TableCell>)}</TableRow>)}</TableBody></Table>
+            <Button variant="primary" disabled={busy || !symbol.trim()} onClick={submit}>{busy ? 'Mengimpor…' : 'Impor'}</Button>
           </>
         )}
-        {error && <p className="error">{error}</p>}
+        {error && <Callout variant="danger" description={error} />}
         {done && (
           <div className="report">
             <p><b>{done.rows.toLocaleString()}</b> bar {done.symbol}: {formatTime(done.start)} – {formatTime(done.end)} UTC.</p>
@@ -104,10 +102,11 @@ export function ImportDialog({ datasets, onClose, onChanged }: { datasets: Datas
         {!datasets.length && <p>Belum ada.</p>}
         <ul className="datasets">
           {datasets.map((d) => (
-            <li key={d.id}><span>{d.symbol} · {d.rows.toLocaleString()} bar · {formatTime(d.start)} – {formatTime(d.end)}</span><button onClick={() => remove(d)}>Hapus</button></li>
+            <li key={d.id}><span>{d.symbol} · {d.rows.toLocaleString()} bar · {formatTime(d.start)} – {formatTime(d.end)}</span><Button size="small" variant="secondary" buttonType="destructive" onClick={() => remove(d)}>Hapus</Button></li>
           ))}
         </ul>
+        <Button variant="secondary" onClick={onClose}>Tutup</Button>
       </div>
-    </div>
+    </Modal>
   )
 }

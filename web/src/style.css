@@ -1,54 +1,64 @@
-:root { color-scheme: dark; --bg: #131722; --panel: #1e222d; --line: #2a2e39; --text: #d1d4dc; --accent: #2962ff; }
+/* Layout only. How controls look comes from OpenUI components and the OpenUI theme. */
 * { box-sizing: border-box; }
 html, body, #root { margin: 0; height: 100%; }
-body { background: var(--bg); color: var(--text); font: 13px/1.4 system-ui, sans-serif; }
-button, input, select { font: inherit; color: inherit; background: var(--panel); border: 1px solid var(--line); border-radius: 4px; padding: 4px 8px; }
-button { cursor: pointer; }
-button:disabled { opacity: .45; cursor: default; }
-button.active, button.primary { background: var(--accent); border-color: var(--accent); color: #fff; }
+body { background: var(--openui-background); color: var(--openui-text-neutral-primary); font-family: var(--openui-font-body, system-ui, sans-serif); font-size: var(--openui-font-size-sm, 13px); line-height: 1.4; }
+h2, h3, h4 { font-family: var(--openui-font-heading, inherit); }
 h2, h3 { margin: 4px 0 8px; }
+h4 { margin: 8px 0 4px; }
+figure { margin: 6px 0; }
+figure svg { width: 100%; height: 70px; background: var(--openui-sunk); }
+
 .app { display: flex; flex-direction: column; height: 100%; }
-.topbar { display: flex; flex-wrap: wrap; gap: 8px; align-items: center; padding: 6px 8px; border-bottom: 1px solid var(--line); }
+.topbar { display: flex; flex-wrap: wrap; gap: 8px; align-items: center; padding: 6px 8px; border-bottom: 1px solid var(--openui-border-default); }
+button, input, label, summary { font-family: inherit; }
+.topbar label, .topbar .inline, .menu summary { white-space: nowrap; }
 .group { display: inline-flex; gap: 2px; align-items: center; }
-.inline { display: inline-flex; gap: 4px; align-items: center; }
+.inline { display: inline-flex; gap: 6px; align-items: center; }
 .workspace { display: flex; flex: 1; min-height: 240px; overflow: hidden; }
-.tools { display: flex; flex-direction: column; gap: 3px; padding: 4px; width: 48px; flex: none; border-right: 1px solid var(--line); overflow-y: auto; }
+.tools { display: flex; flex-direction: column; align-items: center; gap: 3px; padding: 4px; width: 52px; flex: none; border-right: 1px solid var(--openui-border-default); overflow-y: auto; }
 .tools > * { flex: none; }
-.tools button, .tools select, .tools input { width: 100%; padding: 3px 0; text-align: center; }
-.tools hr { width: 100%; border-color: var(--line); }
+.tools hr { width: 100%; border: 0; border-top: 1px solid var(--openui-border-default); }
 main { flex: 1; min-width: 0; position: relative; }
 .chart { position: absolute; inset: 0; }
-.chart.picking { cursor: crosshair; outline: 2px dashed var(--accent); outline-offset: -2px; }
-.selection { position: absolute; z-index: 5; left: 50%; transform: translateX(-50%); top: 8px; display: flex; gap: 6px; align-items: center; background: var(--panel); border: 1px solid var(--line); border-radius: 6px; padding: 4px 8px; }
+.chart.picking { cursor: crosshair; outline: 2px dashed var(--openui-border-accent, currentColor); outline-offset: -2px; }
+.selection { position: absolute; z-index: 5; left: 50%; transform: translateX(-50%); top: 8px; display: flex; gap: 6px; align-items: center; background: var(--openui-elevated); border: 1px solid var(--openui-border-default); border-radius: 6px; padding: 4px 8px; }
+.simulation { display: flex; flex-wrap: wrap; gap: 4px 16px; align-items: baseline; background: var(--openui-elevated); border-bottom: 1px solid var(--openui-border-default); padding: 4px 8px; }
+.banner { display: flex; align-items: flex-start; gap: 8px; max-height: 120px; overflow: auto; }
+.banner > :first-child { flex: 1; }
+
 .menu { position: relative; }
-.menu summary { cursor: pointer; list-style: none; padding: 4px 8px; border: 1px solid var(--line); border-radius: 4px; }
-.menu > div { position: absolute; z-index: 20; top: 100%; left: 0; min-width: 230px; max-height: 60vh; overflow: auto; background: var(--panel); border: 1px solid var(--line); border-radius: 6px; padding: 8px; }
-.menu label { display: flex; gap: 6px; align-items: center; }
-.menu.side > div { position: fixed; left: 52px; top: auto; bottom: 12px; min-width: 400px; }
+.menu summary { cursor: pointer; list-style: none; padding: 4px 8px; border: 1px solid var(--openui-border-default); border-radius: 6px; }
+.menu > div { position: absolute; z-index: 20; top: 100%; left: 0; min-width: 230px; max-height: 60vh; overflow: auto; background: var(--openui-elevated); border: 1px solid var(--openui-border-default); border-radius: 8px; padding: 8px; }
+.menu.side > div { position: fixed; left: 56px; top: auto; bottom: 12px; min-width: 400px; }
 .menu.side .row { display: flex; gap: 4px; margin-bottom: 4px; }
-.menu.side .row button { width: auto; padding: 3px 8px; }
 .params { padding-left: 20px; }
-.panel { display: flex; gap: 12px; height: 45%; border-top: 1px solid var(--line); padding: 8px; overflow: hidden; }
-.column { overflow: auto; width: 270px; }
-.column.grow { flex: 1; width: auto; }
-.column label, .params label { display: flex; justify-content: space-between; gap: 8px; margin: 3px 0; align-items: center; }
-.column label input, .column label select, .params label input { width: 150px; }
-.column input[type=checkbox], .params input[type=checkbox] { width: auto; }
+.params label { display: flex; justify-content: space-between; gap: 8px; margin: 3px 0; align-items: center; }
+
+.panel { display: flex; gap: 12px; height: 45%; border-top: 1px solid var(--openui-border-default); padding: 8px; overflow: hidden; }
+.column { display: flex; flex-direction: column; align-items: flex-start; gap: 6px; overflow: auto; width: 290px; }
+.column > * { flex: none; }
+.column > span { display: flex; justify-content: space-between; align-items: center; gap: 8px; width: 100%; }
+.column > span > :last-child { width: 190px; }
+.column label > :last-child, .params label > :last-child { width: 190px; flex: none; }
+.column.grow { flex: 1; width: auto; align-items: stretch; }
+.column label { display: flex; justify-content: space-between; gap: 8px; align-items: center; width: 100%; white-space: nowrap; }
 .stats { display: flex; flex-wrap: wrap; gap: 16px; }
 .stats div { display: flex; flex-direction: column; }
 .stats b { font-size: 16px; }
-figure { margin: 6px 0; } figure svg { width: 100%; height: 70px; background: var(--panel); }
-table { border-collapse: collapse; width: 100%; }
-th, td { text-align: left; padding: 2px 6px; border-bottom: 1px solid var(--line); white-space: nowrap; }
-tbody tr { cursor: pointer; } tr.active { background: var(--line); }
-.win { color: #26a69a; } .loss { color: #ef5350; }
+th, td { white-space: nowrap; }
+td.moves { white-space: normal; min-width: 160px; }
+tbody tr[title="Lihat di chart"] { cursor: pointer; }
+.openui-callout { white-space: pre-wrap; }
+.compare { margin-bottom: 8px; }
+.win { color: var(--openui-text-success-primary); }
+.loss { color: var(--openui-text-danger-primary); }
 .note { opacity: .7; }
-.error { color: #ff8a80; white-space: pre-wrap; margin: 4px 0; }
-.banner { display: flex; justify-content: space-between; gap: 8px; padding: 6px 8px; background: #3b1f24; margin: 0; max-height: 120px; overflow: auto; }
-.modal { position: fixed; inset: 0; background: #000a; display: grid; place-items: center; z-index: 50; }
-.dialog { background: var(--bg); border: 1px solid var(--line); border-radius: 8px; padding: 16px; width: min(860px, 94vw); max-height: 90vh; overflow: auto; }
-.dialog header { display: flex; justify-content: space-between; align-items: center; }
-.fields { display: flex; flex-wrap: wrap; gap: 10px; margin-bottom: 8px; }
-.fields label { display: flex; flex-direction: column; gap: 2px; }
-.preview { margin-bottom: 8px; } .preview td { font-family: ui-monospace, monospace; }
-.datasets { padding: 0; list-style: none; } .datasets li { display: flex; justify-content: space-between; gap: 8px; margin-bottom: 4px; }
+
+.dialog { display: flex; flex-direction: column; gap: 12px; }
+.fields { display: flex; flex-wrap: wrap; gap: 10px; align-items: flex-end; }
+.fields label, .fields > span { display: flex; flex-direction: column; gap: 2px; }
+.datasets { padding: 0; list-style: none; }
+.datasets li { display: flex; justify-content: space-between; align-items: center; gap: 8px; margin-bottom: 4px; }
+.panel th, .panel td { padding: 4px 8px; }
+.compare small { margin-left: 6px; }
+.dialog > button { align-self: flex-end; }

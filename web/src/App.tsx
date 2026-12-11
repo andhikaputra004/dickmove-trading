@@ -8,12 +8,15 @@ import { ImportDialog } from './ImportDialog'
 import { TOOLS } from './overlays'
 import { ParamsForm } from './ParamsForm'
 import { ReplayController } from './replay'
+import { nextEvent } from './simulation'
+import { SimulationBar } from './SimulationBar'
 import { useDrawings } from './useDrawings'
 import { useScriptIndicators } from './useScriptIndicators'
+import { Button, Callout, CheckBoxItem, Dropdown, IconButton, Input } from './ui'
 
 const DAY_ZONES: [string, string][] = [['America/New_York', 'New York'], ['UTC', 'UTC'], ['Asia/Jakarta', 'WIB'], ['Europe/London', 'London'], ['Etc/GMT-2', 'GMT+2'], ['Etc/GMT-3', 'GMT+3']]
 const DEFAULT_DAY: Day = { day_tz: 'America/New_York', day_hour: 17 }
-const SPEEDS = [0.5, 1, 2, 5, 10]
+const SPEEDS = [0.5, 1, 2, 5, 10, 25, 50]
 
 function stored<T>(key: string, fallback: T): T {
   try { return JSON.parse(localStorage.getItem(key) ?? '') as T } catch { return fallback }
@@ -32,6 +35,10 @@ export function App() {
   const [showBacktest, setShowBacktest] = useState(false)
   const [builtins, setBuiltins] = useState<string[]>(() => stored('indicators', ['VOL']))
   const [run, setRun] = useState<Run | null>(null)
+  /** the backtest run being played back on the chart */
+  const [simulation, setSimulation] = useState<Run | null>(null)
+  const [simulationRequest, setSimulationRequest] = useState(0)
+  const pendingSimulation = useRef<{ run: Run; cursor: number } | null>(null)
   const [tool, setTool] = useState<string | null>(null)
   const [magnet, setMagnet] = useState<Magnet>('normal')
   const [color, setColor] = useState('#2962ff')
@@ -79,6 +86,7 @@ export function App() {
         const range = chartRef.current?.range()
         element.dataset.last = String(range?.last ?? '')
         void refreshScripts.current()
+        setReplayVersion((v) => v + 1)
       },
     })
     chartRef.current = created
@@ -107,11 +115,19 @@ export function App() {
   }, [datasetId, timeframe, day, builtins])
 
   // a different symbol ends the replay; a different timeframe keeps its position
-  useEffect(() => { replay.exit(); setPicking(false); setAnchor(null) }, [datasetId])
+  useEffect(() => { replay.exit(); setPicking(false); setAnchor(null); setSimulation(null) }, [datasetId])
   useEffect(() => { if (dataset && !timeframes.includes(timeframe)) setTimeframe(timeframes[0]) }, [dataset?.id])
 
   async function load() {
     if (!controller || !dataset || !timeframes.includes(timeframe)) return
+    const pending = pendingSimulation.current
+    // only once the chart shows what the run used; a dataset switch has ended the previous replay by now
+    if (pending && pending.run.dataset_id === dataset.id && pending.run.timeframe === timeframe
+      && pending.run.day_tz === day.day_tz && pending.run.day_hour === day.day_hour) {
+      pendingSimulation.current = null
+      replay.start(pending.cursor, pending.run.last ?? null)
+      setSimulation(pending.run)
+    }
     const next: View = { datasetId: dataset.id, symbol: dataset.symbol, timeframe, cursor: replay.cursor, anchor: replay.cursor === null ? anchor : null, ...day }
     view.current = next
     try {
@@ -122,23 +138,46 @@ export function App() {
       controller.show(next, precisionOf(sample.candles))
     } catch (e) { fail(e as Error) }
   }
-  useEffect(() => { replay.interrupt(); void load() }, [controller, dataset?.id, timeframe, day.day_tz, day.day_hour, anchor])
+  useEffect(() => { replay.interrupt(); void load() }, [controller, dataset?.id, timeframe, day.day_tz, day.day_hour, anchor, simulationRequest])
 
   useEffect(() => { BUILTIN_INDICATORS.forEach((name) => controller?.toggleBuiltin(name, builtins.includes(name))) }, [controller, builtins])
   useEffect(() => { controller?.setTrades(run && run.dataset_id === datasetId ? run.trades : []) }, [controller, run, datasetId])
 
-  async function startReplay(timestamp: number) {
+  async function startReplay(timestamp: number, limit: number | null = null) {
     const current = view.current
     if (!current) return
     setPicking(false)
     try {
       const first = await api.step(current.datasetId, { cursor: timestamp - 1, timeframe: current.timeframe, interval: current.timeframe, day_tz: current.day_tz, day_hour: current.day_hour })
-      replay.start(first.cursor)
+      replay.start(first.cursor, limit)
       void load()
     } catch (e) { fail(e as Error) }
   }
 
+  /** Play a finished run back from its first candle. */
+  async function simulate(target: Run) {
+    try {
+      const step = await api.step(target.dataset_id, { cursor: target.start - 1, timeframe: target.timeframe, interval: target.timeframe, day_tz: target.day_tz, day_hour: target.day_hour })
+      pendingSimulation.current = { run: target, cursor: step.cursor }
+      setPicking(false)
+      setAnchor(null)
+      setRun(target)
+      setDatasetId(target.dataset_id)
+      setDay({ day_tz: target.day_tz, day_hour: target.day_hour })
+      setTimeframe(target.timeframe)
+      setSimulationRequest((n) => n + 1)
+    } catch (e) { fail(e as Error) }
+  }
+
+  /** Another run (or none) on the chart ends the playback of the old one. */
+  function showRun(next: Run | null) {
+    if (simulation && next?.id !== simulation.id) exitReplay()
+    setRun(next)
+  }
+
   function exitReplay() {
+    pendingSimulation.current = null
+    setSimulation(null)
     replay.exit()
     setPicking(false)
     setAnchor(null)
@@ -163,7 +202,7 @@ export function App() {
 
   useEffect(() => {
     const onKey = (event: KeyboardEvent) => {
-      if ((event.target as HTMLElement).closest('input, select, textarea')) return
+      if ((event.target as HTMLElement).closest('input, select, textarea, [role="listbox"], [role="dialog"], [role="menu"], [role="combobox"]')) return
       const mod = event.metaKey || event.ctrlKey
       if (event.key === 'Escape') { pickTool(null); setPicking(false) }
       else if ((event.key === 'Delete' || event.key === 'Backspace') && drawings.selected) drawings.remove(drawings.selected.id)
@@ -176,7 +215,7 @@ export function App() {
   })
 
   function jumpTo(target: Run, time: number) {
-    if (replay.cursor !== null) replay.exit()
+    if (replay.cursor !== null) { replay.exit(); setSimulation(null) }
     if (target.dataset_id !== datasetId) setDatasetId(target.dataset_id)
     setDay({ day_tz: target.day_tz, day_hour: target.day_hour }) // show the candles the run actually used
     setTimeframe(target.timeframe)
@@ -188,91 +227,88 @@ export function App() {
   }
 
   const replaying = replay.cursor !== null
+  const upcoming = simulation && replaying ? nextEvent(simulation, replay.cursor!) : null
   const selected = drawings.selected
 
   return (
     <div className="app">
       <nav className="topbar">
-        <select aria-label="Dataset" value={datasetId} onChange={(e) => setDatasetId(e.target.value)}>
-          {!datasets.length && <option value="">(belum ada data)</option>}
-          {datasets.map((d) => <option key={d.id} value={d.id}>{d.symbol}</option>)}
-        </select>
-        <button onClick={() => setShowData(true)}>Data</button>
-        <span className="group">{timeframes.map((t) => <button key={t} className={t === timeframe ? 'active' : ''} onClick={() => setTimeframe(t)}>{t}</button>)}</span>
-        <label className="inline">Hari mulai
-          <select aria-label="Jam batas hari" value={day.day_hour} onChange={(e) => setDay({ ...day, day_hour: Number(e.target.value) })}>
-            {Array.from({ length: 24 }, (_, h) => <option key={h} value={h}>{String(h).padStart(2, '0')}:00</option>)}
-          </select>
-          <select aria-label="Zona batas hari" value={day.day_tz} onChange={(e) => setDay({ ...day, day_tz: e.target.value })}>
-            {DAY_ZONES.map(([value, text]) => <option key={value} value={value}>{text}</option>)}
-          </select>
-        </label>
+        <Dropdown label="Dataset" value={datasetId} placeholder="(belum ada data)" options={datasets.map((d) => ({ value: d.id, label: d.symbol }))} onChange={setDatasetId} />
+        <Button size="small" variant="secondary" onClick={() => setShowData(true)}>Data</Button>
+        <span className="group">{timeframes.map((t) => <Button key={t} size="small" variant={t === timeframe ? 'primary' : 'secondary'} onClick={() => setTimeframe(t)}>{t}</Button>)}</span>
+        <span className="inline">Hari mulai
+          <Dropdown label="Jam batas hari" value={String(day.day_hour)} options={Array.from({ length: 24 }, (_, h) => ({ value: String(h), label: `${String(h).padStart(2, '0')}:00` }))} onChange={(v) => setDay({ ...day, day_hour: Number(v) })} />
+          <Dropdown label="Zona batas hari" value={day.day_tz} options={DAY_ZONES.map(([value, label]) => ({ value, label }))} onChange={(v) => setDay({ ...day, day_tz: v })} />
+        </span>
         <details className="menu">
           <summary>Indikator</summary>
           <div>
             {BUILTIN_INDICATORS.map((name) => (
-              <label key={name}><input type="checkbox" checked={builtins.includes(name)} onChange={(e) => setBuiltins(e.target.checked ? [...builtins, name] : builtins.filter((n) => n !== name))} />{name}</label>
+              <CheckBoxItem key={name} label={name} checked={builtins.includes(name)} onChange={(on) => setBuiltins(on ? [...builtins, name] : builtins.filter((n) => n !== name))} />
             ))}
             <hr />
-            <b>Python</b> <button onClick={scripts.reload}>Muat ulang</button>
+            <b>Python</b> <Button size="extra-small" variant="secondary" onClick={scripts.reload}>Muat ulang</Button>
             {scripts.available.map((info) => {
               const on = scripts.active.find((s) => s.name === info.name)
               return (
                 <div key={info.name}>
-                  <label><input type="checkbox" checked={!!on} onChange={(e) => (e.target.checked ? scripts.add(info) : scripts.remove(info.name))} />{info.name}</label>
-                  {info.error && <p className="error">{info.error}</p>}
+                  <CheckBoxItem label={info.name} checked={!!on} onChange={(checked) => (checked ? scripts.add(info) : scripts.remove(info.name))} />
+                  {info.error && <Callout variant="danger" description={info.error} />}
                   {on && <div className="params"><ParamsForm values={on.params} onChange={(p) => scripts.setParams(info.name, p)} /></div>}
                 </div>
               )
             })}
           </div>
         </details>
-        <label className="inline">Ke tanggal<input type="datetime-local" disabled={replaying} onChange={(e) => { const time = parseUtc(e.target.value); if (!time || time > 0) setAnchor(time) }} /></label>
+        <label className="inline">Ke tanggal<Input type="datetime-local" size="small" disabled={replaying} onChange={(e) => { const time = parseUtc(e.target.value); if (!time || time > 0) setAnchor(time) }} /></label>
         <span className="group replay">
-          {!replaying && <button className={picking ? 'active' : ''} disabled={!dataset} onClick={() => setPicking(!picking)}>{picking ? 'Klik candle awal…' : 'Replay'}</button>}
+          {!replaying && <Button size="small" variant={picking ? 'primary' : 'secondary'} disabled={!dataset} onClick={() => setPicking(!picking)}>{picking ? 'Klik candle awal…' : 'Replay'}</Button>}
           {replaying && (
             <>
-              <button onClick={() => (replay.playing ? replay.pause() : replay.play())} disabled={replay.atEnd}>{replay.playing ? 'Pause' : 'Play'}</button>
-              <button onClick={() => void replay.step()} disabled={replay.atEnd} title="Shift + →">Step</button>
-              <select aria-label="Kecepatan" value={replay.speed} onChange={(e) => { replay.speed = Number(e.target.value); setReplayVersion((v) => v + 1) }}>
-                {SPEEDS.map((s) => <option key={s} value={s}>{s}×/detik</option>)}
-              </select>
-              <select aria-label="Langkah" value={interval} onChange={(e) => setStepInterval(e.target.value)}>
-                <option value="chart">per candle chart</option>
-                {timeframes.filter((t) => TIMEFRAMES[t].seconds < TIMEFRAMES[timeframe].seconds).map((t) => <option key={t} value={t}>per {t}</option>)}
-              </select>
-              <span data-testid="cursor">{formatTime(replay.cursor!)} UTC{replay.atEnd ? ' (akhir data)' : ''}</span>
-              <button onClick={exitReplay}>Keluar replay</button>
+              <Button size="small" variant="secondary" onClick={() => (replay.playing ? replay.pause() : replay.play())} disabled={replay.atEnd}>{replay.playing ? 'Pause' : 'Play'}</Button>
+              <Button size="small" variant="secondary" onClick={() => void replay.step()} disabled={replay.atEnd} title="Shift + →">Step</Button>
+              <Dropdown label="Kecepatan" value={String(replay.speed)} options={SPEEDS.map((s) => ({ value: String(s), label: `${s}×/detik` }))} onChange={(v) => { replay.speed = Number(v); setReplayVersion((n) => n + 1) }} />
+              <Dropdown label="Langkah" value={interval} options={[{ value: 'chart', label: 'per candle chart' }, ...timeframes.filter((t) => TIMEFRAMES[t].seconds < TIMEFRAMES[timeframe].seconds).map((t) => ({ value: t, label: `per ${t}` }))]} onChange={setStepInterval} />
+              <span data-testid="cursor">{formatTime(replay.cursor!)} UTC{replay.atEnd ? (simulation ? ' (selesai)' : ' (akhir data)') : ''}</span>
+              {simulation && <Button size="small" variant="secondary" disabled={upcoming === null} onClick={() => void startReplay(upcoming!, simulation.last ?? null)}>Trade berikutnya</Button>}
+              <Button size="small" variant="secondary" onClick={exitReplay}>Keluar replay</Button>
             </>
           )}
         </span>
-        <button className={showBacktest ? 'active' : ''} onClick={() => setShowBacktest(!showBacktest)}>Backtest</button>
+        <Button size="small" variant={showBacktest ? 'primary' : 'secondary'} onClick={() => setShowBacktest(!showBacktest)}>Backtest</Button>
       </nav>
 
-      {(error || scripts.error) && <pre className="error banner" role="alert">{error || scripts.error}<button onClick={() => setError('')}>×</button></pre>}
+      {(error || scripts.error) && (
+        <div className="banner" role="alert">
+          <Callout variant="danger" description={error || scripts.error} />
+          <Button size="extra-small" variant="tertiary" aria-label="Tutup pesan" onClick={() => setError('')}>×</Button>
+        </div>
+      )}
+
+      {simulation && replaying && <SimulationBar run={simulation} cursor={replay.cursor!} price={controller?.lastClose(replay.cursor!) ?? null} />}
 
       <div className="workspace">
         <aside className="tools" aria-label="Alat gambar">
-          <button className={tool === null ? 'active' : ''} title="Kursor (Esc)" onClick={() => pickTool(null)}>↖</button>
-          {TOOLS.map((t) => <button key={t.name} className={tool === t.name ? 'active' : ''} title={t.label} aria-label={t.label} disabled={!drawings.ready} onClick={() => pickTool(t.name)}>{t.icon}</button>)}
+          <IconButton size="small" variant={tool === null ? 'primary' : 'tertiary'} aria-pressed={tool === null} title="Kursor (Esc)" aria-label="Kursor" icon="↖" onClick={() => pickTool(null)} />
+          {TOOLS.map((t) => <IconButton key={t.name} size="small" variant={tool === t.name ? 'primary' : 'tertiary'} aria-pressed={tool === t.name} title={t.label} aria-label={t.label} disabled={!drawings.ready} icon={t.icon} onClick={() => pickTool(t.name)} />)}
           <hr />
-          <button className={magnet !== 'normal' ? 'active' : ''} title={`Magnet: ${magnet}`} aria-label="Magnet" onClick={() => {
+          <IconButton size="small" variant={magnet !== 'normal' ? 'primary' : 'tertiary'} title={`Magnet: ${magnet}`} aria-label="Magnet" icon={magnet === 'strong_magnet' ? '🧲+' : '🧲'} onClick={() => {
             const next: Magnet = magnet === 'normal' ? 'weak_magnet' : magnet === 'weak_magnet' ? 'strong_magnet' : 'normal'
             setMagnet(next); controller?.setMagnet(next)
-          }}>{magnet === 'strong_magnet' ? '🧲+' : '🧲'}</button>
-          <button title="Undo (Ctrl/Cmd+Z)" aria-label="Undo" disabled={!drawings.canUndo} onClick={drawings.undo}>↶</button>
-          <button title="Redo (Ctrl/Cmd+Shift+Z)" aria-label="Redo" disabled={!drawings.canRedo} onClick={drawings.redo}>↷</button>
+          }} />
+          <IconButton size="small" variant="tertiary" title="Undo (Ctrl/Cmd+Z)" aria-label="Undo" disabled={!drawings.canUndo} icon="↶" onClick={drawings.undo} />
+          <IconButton size="small" variant="tertiary" title="Redo (Ctrl/Cmd+Shift+Z)" aria-label="Redo" disabled={!drawings.canRedo} icon="↷" onClick={drawings.redo} />
           <input type="color" title="Warna" value={color} onChange={(e) => restyle({ color: e.target.value })} />
-          <select title="Ketebalan" value={width} onChange={(e) => restyle({ width: Number(e.target.value) })}>{[1, 2, 3, 4].map((n) => <option key={n}>{n}</option>)}</select>
+          <Dropdown label="Ketebalan" value={String(width)} options={[1, 2, 3, 4].map((n) => ({ value: String(n), label: String(n) }))} onChange={(v) => restyle({ width: Number(v) })} />
           <details className="menu side">
             <summary title="Daftar gambar">≡ {drawings.items.length}</summary>
             <div data-testid="drawing-list">
               {drawings.items.map((d) => (
                 <div key={d.id} className={`row ${selected?.id === d.id ? 'active' : ''}`}>
-                  <button onClick={() => drawings.select(d.id)}>{TOOLS.find((t) => t.name === d.name)?.label.split(':')[0] ?? d.name}</button>
-                  <button onClick={() => drawings.update(d.id, { visible: !d.visible })}>{d.visible ? 'Sembunyikan' : 'Tampilkan'}</button>
-                  <button onClick={() => drawings.update(d.id, { lock: !d.lock })}>{d.lock ? 'Buka kunci' : 'Kunci'}</button>
-                  <button disabled={d.lock} onClick={() => drawings.remove(d.id)}>Hapus</button>
+                  <Button size="extra-small" variant={selected?.id === d.id ? 'primary' : 'secondary'} onClick={() => drawings.select(d.id)}>{TOOLS.find((t) => t.name === d.name)?.label.split(':')[0] ?? d.name}</Button>
+                  <Button size="extra-small" variant="secondary" onClick={() => drawings.update(d.id, { visible: !d.visible })}>{d.visible ? 'Sembunyikan' : 'Tampilkan'}</Button>
+                  <Button size="extra-small" variant="secondary" onClick={() => drawings.update(d.id, { lock: !d.lock })}>{d.lock ? 'Buka kunci' : 'Kunci'}</Button>
+                  <Button size="extra-small" variant="secondary" buttonType="destructive" disabled={d.lock} onClick={() => drawings.remove(d.id)}>Hapus</Button>
                 </div>
               ))}
             </div>
@@ -283,10 +319,10 @@ export function App() {
           {selected && (
             <div className="selection">
               <span>{TOOLS.find((t) => t.name === selected.name)?.label.split(':')[0]}</span>
-              {selected.name === 'textNote' && <input key={selected.id} aria-label="Isi teks" defaultValue={String(selected.extendData ?? '')} onKeyDown={(e) => e.key === 'Enter' && e.currentTarget.blur()} onBlur={(e) => drawings.update(selected.id, { extendData: e.target.value })} />}
-              <button onClick={() => drawings.update(selected.id, { lock: !selected.lock })}>{selected.lock ? 'Buka kunci' : 'Kunci'}</button>
-              <button onClick={() => drawings.update(selected.id, { visible: false })}>Sembunyikan</button>
-              <button disabled={selected.lock} onClick={() => drawings.remove(selected.id)}>Hapus</button>
+              {selected.name === 'textNote' && <Input key={selected.id} size="small" aria-label="Isi teks" defaultValue={String(selected.extendData ?? '')} onKeyDown={(e) => e.key === 'Enter' && e.currentTarget.blur()} onBlur={(e) => drawings.update(selected.id, { extendData: e.target.value })} />}
+              <Button size="extra-small" variant="secondary" onClick={() => drawings.update(selected.id, { lock: !selected.lock })}>{selected.lock ? 'Buka kunci' : 'Kunci'}</Button>
+              <Button size="extra-small" variant="secondary" onClick={() => drawings.update(selected.id, { visible: false })}>Sembunyikan</Button>
+              <Button size="extra-small" variant="secondary" buttonType="destructive" disabled={selected.lock} onClick={() => drawings.remove(selected.id)}>Hapus</Button>
             </div>
           )}
           <div ref={container} data-testid="chart" className={`chart ${picking ? 'picking' : ''}`}
@@ -294,7 +330,7 @@ export function App() {
         </main>
       </div>
 
-      {showBacktest && dataset && <BacktestPanel dataset={dataset} timeframe={timeframe} day={day} run={run} onRun={setRun} onJump={jumpTo} />}
+      {showBacktest && dataset && <BacktestPanel dataset={dataset} timeframe={timeframe} day={day} run={run} onRun={showRun} onJump={jumpTo} onSimulate={(target) => void simulate(target)} />}
       {showData && <ImportDialog datasets={datasets} onClose={() => setShowData(false)} onChanged={reloadDatasets} />}
     </div>
   )

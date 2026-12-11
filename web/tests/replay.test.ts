@@ -105,3 +105,30 @@ describe('replay interrupted by a chart change', () => {
     expect(applied).toEqual([7])
   })
 })
+
+describe('replay with a limit', () => {
+  beforeEach(() => vi.useFakeTimers())
+  afterEach(() => vi.useRealTimers())
+
+  const make = () => new ReplayController({ fetchStep: async (cursor) => result(cursor + 1), apply: () => {} })
+
+  it('pauses at the limit and stays ended after a chart change', async () => {
+    const controller = make()
+    controller.start(0, 3)
+    controller.speed = 10
+    controller.play()
+    await vi.advanceTimersByTimeAsync(2000)
+    expect([controller.cursor, controller.playing, controller.atEnd]).toEqual([3, false, true])
+    controller.interrupt()
+    expect(controller.atEnd).toBe(true)
+  })
+
+  it('forgets the limit when replay is left', async () => {
+    const controller = make()
+    controller.start(0, 1)
+    controller.exit()
+    controller.start(5)
+    await controller.step()
+    expect(controller.atEnd).toBe(false)
+  })
+})

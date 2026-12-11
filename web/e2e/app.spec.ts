@@ -1,4 +1,5 @@
 import { expect, test, type Page } from '@playwright/test'
+import { chooseOption } from './openui'
 
 // 600 one-minute bars with a slow wave, so a moving average cross strategy trades.
 const START = Date.UTC(2024, 0, 2, 0, 0)
@@ -51,6 +52,25 @@ test('import a CSV and see it on the chart', async ({ page }) => {
   await expect(page.getByLabel('Dataset')).toContainText('TEST')
   await expect(page.getByTestId('chart').locator('canvas').first()).toBeVisible()
   await page.screenshot({ path: 'test-results/chart.png' })
+})
+
+test('import dialog closes on Escape without resetting the tool', async ({ page }) => {
+  await open(page)
+  await page.getByRole('button', { name: 'Trend line' }).click()
+  await page.getByRole('button', { name: 'Data', exact: true }).click()
+  await expect(page.getByRole('dialog', { name: 'Data' })).toBeVisible()
+  await page.keyboard.press('Escape')
+  await expect(page.getByRole('dialog', { name: 'Data' })).toHaveCount(0)
+  await expect(page.getByRole('button', { name: 'Trend line' })).toHaveAttribute('aria-pressed', 'true')
+})
+
+test('shortcuts ignore open widgets', async ({ page }) => {
+  await open(page)
+  await page.getByRole('button', { name: 'Trend line' }).click()
+  await expect(page.getByRole('button', { name: 'Trend line' })).toHaveAttribute('aria-pressed', 'true')
+  await page.getByRole('combobox', { name: 'Dataset', exact: true }).click()
+  await page.keyboard.press('Escape')
+  await expect(page.getByRole('button', { name: 'Trend line' })).toHaveAttribute('aria-pressed', 'true')
 })
 
 test('replay hides the future and moves forward', async ({ page }) => {
@@ -146,6 +166,16 @@ test('drawings survive a reload and can be undone', async ({ page }) => {
   await expect(list).toHaveText('≡ 11')
 })
 
+test('chart resizes when the backtest panel toggles', async ({ page }) => {
+  await open(page)
+  const height = async () => (await page.getByTestId('chart').boundingBox())!.height
+  const full = await height()
+  await page.getByRole('button', { name: 'Backtest', exact: true }).click()
+  await expect.poll(height).toBeLessThan(full - 50)
+  await page.getByRole('button', { name: 'Backtest', exact: true }).click()
+  await expect.poll(async () => Math.abs((await height()) - full)).toBeLessThan(3)
+})
+
 test('run the sample strategy and a Python indicator', async ({ page }) => {
   await open(page)
   await page.getByText('Indikator', { exact: true }).click()
@@ -158,6 +188,68 @@ test('run the sample strategy and a Python indicator', async ({ page }) => {
   await expect(page.getByRole('img', { name: 'Equity' })).toBeVisible()
   expect(Number(await page.getByTestId('Trade').textContent())).toBeGreaterThan(0)
   await page.screenshot({ path: 'test-results/backtest.png' })
+})
+
+test('a backtest run can be played back candle by candle', async ({ page }) => {
+  await open(page, 'M5')
+  await page.getByRole('button', { name: 'Backtest', exact: true }).click()
+  await chooseOption(page, 'Strategi', 'donchian')
+  await page.getByRole('button', { name: 'Semua data' }).click()
+  const answered = page.waitForResponse((r) => r.url().endsWith('/api/backtests') && r.request().method() === 'POST')
+  await page.getByRole('button', { name: 'Jalankan backtest' }).click()
+  const run = await (await answered).json()
+  expect(run.trades.length).toBeGreaterThan(0)
+
+  await page.getByRole('button', { name: 'Putar simulasi' }).click()
+  await expect.poll(() => cursorTime(page)).toBe(run.start + 4 * 60_000) // end of the first M5 candle
+  await expect.poll(() => lastOnChart(page)).toBe(run.start)
+  await expect(page.getByTestId('sim-Trade selesai')).toHaveText('0')
+  await page.getByRole('button', { name: 'Step' }).click()
+  await expect.poll(() => lastOnChart(page)).toBe(run.start + 5 * 60_000)
+
+  const next = page.getByRole('button', { name: 'Trade berikutnya' })
+  await next.click()
+  await expect(page.getByTestId('sim-position')).toContainText(run.trades[0].side.toUpperCase())
+  await page.screenshot({ path: 'test-results/simulation.png' })
+  while (await next.isEnabled()) {
+    const before = await cursorTime(page)
+    await next.click()
+    await expect.poll(() => cursorTime(page)).toBeGreaterThan(before)
+  }
+  // play out whatever is left after the last trade
+  const finished = page.getByText('(selesai)')
+  if (!(await finished.isVisible())) {
+    await chooseOption(page, 'Kecepatan', '50×/detik')
+    await page.getByRole('button', { name: 'Play', exact: true }).click()
+  }
+  await expect(finished).toBeVisible({ timeout: 20_000 })
+  const money = (value: number) => value.toLocaleString('en-US', { minimumFractionDigits: 2, maximumFractionDigits: 2 })
+  await expect(page.getByTestId('sim-Saldo')).toHaveText(money(run.config.capital + run.metrics.net_profit))
+  await page.getByRole('button', { name: 'Keluar replay' }).click()
+  await expect(page.getByTestId('sim-Saldo')).toHaveCount(0)
+})
+
+test('train and test parts are reported side by side with a log of the first trades', async ({ page }) => {
+  await open(page, 'M1')
+  await page.getByRole('button', { name: 'Backtest', exact: true }).click()
+  await chooseOption(page, 'Strategi', 'donchian')
+  await page.getByRole('button', { name: 'Semua data' }).click()
+  await page.getByLabel('Latih/uji 70/30').check()
+  const saved: { part: string; start: number }[] = []
+  page.on('response', async (r) => { if (r.url().endsWith('/api/backtests') && r.request().method() === 'POST') saved.push(await r.json()) })
+  await page.getByRole('button', { name: 'Jalankan backtest' }).click()
+  const compare = page.getByRole('table', { name: 'Latih vs uji' })
+  await expect(compare).toBeVisible()
+  expect(saved.map((r) => r.part)).toEqual(['train', 'test'])
+  expect(saved[1].start).toBe(START + 420 * 60_000) // 70% of 600 one-minute candles
+  await expect(compare.getByRole('button', { name: 'Uji' })).toBeVisible()
+  await expect(page.getByTestId('train-Trade')).not.toHaveText('')
+  const log = page.getByRole('table', { name: 'Log trade pertama' })
+  await expect(log.locator('tbody tr').first()).toBeVisible()
+  expect(await log.locator('tbody tr').count()).toBeLessThanOrEqual(10)
+  await compare.getByRole('button', { name: 'Uji' }).click()
+  await expect(page.getByText('data uji', { exact: false })).toBeVisible()
+  await page.screenshot({ path: 'test-results/train-test.png' })
 })
 
 test('a drawing can be moved, restyled and locked; the magnet snaps to a candle price', async ({ page }) => {
@@ -190,7 +282,7 @@ test('a drawing can be moved, restyled and locked; the magnet snaps to a candle 
 
   await clickChart(page, 0.5, 0.375) // select it on the line
   saved = drawingsSaved(page)
-  await page.getByTitle('Ketebalan').selectOption('3')
+  await chooseOption(page, 'Ketebalan', '3')
   await saved
   expect((await savedDrawings(page))[0].styles.line.size).toBe(3)
 
@@ -210,7 +302,7 @@ test('a drawing can be moved, restyled and locked; the magnet snaps to a candle 
   await clickChart(page, 0.4, 0.2)
   await saved
   const line = (await savedDrawings(page))[1]
-  const { candles } = await (await page.request.get('/api/datasets/' + (await page.getByLabel('Dataset').inputValue()) + '/candles?timeframe=M1&limit=1000')).json()
+  const { candles } = await (await page.request.get('/api/datasets/' + (await page.evaluate(() => JSON.parse(localStorage.getItem('dataset')!) as string)) + '/candles?timeframe=M1&limit=1000')).json()
   const candle = candles.find((c: { timestamp: number }) => c.timestamp === line.points[0].timestamp)
   const prices = [candle.open, candle.high, candle.low, candle.close]
   expect(Math.min(...prices.map((p) => Math.abs(p - line.points[0].value)))).toBeLessThan(0.005)
@@ -221,7 +313,7 @@ test('switching timeframe while replay is playing keeps the position and never s
   await open(page, 'M5')
   await page.getByRole('button', { name: 'Replay', exact: true }).click()
   await clickChart(page, 0.3, 0.4)
-  await page.getByLabel('Kecepatan').selectOption('10')
+  await chooseOption(page, 'Kecepatan', '10×/detik')
   await page.getByRole('button', { name: 'Play', exact: true }).click()
   await page.waitForTimeout(450)
   await page.getByRole('button', { name: 'M1', exact: true }).click()

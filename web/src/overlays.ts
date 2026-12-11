@@ -72,8 +72,28 @@ const tradeMark: OverlayTemplate<{ win: boolean; side: string; text: string }> =
   },
 }
 
+/** The position a replayed backtest is holding: one point per level at the entry time, then the newest candle. */
+const openTrade: OverlayTemplate<{ side: string; labels: string[] }> = {
+  name: 'openTrade', totalStep: 5, needDefaultPointFigure: false,
+  createPointFigures: ({ coordinates, overlay }) => {
+    const { side, labels } = overlay.extendData
+    if (coordinates.length <= labels.length) return []
+    const entry = coordinates[0]
+    const right = Math.max(coordinates[labels.length].x, entry.x + 60)
+    const up = side === 'long' ? 1 : -1
+    const colors: Record<string, string> = { ENTRY: '#2962ff', SL: RED, TP: GREEN }
+    return [
+      ...labels.flatMap((text, i): OverlayFigure[] => [
+        { type: 'line', attrs: { coordinates: [{ x: entry.x, y: coordinates[i].y }, { x: right, y: coordinates[i].y }] }, styles: { style: 'solid', color: colors[text] } },
+        { ...label(entry.x - 10, coordinates[i].y, text, colors[text]), attrs: { x: entry.x - 10, y: coordinates[i].y, text, align: 'right', baseline: 'middle' } },
+      ]),
+      { type: 'polygon', attrs: { coordinates: [entry, { x: entry.x - 6, y: entry.y + 10 * up }, { x: entry.x + 6, y: entry.y + 10 * up }] }, styles: { style: 'fill', color: up > 0 ? '#2962ff' : '#ff9800' } },
+    ]
+  },
+}
+
 export function registerCustomOverlays() {
-  for (const template of [rect, position('long'), position('short'), textNote, measure, tradeMark]) registerOverlay(template as OverlayTemplate)
+  for (const template of [rect, position('long'), position('short'), textNote, measure, tradeMark, openTrade]) registerOverlay(template as OverlayTemplate)
 }
 
 export const TOOLS: { name: string; label: string; icon: string }[] = [

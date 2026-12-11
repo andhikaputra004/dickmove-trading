@@ -14,17 +14,22 @@ export interface ScriptInfo { name: string; params: Record<string, unknown>; pan
 export interface IndicatorResult { timestamps: number[]; series: Record<string, (number | null)[]>; pane: string }
 export interface Trade {
   side: 'long' | 'short'; lots: number; entry_time: number; entry_price: number; exit_time: number; exit_price: number
-  reason: string; pnl: number
+  reason: string; pnl: number; sl: number | null; tp: number | null
+  /** absent in runs made before stops could move */
+  initial_sl?: number | null; stops?: [number, number][]; r_multiple?: number | null
 }
 export interface Metrics {
   trades: number; net_profit: number; win_rate: number | null; profit_factor: number | null; expectancy: number | null
   max_drawdown: number; max_drawdown_percent: number
+  total_return_percent?: number; cagr?: number | null; return_to_drawdown?: number | null
+  yearly?: { year: number; return_percent: number | null }[]
 }
 export interface RunSummary {
   id: string; created: number; strategy: string; symbol: string; dataset_id: string; timeframe: string; day_tz: string; day_hour: number
   params: Record<string, unknown>; config: Record<string, number>; metrics: Metrics; start: number; end: number
+  part?: 'train' | 'test' | null; split?: number
 }
-export interface Run extends RunSummary { trades: Trade[]; equity: { timestamp: number; equity: number; drawdown: number }[]; skipped_orders: number; fixed_lot_orders?: number }
+export interface Run extends RunSummary { trades: Trade[]; equity: { timestamp: number; equity: number; drawdown: number }[]; skipped_orders: number; fixed_lot_orders?: number; last?: number; warnings?: string[] }
 
 async function request<T>(path: string, init?: RequestInit): Promise<T> {
   const response = await fetch(`/api${path}`, init)

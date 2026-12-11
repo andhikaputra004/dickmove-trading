@@ -17,16 +17,20 @@ export class ReplayController {
   /** steps per second */
   speed = 1
   private session = 0
+  /** replay ends here, e.g. at the end of a backtest range; null = end of the data */
+  private limit: number | null = null
   private busy = false
   private timer: ReturnType<typeof setTimeout> | undefined
 
   constructor(private options: ReplayOptions) {}
 
-  start(cursor: number) {
+  start(cursor: number, limit: number | null = null) {
+    this.limit = limit
     this.reset(cursor)
   }
 
   exit() {
+    this.limit = null
     this.reset(null)
   }
 
@@ -38,22 +42,26 @@ export class ReplayController {
   private reset(cursor: number | null) {
     this.session++
     this.busy = false
-    this.atEnd = false
+    this.atEnd = this.reached(cursor)
     this.cursor = cursor
     this.pause()
   }
 
+  private reached(cursor: number | null) {
+    return cursor !== null && this.limit !== null && cursor >= this.limit
+  }
+
   async step() {
-    if (this.cursor === null || this.busy) return
+    if (this.cursor === null || this.busy || this.reached(this.cursor)) return
     const session = this.session
     this.busy = true
     try {
       const result = await this.options.fetchStep(this.cursor)
       if (session !== this.session) return
       this.cursor = result.cursor
-      this.atEnd = result.at_end
+      this.atEnd = result.at_end || this.reached(result.cursor)
       this.options.apply(result)
-      if (result.at_end) this.pause()
+      if (this.atEnd) this.pause()
       else this.options.onChange?.()
     } catch (error) {
       if (session !== this.session) return

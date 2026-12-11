@@ -1,14 +1,16 @@
+import { CheckBoxItem, Input } from './ui'
+
 export function ParamsForm({ values, onChange }: { values: Record<string, unknown>; onChange: (next: Record<string, unknown>) => void }) {
   return (
     <>
-      {Object.entries(values).map(([key, value]) => (
+      {Object.entries(values).map(([key, value]) => typeof value === 'boolean' ? (
+        <CheckBoxItem key={key} label={key} checked={value} onChange={(on) => onChange({ ...values, [key]: on })} />
+      ) : (
         <label key={key}>{key}
-          {typeof value === 'boolean' ? (
-            <input type="checkbox" checked={value} onChange={(e) => onChange({ ...values, [key]: e.target.checked })} />
-          ) : typeof value === 'number' ? (
-            <input type="number" step="any" defaultValue={value} onChange={(e) => e.target.value !== '' && onChange({ ...values, [key]: Number(e.target.value) })} />
+          {typeof value === 'number' ? (
+            <Input type="number" step="any" size="small" defaultValue={value} onChange={(e) => e.target.value !== '' && onChange({ ...values, [key]: Number(e.target.value) })} />
           ) : (
-            <input value={String(value)} onChange={(e) => onChange({ ...values, [key]: e.target.value })} />
+            <Input size="small" value={String(value)} onChange={(e) => onChange({ ...values, [key]: e.target.value })} />
           )}
         </label>
       ))}

@@ -1,6 +1,7 @@
 import { dispose, init, registerIndicator, type Chart, type KLineData, type Overlay, type OverlayEvent, type Period } from 'klinecharts'
 import { api, type Candle, type Day, type IndicatorResult, type Trade } from './api'
 import { keepTimes, type Drawing } from './drawings'
+import { stopAt } from './simulation'
 import { registerCustomOverlays } from './overlays'
 
 registerCustomOverlays()
@@ -135,6 +136,13 @@ export class ChartController {
     for (const candle of candles) this.push({ ...candle })
     this.renderTrades()
     this.events.onData()
+  }
+
+  /** Close of the newest candle the chart holds, unless that candle lies after `until`. */
+  lastClose(until: number) {
+    const data = this.chart.getDataList()
+    const newest = data[data.length - 1]
+    return newest && newest.timestamp <= until ? newest.close : null
   }
 
   range() {
@@ -320,6 +328,19 @@ export class ChartController {
     this.renderTrades()
   }
 
+  /** During a replay: the position held at the cursor, without anything about how it ends. */
+  private renderOpenTrade(cursor: number, last: number) {
+    const trade = this.trades.find((t) => t.entry_time <= cursor && cursor < t.exit_time)
+    if (!trade) return
+    const stop = stopAt(trade, cursor)
+    const levels = [trade.entry_price, stop, trade.tp]
+    this.chart.createOverlay({
+      name: 'openTrade', groupId: 'trades', lock: true,
+      points: levels.flatMap((value) => (value === null ? [] : [{ timestamp: trade.entry_time, value }])).concat({ timestamp: last, value: trade.entry_price }),
+      extendData: { side: trade.side, labels: ['ENTRY', ...(stop === null ? [] : ['SL']), ...(trade.tp === null ? [] : ['TP'])] },
+    })
+  }
+
   /** Marks only for trades inside the loaded candles (and never beyond the replay position). */
   private renderTrades() {
     this.chart.removeOverlay({ groupId: 'trades' })
@@ -335,5 +356,6 @@ export class ChartController {
         extendData: { win: trade.pnl > 0, side: trade.side, text: `${trade.pnl > 0 ? '+' : ''}${trade.pnl.toFixed(2)}` },
       })
     }
+    if (this.view.cursor !== null) this.renderOpenTrade(this.view.cursor, range.last)
   }
 }

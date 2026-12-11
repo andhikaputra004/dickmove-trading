@@ -1,13 +1,29 @@
 import { useEffect, useState } from 'react'
-import { api, type Dataset, type Day, type Run, type RunSummary, type ScriptInfo } from './api'
-import { formatNumber, formatTime, parseUtc } from './format'
+import { api, type Dataset, type Day, type Metrics, type Run, type RunSummary, type ScriptInfo, type Trade } from './api'
+import { formatNumber, formatPrice, formatTime, parseUtc } from './format'
 import { ParamsForm } from './ParamsForm'
+import { Button, Callout, CheckBoxItem, Dropdown, Input, Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from './ui'
 
 const CONFIG: [string, string, number][] = [
   ['capital', 'Modal awal', 10000], ['lots', 'Lot tetap', 0.1], ['risk_percent', 'Risiko per trade % (perlu SL)', 0],
   ['contract_size', 'Ukuran kontrak', 100], ['spread', 'Spread (harga)', 0], ['slippage', 'Slippage (harga)', 0], ['commission', 'Komisi per lot', 0],
 ]
 const MAX_ROWS = 500
+const LOG_ROWS = 10
+const SPLIT = 0.7
+const PARTS = { train: 'Latih', test: 'Uji' } as const
+const percent = (value: number | null | undefined, digits = 2) => (value == null ? '–' : `${formatNumber(value, digits)}%`)
+
+/** The figures of one run, in report order. */
+function figures(m: Metrics): [string, string][] {
+  return [
+    ['Total return', percent(m.total_return_percent)], ['CAGR', percent(m.cagr)],
+    ['Max drawdown', `${formatNumber(m.max_drawdown)} (${formatNumber(m.max_drawdown_percent, 1)}%)`],
+    ['Return / Max DD', formatNumber(m.return_to_drawdown ?? null)], ['Win rate', percent(m.win_rate, 1)],
+    ['Profit factor', formatNumber(m.profit_factor)], ['Trade', String(m.trades)],
+    ['Net profit', formatNumber(m.net_profit)], ['Expectancy', formatNumber(m.expectancy)],
+  ]
+}
 
 interface Props {
   dataset: Dataset
@@ -16,9 +32,10 @@ interface Props {
   run: Run | null
   onRun: (run: Run | null) => void
   onJump: (run: Run, time: number) => void
+  onSimulate: (run: Run) => void
 }
 
-export function BacktestPanel({ dataset, timeframe, day, run, onRun, onJump }: Props) {
+export function BacktestPanel({ dataset, timeframe, day, run, onRun, onJump, onSimulate }: Props) {
   const [strategies, setStrategies] = useState<ScriptInfo[]>([])
   const [name, setName] = useState('')
   const [params, setParams] = useState<Record<string, unknown>>({})
@@ -28,6 +45,9 @@ export function BacktestPanel({ dataset, timeframe, day, run, onRun, onJump }: P
   const [runs, setRuns] = useState<RunSummary[]>([])
   const [error, setError] = useState('')
   const [busy, setBusy] = useState(false)
+  /** run the first 70% (train) and the last 30% (test) of the range separately */
+  const [split, setSplit] = useState(false)
+  const [pair, setPair] = useState<Run[] | null>(null)
 
   const fail = (e: unknown) => setError((e as Error).message)
   const choose = (next: string, list = strategies) => { setName(next); setParams({ ...(list.find((s) => s.name === next)?.params ?? {}) }) }
@@ -50,10 +70,15 @@ export function BacktestPanel({ dataset, timeframe, day, run, onRun, onJump }: P
   async function execute() {
     setBusy(true); setError('')
     try {
-      const result = await api.backtest({
-        dataset_id: dataset.id, strategy: name, timeframe, params, config, start: parseUtc(start), end: parseUtc(end), ...day,
-      })
-      onRun(result); setRuns(await api.runs())
+      const body = { dataset_id: dataset.id, strategy: name, timeframe, params, config, start: parseUtc(start), end: parseUtc(end), ...day }
+      if (split) {
+        const train = await api.backtest({ ...body, part: 'train', split: SPLIT })
+        const test = await api.backtest({ ...body, part: 'test', split: SPLIT })
+        setPair([train, test]); onRun(train)
+      } else {
+        setPair(null); onRun(await api.backtest(body))
+      }
+      setRuns(await api.runs())
     } catch (e) { fail(e) }
     setBusy(false)
   }
@@ -64,77 +89,125 @@ export function BacktestPanel({ dataset, timeframe, day, run, onRun, onJump }: P
     <section className="panel" aria-label="Backtest">
       <div className="column">
         <h3>Backtest {dataset.symbol} {timeframe}</h3>
-        <label>Strategi
-          <select value={name} onChange={(e) => choose(e.target.value)}>
-            {strategies.map((s) => <option key={s.name} value={s.name}>{s.name}{s.error ? ' (error)' : ''}</option>)}
-          </select>
-        </label>
-        <button onClick={reload}>Muat ulang daftar</button>
-        {selected?.error && <p className="error">{selected.error}</p>}
-        <label>Dari (UTC)<input type="datetime-local" value={start} onChange={(e) => setStart(e.target.value)} /></label>
-        <label>Sampai (UTC)<input type="datetime-local" value={end} onChange={(e) => setEnd(e.target.value)} /></label>
+        <span>Strategi
+          <Dropdown label="Strategi" value={name} options={strategies.map((s) => ({ value: s.name, label: `${s.name}${s.error ? ' (error)' : ''}` }))} onChange={choose} />
+        </span>
+        <Button size="small" variant="secondary" onClick={reload}>Muat ulang daftar</Button>
+        {selected?.error && <Callout variant="danger" description={selected.error} />}
+        <label>Dari (UTC)<Input size="small" type="datetime-local" value={start} onChange={(e) => setStart(e.target.value)} /></label>
+        <label>Sampai (UTC)<Input size="small" type="datetime-local" value={end} onChange={(e) => setEnd(e.target.value)} /></label>
+        <Button size="small" variant="secondary" onClick={() => { setStart(''); setEnd('') }} title="Kosong = dari data pertama sampai terakhir">Semua data</Button>
         <details open><summary>Parameter strategi</summary><ParamsForm key={name} values={params} onChange={setParams} /></details>
         <details><summary>Biaya dan ukuran posisi</summary>
           {CONFIG.map(([key, text]) => (
-            <label key={key}>{text}<input type="number" step="any" min="0" value={config[key]} onChange={(e) => setConfig({ ...config, [key]: Number(e.target.value) })} /></label>
+            <label key={key}>{text}<Input size="small" type="number" step="any" min="0" value={config[key]} onChange={(e) => setConfig({ ...config, [key]: Number(e.target.value) })} /></label>
           ))}
         </details>
-        <button className="primary" disabled={busy || !name} onClick={execute}>{busy ? 'Berjalan…' : 'Jalankan backtest'}</button>
-        {error && <pre className="error">{error}</pre>}
+        <CheckBoxItem label={`Latih/uji ${SPLIT * 100}/${Math.round((1 - SPLIT) * 100)}`} checked={split} onChange={setSplit} />
+        <Button variant="primary" disabled={busy || !name} onClick={execute}>{busy ? 'Berjalan…' : 'Jalankan backtest'}</Button>
+        {error && <Callout variant="danger" description={error} />}
       </div>
 
       <div className="column grow">
-        {run ? <Result run={run} onJump={onJump} /> : <p>Belum ada hasil.</p>}
+        {pair && run && pair.some((r) => r.id === run.id) && <Compare runs={pair} current={run} onRun={onRun} />}
+        {run ? <Result run={run} onJump={onJump} onSimulate={onSimulate} /> : <p>Belum ada hasil.</p>}
       </div>
 
       <div className="column">
         <h3>Riwayat run</h3>
-        <table>
-          <thead><tr><th>Strategi</th><th>Net</th><th>PF</th><th>Trade</th><th /></tr></thead>
-          <tbody>
+        <Table>
+          <TableHeader><TableRow><TableHead>Strategi</TableHead><TableHead>Net</TableHead><TableHead>PF</TableHead><TableHead>Trade</TableHead><TableHead /></TableRow></TableHeader>
+          <TableBody>
             {runs.map((r) => (
-              <tr key={r.id} className={run?.id === r.id ? 'active' : ''} title={`${JSON.stringify(r.params)}\n${JSON.stringify(r.config)}`}>
-                <td><button onClick={() => api.run(r.id).then(onRun).catch(fail)}>{r.strategy} {r.symbol} {r.timeframe}</button></td>
-                <td>{formatNumber(r.metrics.net_profit)}</td><td>{formatNumber(r.metrics.profit_factor)}</td><td>{r.metrics.trades}</td>
-                <td><button aria-label="Hapus run" onClick={() => api.deleteRun(r.id).then(() => { if (run?.id === r.id) onRun(null); return reload() }).catch(fail)}>×</button></td>
-              </tr>
+              <TableRow key={r.id} className={run?.id === r.id ? 'active' : ''} title={`${JSON.stringify(r.params)}\n${JSON.stringify(r.config)}`}>
+                <TableCell><Button size="extra-small" variant="tertiary" onClick={() => api.run(r.id).then(onRun).catch(fail)}>{r.strategy} {r.symbol} {r.timeframe}{r.part ? ` · ${PARTS[r.part]}` : ''}</Button></TableCell>
+                <TableCell>{formatNumber(r.metrics.net_profit)}</TableCell><TableCell>{formatNumber(r.metrics.profit_factor)}</TableCell><TableCell>{r.metrics.trades}</TableCell>
+                <TableCell><Button size="extra-small" variant="tertiary" aria-label="Hapus run" onClick={() => api.deleteRun(r.id).then(() => { if (run?.id === r.id) onRun(null); return reload() }).catch(fail)}>×</Button></TableCell>
+              </TableRow>
             ))}
-          </tbody>
-        </table>
+          </TableBody>
+        </Table>
       </div>
     </section>
   )
 }
 
-function Result({ run, onJump }: { run: Run; onJump: Props['onJump'] }) {
-  const m = run.metrics
-  const stats: [string, string][] = [
-    ['Net profit', formatNumber(m.net_profit)], ['Trade', String(m.trades)], ['Win rate', m.win_rate === null ? '–' : `${formatNumber(m.win_rate, 1)}%`],
-    ['Profit factor', formatNumber(m.profit_factor)], ['Expectancy', formatNumber(m.expectancy)],
-    ['Max drawdown', `${formatNumber(m.max_drawdown)} (${formatNumber(m.max_drawdown_percent, 1)}%)`],
-  ]
+function Result({ run, onJump, onSimulate }: { run: Run } & Pick<Props, 'onJump' | 'onSimulate'>) {
+  const stats = figures(run.metrics)
   return (
     <>
+      <Button variant="primary" onClick={() => onSimulate(run)} title="Putar run ini di chart, candle demi candle">Putar simulasi</Button>
       <div className="stats">{stats.map(([label, value]) => <div key={label}><small>{label}</small><b data-testid={label}>{value}</b></div>)}</div>
-      <p className="note">{run.strategy} · {run.symbol} {run.timeframe} · {formatTime(run.start)} – {formatTime(run.end)}
+      <p className="note">{run.strategy} · {run.symbol} {run.timeframe}{run.part ? ` · data ${PARTS[run.part].toLowerCase()}` : ''} · {formatTime(run.start)} – {formatTime(run.end)}
         {run.skipped_orders ? ` · ${run.skipped_orders} order dilewati (ukuran posisi tidak bisa dihitung)` : ''}</p>
-      {!!run.fixed_lot_orders && <p className="error">{run.fixed_lot_orders} order tanpa SL memakai lot tetap, bukan risiko per trade.</p>}
-      <Curve title="Equity" values={run.equity.map((e) => e.equity)} color="#26a69a" />
-      <Curve title="Drawdown" values={run.equity.map((e) => -e.drawdown)} color="#ef5350" />
-      <table>
-        <thead><tr><th>Sisi</th><th>Lot</th><th>Entry (UTC)</th><th>Harga</th><th>Exit</th><th>Harga</th><th>Alasan</th><th>PnL</th></tr></thead>
-        <tbody>
+      {!!run.fixed_lot_orders && <Callout variant="warning" description={`${run.fixed_lot_orders} order tanpa SL memakai lot tetap, bukan risiko per trade.`} />}
+      {run.warnings?.map((text) => <Callout key={text} variant="warning" description={text} />)}
+      <Curve title="Equity" values={run.equity.map((e) => e.equity)} color="var(--openui-text-success-primary)" />
+      <Curve title="Drawdown" values={run.equity.map((e) => -e.drawdown)} color="var(--openui-text-danger-primary)" />
+      {!!run.metrics.yearly?.length && (
+        <details><summary>Return per tahun</summary>
+          <Table aria-label="Return per tahun"><TableBody>
+            {run.metrics.yearly.map((y) => <TableRow key={y.year}><TableCell>{y.year}</TableCell><TableCell className={(y.return_percent ?? 0) >= 0 ? 'win' : 'loss'}>{percent(y.return_percent)}</TableCell></TableRow>)}
+          </TableBody></Table>
+        </details>
+      )}
+      <details open><summary>Log {LOG_ROWS} trade pertama</summary><FirstTrades run={run} onJump={onJump} /></details>
+      <h4>Semua trade (terbaru dulu)</h4>
+      <Table>
+        <TableHeader><TableRow><TableHead>Sisi</TableHead><TableHead>Lot</TableHead><TableHead>Entry (UTC)</TableHead><TableHead>Harga</TableHead><TableHead>Exit</TableHead><TableHead>Harga</TableHead><TableHead>Alasan</TableHead><TableHead>PnL</TableHead></TableRow></TableHeader>
+        <TableBody>
           {run.trades.slice(-MAX_ROWS).reverse().map((t, i) => (
-            <tr key={i} onClick={() => onJump(run, t.entry_time)} title="Lihat di chart">
-              <td>{t.side}</td><td>{t.lots}</td><td>{formatTime(t.entry_time)}</td><td>{t.entry_price.toFixed(5)}</td>
-              <td>{formatTime(t.exit_time)}</td><td>{t.exit_price.toFixed(5)}</td><td>{t.reason}</td>
-              <td className={t.pnl > 0 ? 'win' : 'loss'}>{formatNumber(t.pnl)}</td>
-            </tr>
+            <TableRow key={i} onClick={() => onJump(run, t.entry_time)} title="Lihat di chart">
+              <TableCell>{t.side}</TableCell><TableCell>{t.lots}</TableCell><TableCell>{formatTime(t.entry_time)}</TableCell><TableCell>{t.entry_price.toFixed(5)}</TableCell>
+              <TableCell>{formatTime(t.exit_time)}</TableCell><TableCell>{t.exit_price.toFixed(5)}</TableCell><TableCell>{t.reason}</TableCell>
+              <TableCell className={t.pnl > 0 ? 'win' : 'loss'}>{formatNumber(t.pnl)}</TableCell>
+            </TableRow>
           ))}
-        </tbody>
-      </table>
+        </TableBody>
+      </Table>
       {run.trades.length > MAX_ROWS && <p className="note">Menampilkan {MAX_ROWS} trade terakhir dari {run.trades.length}.</p>}
     </>
+  )
+}
+
+/** The first trades with everything needed to check entries and stop moves by hand. */
+function FirstTrades({ run, onJump }: { run: Run; onJump: Props['onJump'] }) {
+  const oneR = (t: Trade) => (t.initial_sl == null ? null : Math.abs(t.entry_price - t.initial_sl))
+  return (
+    <Table aria-label="Log trade pertama">
+      <TableHeader><TableRow><TableHead>#</TableHead><TableHead>Sisi</TableHead><TableHead>Entry (UTC)</TableHead><TableHead>Harga</TableHead><TableHead>SL awal</TableHead><TableHead>1R</TableHead><TableHead>SL digeser</TableHead><TableHead>Exit</TableHead><TableHead>Harga</TableHead><TableHead>Alasan</TableHead><TableHead>R</TableHead><TableHead>PnL</TableHead></TableRow></TableHeader>
+      <TableBody>
+        {run.trades.slice(0, LOG_ROWS).map((t, i) => (
+          <TableRow key={i} onClick={() => onJump(run, t.entry_time)} title="Lihat di chart">
+            <TableCell>{i + 1}</TableCell><TableCell>{t.side}</TableCell><TableCell>{formatTime(t.entry_time)}</TableCell><TableCell>{formatPrice(t.entry_price)}</TableCell>
+            <TableCell>{formatPrice(t.initial_sl ?? t.sl)}</TableCell><TableCell>{formatPrice(oneR(t))}</TableCell>
+            <TableCell className="moves">{t.stops?.length ? t.stops.map(([time, value]) => `${formatTime(time).slice(5)} → ${formatPrice(value)}`).join(', ') : '–'}</TableCell>
+            <TableCell>{formatTime(t.exit_time)}</TableCell><TableCell>{formatPrice(t.exit_price)}</TableCell><TableCell>{t.reason}</TableCell>
+            <TableCell>{t.r_multiple == null ? '–' : formatNumber(t.r_multiple)}</TableCell>
+            <TableCell className={t.pnl > 0 ? 'win' : 'loss'}>{formatNumber(t.pnl)}</TableCell>
+          </TableRow>
+        ))}
+      </TableBody>
+    </Table>
+  )
+}
+
+/** Train and test side by side: an edge that holds only on the train part is likely overfit. */
+function Compare({ runs, current, onRun }: { runs: Run[]; current: Run; onRun: Props['onRun'] }) {
+  const rows = runs.map((r) => figures(r.metrics))
+  const years = [...new Set(runs.flatMap((r) => r.metrics.yearly?.map((y) => y.year) ?? []))].sort()
+  const yearOf = (r: Run, year: number) => r.metrics.yearly?.find((y) => y.year === year)?.return_percent
+  return (
+    <Table className="compare" aria-label="Latih vs uji">
+      <TableHeader><TableRow><TableHead />{runs.map((r) => (
+        <TableHead key={r.id}><Button size="extra-small" variant={r.id === current.id ? 'primary' : 'secondary'} onClick={() => onRun(r)}>{r.part ? PARTS[r.part] : r.id}</Button>
+          <small> {formatTime(r.start).slice(0, 10)} – {formatTime(r.end).slice(0, 10)}</small></TableHead>
+      ))}</TableRow></TableHeader>
+      <TableBody>
+        {rows[0].map(([label], i) => <TableRow key={label}><TableCell>{label}</TableCell>{rows.map((row, j) => <TableCell key={j} data-testid={`${runs[j].part}-${label}`}>{row[i][1]}</TableCell>)}</TableRow>)}
+        {years.map((year) => <TableRow key={year}><TableCell>Return {year}</TableCell>{runs.map((r) => <TableCell key={r.id}>{percent(yearOf(r, year))}</TableCell>)}</TableRow>)}
+      </TableBody>
+    </Table>
   )
 }
 
