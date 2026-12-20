@@ -124,7 +124,7 @@ export interface MultiTimeframeResult {
   failed: number
   rows: MultiTimeframeRow[]
 }
-export type JobKind = 'backtest' | 'walk-forward' | 'sweep' | 'cost-sensitivity' | 'multi-timeframe' | 'entry-variants' | 'experiment'
+export type JobKind = 'backtest' | 'walk-forward' | 'sweep' | 'cost-sensitivity' | 'multi-timeframe' | 'entry-variants' | 'experiment' | 'selection'
 export interface Job {
   id: string; kind: JobKind; status: 'queued' | 'running' | 'succeeded' | 'failed' | 'cancelled'
   progress: { done: number; total: number; message: string }; cancel_requested: boolean
@@ -185,6 +185,29 @@ export interface Finding {
   recommendation: string | null; withheld_reason: string | null
 }
 export interface Findings { version: number; run_id: string; seed: number; trades: number; findings: Finding[]; note: string }
+export interface SelectionRow {
+  index: number; rank: number; params: Record<string, number>; eligible: boolean; reason?: string; score: number | null
+  test_trades: number; expectancy: number | null; cost_expectancy: number | null; worst_drawdown_percent: number; stability: number; sensitivity: number
+  percentiles: Record<string, number> | null
+}
+export interface SelectionFold { fold: number; candidate: number | null; params: Record<string, number> | null; train_expectancy: number | null; test_expectancy: number | null; degradation_percent: number | null; oos_percentile: number | null }
+export interface SelectionOverfitting {
+  n_candidates: number; n_folds: number; n_backtests: number; folds: SelectionFold[]
+  mean_degradation_percent: number | null; walk_forward_efficiency: number | null; mean_oos_percentile: number | null; share_below_median: number | null
+}
+export interface SelectionFinal {
+  status: 'ok' | 'failed'; candidate: number; params: Record<string, unknown>; start: number; end: number; run_id?: string
+  error?: string; expectancy?: number | null; development_expectancy?: number | null; gap?: number | null
+}
+export interface SelectionStudy {
+  id: string; created: number; status: 'created' | 'running' | 'ranked' | 'locked' | 'final_evaluated'; name: string | null; symbol: string; strategy: string; timeframe: string
+  axes: { param: string; values: number[] }[]; candidates: { index: number; params: Record<string, number> }[]
+  criteria: { weights: Record<string, number>; cost_multiplier: number; min_test_trades: number; saved_at: number }
+  development: { start: number; end: number }; final_period: { start: number; end: number; sealed: boolean; fraction: number }
+  contamination: string[]; ranking: SelectionRow[] | null; overfitting: SelectionOverfitting | null
+  locked: { candidate: number; params: Record<string, unknown>; at: number } | null; final?: SelectionFinal | null
+}
+export interface SelectionAuditRow { seq: number; ts: number; action: string; detail: Record<string, unknown> }
 export interface ExperimentRecord {
   id: string; created: number; run_id: string; finding_id: string | null; hypothesis: string | null; seed: number
   change: ExperimentChange | unknown; status: 'succeeded' | 'failed' | 'rejected' | 'no_signals'; error: string | null
@@ -263,6 +286,11 @@ export const api = {
   entryExit: (id: string, stress = false) => request<EntryExit>(`/runs/${id}/entry-exit?${query({ stress: stress || undefined })}`),
   findings: (id: string, seed = 42) => request<Findings>(`/runs/${id}/findings?seed=${seed}`),
   experiments: () => request<ExperimentRecord[]>('/experiments'),
+  studies: () => request<SelectionStudy[]>('/selection'),
+  createStudy: (body: object) => request<SelectionStudy>('/selection', json('POST', body)),
+  lockStudy: (id: string, candidate: number) => request<SelectionStudy>(`/selection/${id}/lock`, json('POST', { candidate })),
+  evaluateFinal: (id: string) => request<SelectionStudy>(`/selection/${id}/evaluate-final`, { method: 'POST' }),
+  studyAudit: (id: string) => request<SelectionAuditRow[]>(`/selection/${id}/audit`),
   replaySl: (id: string, params: { n?: number; include_trail?: boolean }) => request<ReplaySl>(`/runs/${id}/replay-sl?${query(params)}`),
   replaySlCsvUrl: (id: string, n: number) => `/api/runs/${id}/replay-sl.csv?n=${n}`,
   diagnosisCsvUrl: (id: string) => `/api/runs/${id}/diagnosis.csv`,

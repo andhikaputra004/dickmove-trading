@@ -2,6 +2,9 @@
 import csv
 import io
 import itertools
+import time
+import uuid
+from concurrent.futures import ThreadPoolExecutor
 import json
 import math
 import re
@@ -17,7 +20,7 @@ from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel, Field, field_validator, model_validator
 from starlette.middleware.trustedhost import TrustedHostMiddleware
 
-from . import capture, diagnosis, entry_exit, experiments, export, findings, importer, portfolio_xray, replay_sl, scripts, snapshot, validation
+from . import capture, diagnosis, entry_exit, experiments, export, findings, importer, portfolio_xray, replay_sl, scripts, selection, snapshot, validation
 from .jobs import JobManager
 from .aggregate import TIMEFRAMES, BadRequest, check_day, to_candles, truncated
 from .backtest import DEFAULT_CONFIG, TEXT_CONFIG
@@ -218,15 +221,44 @@ class ExperimentRequest(BaseModel):
     hypothesis: Optional[str] = Field(None, max_length=1000)
 
 
+class StudyRequest(BaseModel):
+    dataset_id: str
+    strategy: str
+    timeframe: str
+    params: dict = {}
+    config: dict = {}
+    axes: List[SweepAxis] = Field(min_length=1, max_length=2)
+    start: Optional[int] = None
+    end: Optional[int] = None
+    day_tz: str = DAY_TZ
+    day_hour: int = DAY_HOUR
+    n_folds: int = Field(3, ge=1, le=selection.MAX_FOLDS)
+    train_ratio: float = Field(0.7, gt=0, lt=1)
+    embargo_bars: int = Field(0, ge=0)
+    final_fraction: float = Field(0.2, gt=0, lt=1)
+    name: Optional[str] = Field(None, max_length=120)
+    criteria: dict  # mandatory: fixed here, before any trial (selection.normalize_criteria fills the defaults)
+
+
+class StudyRunRequest(BaseModel):
+    study_id: str
+
+
+class LockRequest(BaseModel):
+    candidate: int = Field(ge=0)
+
+
 class JobRequest(BaseModel):
-    kind: Literal["backtest", "walk-forward", "sweep", "cost-sensitivity", "multi-timeframe", "entry-variants", "experiment"]
+    kind: Literal["backtest", "walk-forward", "sweep", "cost-sensitivity", "multi-timeframe", "entry-variants", "experiment",
+                  "selection"]
     request: dict
 
     @model_validator(mode="after")
     def valid_body(self):
         models = {"backtest": BacktestRequest, "walk-forward": WalkForwardRequest, "sweep": SweepRequest,
                   "cost-sensitivity": CostSensitivityRequest, "multi-timeframe": MultiTimeframeRequest,
-                  "entry-variants": EntryVariantsRequest, "experiment": ExperimentRequest}
+                  "entry-variants": EntryVariantsRequest, "experiment": ExperimentRequest,
+                  "selection": StudyRunRequest}
         models[self.kind].model_validate(self.request)  # a malformed body is refused at once, not as a failed job
         return self
 
@@ -295,12 +327,22 @@ def create_app(data_dir, strategies_dir, indicators_dir, script_timeout: float =
         store.delete_dataset(dataset_id)
         return {"deleted": dataset_id}
 
+    def clipped(dataset_id, timeframe, bars):
+        """Candles that reach into a sealed final period are not shown (the candle that crosses the boundary included)."""
+        seals = store.seals(store.dataset(dataset_id)["symbol"])
+        if not seals:
+            return bars
+        cut = min(seal["final_start"] for seal in seals)
+        keep = int(np.searchsorted(bars["time"] + TIMEFRAMES[timeframe] * 1000, cut, side="right"))
+        return {key: value[:keep] for key, value in bars.items()}
+
     @app.get("/api/datasets/{dataset_id}/candles")
     def candles(dataset_id: str, timeframe: str, limit: int = 1000, before: Optional[int] = None,
                 until: Optional[int] = None, after: Optional[int] = None, since: Optional[int] = None,
                 day_tz: str = DAY_TZ, day_hour: int = DAY_HOUR):
         full = store.candles(dataset_id, timeframe, day_tz, day_hour)
         bars = truncated(store.base(dataset_id), full, until, timeframe, day_tz, day_hour)
+        bars = clipped(dataset_id, timeframe, bars)
         total, size = len(bars["time"]), max(1, min(limit, 50_000))
         if after is not None:
             start = int(np.searchsorted(bars["time"], after, side="right"))
@@ -329,6 +371,7 @@ def create_app(data_dir, strategies_dir, indicators_dir, script_timeout: float =
         else:
             now = seen
         new_cursor = int(base["time"][now - 1]) if now else cursor
+        guard(store.dataset(dataset_id)["symbol"], None, new_cursor, "replay chart")
         bars = truncated(base, full, new_cursor, timeframe, day_tz, day_hour)
         start = max(0, int(np.searchsorted(bars["first"], max(seen - 1, 0), side="right")) - 1)
         return {"cursor": new_cursor, "candles": to_candles(bars, start, len(bars["time"])), "at_end": now >= total}
@@ -350,11 +393,37 @@ def create_app(data_dir, strategies_dir, indicators_dir, script_timeout: float =
             raise HTTPException(404, "Jenis script tidak dikenal.")
         return scripts.listing(folders[kind])
 
-    def job(kind, path, request):
+    def guard(symbol, start, end, what, unseal=None):
+        """The final period of a selection study is sealed per symbol: nothing may read [start, end] if it touches it."""
+        for seal in store.seals(symbol):
+            if seal["study_id"] != unseal and selection.intersects(start, end, seal["final_start"], seal["final_end"]):
+                store.audit_add(seal["study_id"], "access_denied", {"path": what, "start": start, "end": end})
+                raise HTTPException(403, "Periode final study %s disegel sampai evaluasi final selesai: %s ditolak. "
+                                         "Batasi rentang (end) sebelum periode final." % (seal["study_id"], what))
+
+    def job(kind, path, request, unseal=None):
         store.candles(request.dataset_id, request.timeframe, request.day_tz, request.day_hour)  # validates
-        return dict(request.model_dump(), kind=kind, script=str(path.resolve()),
-                    symbol=store.dataset(request.dataset_id)["symbol"],
+        symbol = store.dataset(request.dataset_id)["symbol"]
+        body = request.model_dump()
+        start, end = getattr(request, "start", None), getattr(request, "end", None)
+        if kind == "indicator":  # an open range is clipped before the sealed period; an explicit one touching it is refused
+            until = getattr(request, "until", None)
+            ends = [e for e in (end, until) if e is not None]
+            end = min(ends) if ends else None
+            if end is None:
+                for seal in store.seals(symbol):
+                    body["end"] = min(seal["final_start"] - 1, body["end"] if body["end"] is not None else seal["final_start"] - 1)
+                end = body["end"]
+        guard(symbol, start, end, kind, unseal)
+        return dict(body, kind=kind, script=str(path.resolve()), symbol=symbol,
                     candles=str(store.candle_path(request.dataset_id).resolve()))
+
+    def guard_request(request, what):
+        guard(store.dataset(request.dataset_id)["symbol"], request.start, request.end, what)
+
+    def guard_run(run, what):
+        guard(run.get("symbol") or store.dataset(run["dataset_id"])["symbol"], run.get("start"), run.get("end"), what)
+        return run
 
     @app.post("/api/indicators/{name}")
     def indicator(name: str, request: IndicatorRequest):
@@ -390,15 +459,16 @@ def create_app(data_dir, strategies_dir, indicators_dir, script_timeout: float =
     def backtest(request: BacktestRequest):
         return do_backtest(request, NO_CONTROL)
 
-    def run_backtest(request, path, ctl=NO_CONTROL):
+    def run_backtest(request, path, ctl=NO_CONTROL, unseal=None):
         store.candles(request.dataset_id, request.timeframe, request.day_tz, request.day_hour)  # validates
         shot = snapshot.build(request, path, store.candle_path(request.dataset_id))
         if request.research_mode == "locked" and store.is_locked(snapshot.lock_key(shot)):
             raise HTTPException(409, "Mode locked: kombinasi strategi, dataset dan rentang ini sudah pernah dijalankan.")
         ctl.check()
-        result = scripts.execute(job("backtest", path, request), script_timeout, ctl.event)
+        result = scripts.execute(job("backtest", path, request, unseal), script_timeout, ctl.event)
         ctl.check()  # a cancelled run is never stored
         symbol = store.dataset(request.dataset_id)["symbol"]
+        guard(symbol, request.start, request.end, "backtest (dicek ulang sebelum disimpan)", unseal)  # a study may have appeared meanwhile
         summary = {"strategy": request.strategy, "symbol": symbol, "dataset_id": request.dataset_id,
                    "timeframe": request.timeframe, "day_tz": request.day_tz, "day_hour": request.day_hour,
                    "part": request.part, "split": request.split}
@@ -422,6 +492,7 @@ def create_app(data_dir, strategies_dir, indicators_dir, script_timeout: float =
         """Grid over one or two numeric parameters. Every cell is a normal backtest recorded as a trial of the study,
         so the study's trial count (and the DSR) grows by itself. Fails closed before running anything."""
         path = scripts.find(folders["strategies"], request.strategy)
+        guard_request(request, "sweep")
         if request.study_id is None:
             raise HTTPException(400, "Sweep wajib memakai study_id: setiap kombinasi dicatat sebagai percobaan study.")
         if request.research_mode == "locked":
@@ -501,6 +572,7 @@ def create_app(data_dir, strategies_dir, indicators_dir, script_timeout: float =
         """Run one strategy across multiple timeframes sequentially; each valid timeframe is saved as a normal run."""
         path = scripts.find(folders["strategies"], request.strategy)
         symbol = store.dataset(request.dataset_id)["symbol"]
+        guard_request(request, "multi-timeframe")
         check_day(request.day_tz, request.day_hour)
         if request.research_mode == "locked":
             raise HTTPException(409, "Mode locked hanya mengizinkan satu kali jalan; uji multi-timeframe tidak diizinkan.")
@@ -650,6 +722,7 @@ def create_app(data_dir, strategies_dir, indicators_dir, script_timeout: float =
     def do_walk_forward(request, ctl):
         """Purged walk-forward: every fold runs its train and its test window; one stored run holds all folds."""
         path = scripts.find(folders["strategies"], request.strategy)
+        guard_request(request, "walk-forward")
         bad = [key for key, value in request.config.items() if invalid_setting(key, value)]
         if bad:
             raise HTTPException(400, "Pengaturan tidak valid: %s" % ", ".join(bad))
@@ -722,7 +795,7 @@ def create_app(data_dir, strategies_dir, indicators_dir, script_timeout: float =
         run = store.run(run_id)
         if "equity" not in run or run.get("kind") == "walk-forward":
             raise BadRequest("Hanya run backtest biasa yang bisa diekspor; walk-forward punya CSV sendiri.")
-        return run
+        return guard_run(run, "data run")
 
     def download(body: str, media_type: str, name: str, ext: str, run_id: str, **headers):
         return Response(body, media_type=media_type, headers={
@@ -866,7 +939,7 @@ def create_app(data_dir, strategies_dir, indicators_dir, script_timeout: float =
                                               config=shot["config"], overlay=overlay_spec, **asked)
             variant = run_backtest(variant_request, path, ctl)
         except (BadRequest, HTTPException) as error:
-            if isinstance(error, HTTPException) and error.status_code == 409:
+            if isinstance(error, HTTPException) and error.status_code in (403, 409):
                 raise
             message = str(getattr(error, "detail", error))
             return validation.finite_safe(store.add_experiment(dict(record, status="failed", error=message)))
@@ -911,12 +984,230 @@ def create_app(data_dir, strategies_dir, indicators_dir, script_timeout: float =
         return download(export.report_html(exportable(run_id)), "text/html; charset=utf-8", "report", "html", run_id,
                         **{"Content-Security-Policy": export.CSP, "X-Content-Type-Options": "nosniff"})
 
+
+    # ---- selection studies (DIAGNOSIS 06): walk-forward selection, locked candidate, one sealed final evaluation
+
+    def study_on():
+        if not selection.enabled():
+            raise NotFound("Seleksi kandidat dimatikan (DICKMOVE_DIAG_SELECTION=0).")
+
+    def study_view(study: dict) -> dict:
+        """The development ranking and the final result are kept apart: `final` exists only once it was evaluated."""
+        view = {key: value for key, value in study.items() if key != "final"}
+        if study["status"] == "final_evaluated":
+            view["final"] = study.get("final")
+        return view
+
+    def study_dev_range(info, request, tf_ms):
+        start = info["start"] if request.start is None else request.start
+        end = info["end"] if request.end is None else request.end
+        if start >= end:
+            raise BadRequest("Rentang study kosong.")
+        days = store.candles(request.dataset_id, "D1", request.day_tz, request.day_hour)["time"]
+        try:
+            final_start = selection.final_boundary(start, end, days, request.final_fraction)
+        except selection.Rejected as error:
+            raise BadRequest(str(error))
+        times = store.candles(request.dataset_id, request.timeframe, request.day_tz, request.day_hour)["time"]
+        low = int(np.searchsorted(times, start, side="left"))
+        high = int(np.searchsorted(times + tf_ms, final_start, side="right"))
+        return start, end, final_start, low, high
+
+    @app.post("/api/selection")
+    def create_study(request: StudyRequest):
+        """Fix the criteria, seal the final period of the symbol, and record the study. Nothing runs yet."""
+        study_on()
+        path = scripts.find(folders["strategies"], request.strategy)
+        bad = [key for key, value in request.config.items() if invalid_setting(key, value)]
+        if bad:
+            raise HTTPException(400, "Pengaturan tidak valid: %s" % ", ".join(bad))
+        declared = scripts.describe(path)["params"]
+        for axis in request.axes:
+            if axis.param not in declared:
+                raise BadRequest("%s bukan parameter strategi %s." % (axis.param, request.strategy))
+        info = store.dataset(request.dataset_id)
+        try:
+            axes = [{"param": a.param, "values": list(a.values)} for a in request.axes]
+            grid = selection.candidates(axes)
+            saved_at = int(time.time() * 1000)
+            criteria = dict(selection.normalize_criteria(request.criteria), saved_at=saved_at)
+        except selection.Rejected as error:
+            raise BadRequest(str(error))
+        tf_ms = TIMEFRAMES[request.timeframe] * 1000
+        store.candles(request.dataset_id, request.timeframe, request.day_tz, request.day_hour)
+        start, end, final_start, low, high = study_dev_range(info, request, tf_ms)
+        try:
+            folds = selection.fold_windows(high - low, request.n_folds, request.train_ratio, request.embargo_bars)
+        except selection.Rejected as error:
+            raise BadRequest(str(error))
+        times = store.candles(request.dataset_id, request.timeframe, request.day_tz, request.day_hour)["time"]
+        for fold in folds:
+            for part in ("train", "test"):
+                fold[part + "_start_time"] = int(times[low + fold[part + "_start"]])
+                fold[part + "_end_time"] = int(times[low + fold[part + "_end"] - 1])
+        symbol = info["symbol"]
+        touched = [run["id"] for run in store.runs() if run.get("symbol") == symbol and selection.intersects(
+            run.get("start"), run.get("end"), final_start, end)]
+        study = {"id": uuid.uuid4().hex[:12], "created": saved_at, "status": "created", "name": request.name,
+                 "version": selection.VERSION, "symbol": symbol, "dataset_id": request.dataset_id,
+                 "strategy": request.strategy, "timeframe": request.timeframe, "day_tz": request.day_tz,
+                 "day_hour": request.day_hour, "params": request.params, "config": request.config, "axes": axes,
+                 "candidates": grid, "criteria": criteria, "definitions": selection.DEFINITIONS,
+                 "range": {"start": start, "end": end}, "development": {"start": start, "end": int(times[low + high - low - 1])},
+                 "final_period": {"start": final_start, "end": end, "sealed": True, "fraction": request.final_fraction},
+                 "dev_bars": {"low": low, "high": high}, "n_folds": request.n_folds, "train_ratio": request.train_ratio,
+                 "embargo_bars": request.embargo_bars, "folds": folds,
+                 "strategy_sha256": snapshot.file_sha256(path),
+                 "dataset_sha256": snapshot.file_sha256(store.candle_path(request.dataset_id)),
+                 "contamination": touched, "ranking": None, "overfitting": None, "locked": None, "final": None}
+        if not store.add_study(study, {"symbol": symbol, "final_start": final_start, "final_end": end}):
+            raise HTTPException(409, "Simbol %s sudah punya study dengan periode final yang masih disegel." % symbol)
+        store.audit_add(study["id"], "created", {"symbol": symbol, "final_start": final_start, "final_end": end,
+                                                 "candidates": len(grid), "contamination": touched})
+        store.audit_add(study["id"], "criteria_saved", criteria)
+        return study_view(study)
+
+    def do_selection_run(request, ctl):
+        """Every candidate on every train and test window of the development period (plus a stressed-cost test run)."""
+        study_on()
+        study = store.study(request.study_id)
+        path = scripts.find(folders["strategies"], study["strategy"])
+        if snapshot.file_sha256(path) != study["strategy_sha256"] or \
+                snapshot.file_sha256(store.candle_path(study["dataset_id"])) != study["dataset_sha256"]:
+            raise HTTPException(409, "Strategi atau dataset berubah sejak study dibuat; buat study baru.")
+        if not store.transition(study["id"], ("created",), status="running"):
+            raise HTTPException(409, "Study ini sudah dijalankan (status %s)." % store.study(study["id"])["status"])
+        try:
+            full = store.candles(study["dataset_id"], study["timeframe"], study["day_tz"], study["day_hour"])
+            base_time = store.base(study["dataset_id"])["time"]
+            times, low = full["time"], study["dev_bars"]["low"]
+            final_start = study["final_period"]["start"]
+            config = dict(DEFAULT_CONFIG, **study["config"])
+            stressed = dict(config, **{key: config[key] * study["criteria"]["cost_multiplier"] for key in COST_KEYS})
+            grid, folds = study["candidates"], study["folds"]
+            total = 3 * len(grid) * len(folds)
+            done = [0]
+            ctl.progress(0, total, "Seleksi")
+
+            def window(first, last, params, cfg):
+                first, last = low + first, low + last
+                end = int(base_time[int(full["first"][last]) - 1]) if last < len(times) else int(base_time[-1])
+                body = BacktestRequest(dataset_id=study["dataset_id"], strategy=study["strategy"],
+                                       timeframe=study["timeframe"], params=params, config=cfg, start=int(times[first]),
+                                       end=min(end, final_start - 1), day_tz=study["day_tz"], day_hour=study["day_hour"])
+                ctl.check()
+                result = scripts.execute(job("backtest", path, body), script_timeout, ctl.event)
+                done[0] += 1
+                ctl.progress(done[0], total, "Seleksi")
+                return {key: result["metrics"].get(key) for key in ("trades", "net_profit", "max_drawdown_percent")}
+
+            matrix = [[{} for _ in grid] for _ in folds]
+            with ThreadPoolExecutor(max_workers=4) as pool:
+                for f, fold in enumerate(folds):
+                    for part, span, cfg in (("train", "train", config), ("test", "test", config), ("test_cost", "test", stressed)):
+                        futures = [pool.submit(window, fold[span + "_start"], fold[span + "_end"],
+                                               dict(study["params"], **cand["params"]), cfg) for cand in grid]
+                        for c, future in enumerate(futures):
+                            matrix[f][c][part] = future.result()
+                        store.audit_add(study["id"], "window_run", {
+                            "fold": f + 1, "part": part, "candidates": len(grid),
+                            "start": fold[span + "_start_time"], "end": fold[span + "_end_time"]})
+            outcome = validation.finite_safe(selection.evaluate(grid, matrix, study["criteria"]))
+        except BaseException as error:
+            store.transition(study["id"], ("running",), status="created")
+            store.audit_add(study["id"], "run_failed", {"error": str(getattr(error, "detail", error))})
+            raise
+        store.transition(study["id"], ("running",), status="ranked", ranking=outcome["ranking"],
+                         overfitting=outcome["overfitting"], ranked_at=int(time.time() * 1000))
+        store.audit_add(study["id"], "ranked", {"n_backtests": total, "best": outcome["ranking"][0]["index"]})
+        return study_view(store.study(study["id"]))
+
+    @app.post("/api/selection/{study_id}/run")
+    def run_study(study_id: str):
+        return do_selection_run(StudyRunRequest(study_id=study_id), NO_CONTROL)
+
+    @app.get("/api/selection")
+    def list_studies():
+        study_on()
+        return [study_view(study) for study in store.studies()]
+
+    @app.get("/api/selection/{study_id}")
+    def get_study(study_id: str):
+        study_on()
+        return study_view(store.study(study_id))
+
+    @app.get("/api/selection/{study_id}/audit")
+    def study_audit(study_id: str):
+        study_on()
+        store.study(study_id)
+        return store.audit(study_id)
+
+    @app.post("/api/selection/{study_id}/lock")
+    def lock_study(study_id: str, body: LockRequest):
+        """Fix one candidate for the final evaluation. Only from `ranked`; it can never be changed afterwards."""
+        study_on()
+        study = store.study(study_id)
+        rows = {row["index"]: row for row in study["ranking"] or []}
+        if study["status"] != "ranked":
+            raise HTTPException(409, "Kandidat hanya bisa dikunci dari status ranked (sekarang %s)." % study["status"])
+        if body.candidate not in rows:
+            raise BadRequest("Kandidat %d tidak ada." % body.candidate)
+        if not rows[body.candidate]["eligible"]:
+            raise BadRequest("Kandidat %d tidak memenuhi syarat (%s)." % (body.candidate, rows[body.candidate]["reason"]))
+        path = scripts.find(folders["strategies"], study["strategy"])
+        if snapshot.file_sha256(path) != study["strategy_sha256"] or \
+                snapshot.file_sha256(store.candle_path(study["dataset_id"])) != study["dataset_sha256"]:
+            raise HTTPException(409, "Strategi atau dataset berubah sejak study dibuat.")
+        locked = {"candidate": body.candidate, "params": dict(study["params"], **study["candidates"][body.candidate]["params"]),
+                  "at": int(time.time() * 1000), "strategy_sha256": study["strategy_sha256"],
+                  "dataset_sha256": study["dataset_sha256"], "final_period": study["final_period"]}
+        if not store.transition(study_id, ("ranked",), status="locked", locked=locked):
+            raise HTTPException(409, "Study ini sudah dikunci.")
+        store.audit_add(study_id, "locked", {"candidate": body.candidate, "params": locked["params"]})
+        return study_view(store.study(study_id))
+
+    @app.post("/api/selection/{study_id}/evaluate-final")
+    def evaluate_final(study_id: str):
+        """The single evaluation of the locked candidate on the sealed final period. The claim is used even if the run fails."""
+        study_on()
+        study = store.study(study_id)
+        if study["status"] != "locked":
+            raise HTTPException(409, "Evaluasi final hanya dari status locked (sekarang %s)." % study["status"])
+        locked = study["locked"]
+        path = scripts.find(folders["strategies"], study["strategy"])
+        if snapshot.file_sha256(path) != locked["strategy_sha256"] or \
+                snapshot.file_sha256(store.candle_path(study["dataset_id"])) != locked["dataset_sha256"]:
+            raise HTTPException(409, "Strategi atau dataset berubah sejak dikunci; klaim evaluasi tidak dipakai.")
+        if not store.claim_final(study_id):
+            raise HTTPException(409, "Evaluasi final study ini sudah diklaim; hanya boleh sekali.")
+        store.audit_add(study_id, "final_claimed", {"candidate": locked["candidate"]})
+        period = study["final_period"]
+        final = {"candidate": locked["candidate"], "params": locked["params"], "start": period["start"], "end": period["end"]}
+        try:
+            request = BacktestRequest(dataset_id=study["dataset_id"], strategy=study["strategy"], timeframe=study["timeframe"],
+                                      params=locked["params"], config=study["config"], start=period["start"], end=period["end"],
+                                      day_tz=study["day_tz"], day_hour=study["day_hour"], research_mode="locked")
+            result = run_backtest(request, path, NO_CONTROL, unseal=study_id)
+            row = next(r for r in study["ranking"] if r["index"] == locked["candidate"])
+            exp = selection.expectancy(result["metrics"])
+            final.update(status="ok", run_id=result["id"], metrics=result["metrics"], expectancy=exp,
+                         development_expectancy=row["expectancy"],
+                         gap=None if exp is None or row["expectancy"] is None else exp - row["expectancy"])
+        except (BadRequest, HTTPException) as error:
+            final.update(status="failed", error=str(getattr(error, "detail", error)))
+        store.transition(study_id, ("locked",), status="final_evaluated", final=validation.finite_safe(final))
+        store.release_seal(study_id)  # the period is read now: the seal has done its job
+        store.audit_add(study_id, "final_evaluated", {"status": final["status"], "run_id": final.get("run_id")})
+        return study_view(store.study(study_id))
+
     runners.update({"backtest": do_backtest, "walk-forward": do_walk_forward, "sweep": do_sweep,
                     "cost-sensitivity": do_cost_sensitivity, "multi-timeframe": do_multi_timeframe,
-                    "entry-variants": do_entry_variants, "experiment": do_experiment})
+                    "entry-variants": do_entry_variants, "experiment": do_experiment,
+                    "selection": do_selection_run})
     job_models = {"backtest": BacktestRequest, "walk-forward": WalkForwardRequest, "sweep": SweepRequest,
                   "cost-sensitivity": CostSensitivityRequest, "multi-timeframe": MultiTimeframeRequest,
-                  "entry-variants": EntryVariantsRequest, "experiment": ExperimentRequest}
+                  "entry-variants": EntryVariantsRequest, "experiment": ExperimentRequest,
+                  "selection": StudyRunRequest}
 
     @app.post("/api/jobs", status_code=202)
     def create_job(request: JobRequest):
@@ -946,7 +1237,7 @@ def create_app(data_dir, strategies_dir, indicators_dir, script_timeout: float =
 
     @app.get("/api/backtests/{run_id}")
     def backtest_run(run_id: str):
-        return store.run(run_id)
+        return guard_run(store.run(run_id), "data run")
 
     @app.delete("/api/backtests/{run_id}")
     def delete_backtest(run_id: str):

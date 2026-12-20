@@ -21,6 +21,11 @@ CREATE TABLE IF NOT EXISTS jobs (id TEXT PRIMARY KEY, created REAL, data TEXT);
 CREATE TABLE IF NOT EXISTS experiments (id TEXT PRIMARY KEY, created REAL, data TEXT);
 CREATE TABLE IF NOT EXISTS trials (study_id TEXT, trial_key TEXT, run_id TEXT, PRIMARY KEY (study_id, trial_key));
 CREATE TABLE IF NOT EXISTS locks (strategy_sha256 TEXT, dataset_sha256 TEXT, start INTEGER, "end" INTEGER, run_id TEXT);
+CREATE TABLE IF NOT EXISTS selection_studies (id TEXT PRIMARY KEY, created REAL, data TEXT);
+CREATE TABLE IF NOT EXISTS selection_audit (seq INTEGER PRIMARY KEY AUTOINCREMENT, study_id TEXT, ts REAL, action TEXT, detail TEXT);
+CREATE TABLE IF NOT EXISTS seals (study_id TEXT PRIMARY KEY, symbol TEXT, final_start INTEGER, final_end INTEGER, released INTEGER DEFAULT 0);
+CREATE UNIQUE INDEX IF NOT EXISTS seals_active ON seals (symbol) WHERE released = 0;
+CREATE TABLE IF NOT EXISTS final_claims (study_id TEXT PRIMARY KEY, ts REAL);
 CREATE UNIQUE INDEX IF NOT EXISTS locks_key ON locks (strategy_sha256, dataset_sha256, IFNULL(start, -1), IFNULL("end", -1));
 """
 CACHE_SIZE = 12
@@ -213,6 +218,71 @@ class Store:
         if not row:
             raise NotFound("Eksperimen tidak ditemukan.")
         return json.loads(row[0])
+
+    # selection studies: criteria, the sealed final period, the audit trail and the one-shot final claim
+
+    def add_study(self, study: dict, seal: dict) -> bool:
+        """Insert the study and its seal together; False when the symbol already has an active seal (also under a race)."""
+        try:
+            with self._lock, self._db() as db:
+                db.execute("INSERT INTO seals VALUES (?,?,?,?,0)",
+                           (study["id"], seal["symbol"], seal["final_start"], seal["final_end"]))
+                db.execute("INSERT INTO selection_studies VALUES (?,?,?)", (study["id"], study["created"], json.dumps(study)))
+        except sqlite3.IntegrityError:
+            return False
+        return True
+
+    def study(self, study_id: str) -> dict:
+        with self._db() as db:
+            row = db.execute("SELECT data FROM selection_studies WHERE id=?", (study_id,)).fetchone()
+        if not row:
+            raise NotFound("Study seleksi tidak ditemukan.")
+        return json.loads(row[0])
+
+    def studies(self) -> list:
+        with self._db() as db:
+            return [json.loads(row[0]) for row in db.execute("SELECT data FROM selection_studies ORDER BY created DESC, rowid DESC")]
+
+    def transition(self, study_id: str, allowed, **changes) -> bool:
+        """Atomic status change: apply `changes` only while the study is in one of `allowed` states."""
+        with self._lock, self._db() as db:
+            row = db.execute("SELECT data FROM selection_studies WHERE id=?", (study_id,)).fetchone()
+            if not row:
+                raise NotFound("Study seleksi tidak ditemukan.")
+            data = json.loads(row[0])
+            if data["status"] not in allowed:
+                return False
+            data.update(changes)
+            db.execute("UPDATE selection_studies SET data=? WHERE id=?", (json.dumps(data), study_id))
+        return True
+
+    def seals(self, symbol: str) -> list:
+        with self._db() as db:
+            return [{"study_id": r[0], "final_start": r[1], "final_end": r[2]} for r in db.execute(
+                "SELECT study_id, final_start, final_end FROM seals WHERE symbol=? AND released=0", (symbol,))]
+
+    def release_seal(self, study_id: str):
+        with self._db() as db:
+            db.execute("UPDATE seals SET released=1 WHERE study_id=?", (study_id,))
+
+    def audit_add(self, study_id: str, action: str, detail: dict = None):
+        with self._db() as db:
+            db.execute("INSERT INTO selection_audit (study_id, ts, action, detail) VALUES (?,?,?,?)",
+                       (study_id, time.time(), action, json.dumps(detail or {})))
+
+    def audit(self, study_id: str) -> list:
+        with self._db() as db:
+            return [{"seq": r[0], "ts": r[1], "action": r[2], "detail": json.loads(r[3])} for r in db.execute(
+                "SELECT seq, ts, action, detail FROM selection_audit WHERE study_id=? ORDER BY seq", (study_id,))]
+
+    def claim_final(self, study_id: str) -> bool:
+        """The one and only final evaluation of a study: False once claimed, also for a concurrent second request."""
+        try:
+            with self._db() as db:
+                db.execute("INSERT INTO final_claims VALUES (?,?)", (study_id, time.time()))
+        except sqlite3.IntegrityError:
+            return False
+        return True
 
     # background jobs (status, progress and result of long runs)
 

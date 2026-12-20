@@ -12,6 +12,7 @@ import { ValidationPanel } from './ValidationPanel'
 import { SweepPanel, SweepView } from './Sweep'
 import type { MetricKey } from './sweepStats'
 import { isTimeframeCode, sortTimeframes } from './timeframes'
+import { SelectionPanel } from './SelectionPanel'
 import { WalkForwardPanel, WalkForwardView } from './WalkForward'
 import { Button, Callout, CheckBoxItem, Dropdown, Input, Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from './ui'
 
@@ -172,6 +173,7 @@ export function BacktestPanel({ dataset, timeframe, day, run, onRun, onJump, onS
         <WalkForwardPanel dataset={dataset} timeframe={timeframe} day={day} strategy={name} params={params} start={start} end={end} run={wf}
           config={effectiveConfig}
           onRun={(r) => { setWf(r); void api.runs().then(setRuns) }} />
+        <SelectionPanel dataset={dataset} timeframe={timeframe} day={day} strategy={name} params={params} config={effectiveConfig} />
         <SweepPanel dataset={dataset} timeframe={timeframe} day={day} strategy={name} declared={selected?.params ?? {}} params={params} start={start} end={end} mode={mode} study={study}
           config={effectiveConfig}
           onRun={(r) => { setSw(r); void api.runs().then(setRuns) }} />
