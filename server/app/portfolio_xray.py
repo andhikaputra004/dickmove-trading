@@ -9,7 +9,7 @@ import math
 import numpy as np
 import pandas as pd
 
-from . import validation
+from . import rust_bridge, validation
 from .validation import DAY_MS, TRADING_DAYS, finite_safe
 
 MIN_RUNS = 2
@@ -64,6 +64,10 @@ def hysteresis(scores, enter=REGIME_ENTER, exit=REGIME_EXIT):
 
     Causal by construction: state[t] depends only on scores[:t + 1]. A NaN score keeps the state.
     """
+    native = rust_bridge.get_native("validation")
+    if native is not None:
+        cleaned = [None if s is None else float(s) for s in scores]
+        return native.hysteresis(cleaned, float(enter), float(exit))
     state, out = False, []
     for score in scores:
         if score is not None and not (isinstance(score, float) and math.isnan(score)):
@@ -122,6 +126,20 @@ def xray(runs, weights=None, regime_window=REGIME_WINDOW) -> dict:
     """Risk X-Ray of the runs held together, plus their correlation regime. Raises ValueError on bad input."""
     if len(runs) < MIN_RUNS:
         raise ValueError("Portfolio X-Ray butuh minimal 2 run.")
+    native = rust_bridge.get_native("validation")
+    if native is not None:
+        w_list = None
+        if weights is not None:
+            w_arr = np.asarray(weights, dtype="float64")
+            if w_arr.shape != (len(runs),):
+                raise ValueError("Bobot harus satu angka >= 0 per run, dengan jumlah > 0.")
+            w_list = w_arr.tolist()
+        run_ids = [None if r.get("id") is None else str(r.get("id")) for r in runs]
+        labels = [_label(r) for r in runs]
+        runs_times = [np.ascontiguousarray([p["timestamp"] for p in (r.get("equity") or [])], dtype=np.int64) for r in runs]
+        runs_equity = [np.ascontiguousarray([p["equity"] for p in (r.get("equity") or [])], dtype=np.float64) for r in runs]
+        capitals = [float((r.get("config") or {}).get("capital", 0) or 0) for r in runs]
+        return native.portfolio_xray(run_ids, labels, runs_times, runs_equity, capitals, w_list, int(regime_window))
     w = _weights(weights, len(runs))
     frame, labels = aligned_returns(runs)
     if len(frame) < MIN_DAYS:

@@ -9,6 +9,8 @@ from statistics import NormalDist
 
 import numpy as np
 
+from . import rust_bridge
+
 DAY_MS = 86400_000
 TRADING_DAYS = 252
 DEGENERATE_DISPERSION = 1e-12  # below this the standard deviation is noise, not risk
@@ -73,6 +75,13 @@ def daily_equity(times, equity, capital):
 
 def drawdown_episodes(times, series, top=5) -> list:
     """Worst drawdowns of `series` (times[i] belongs to series[i]), deepest first."""
+    native = rust_bridge.get_native("validation")
+    if native is not None:
+        return native.drawdown_episodes(
+            np.ascontiguousarray(times, dtype=np.int64),
+            np.ascontiguousarray(series, dtype=np.float64),
+            int(top),
+        )
     series = np.maximum(np.asarray(series, dtype="float64"), 0.0)
     episodes, peak_index, trough_index, active = [], 0, 0, False
     for i in range(1, len(series)):
@@ -108,6 +117,13 @@ def _var_cvar(returns, level):
 
 def daily_mtm_metrics(times, equity, capital) -> dict:
     """Risk metrics from the equity curve marked to market once a day (UTC)."""
+    native = rust_bridge.get_native("validation")
+    if native is not None:
+        return native.daily_mtm_metrics(
+            np.ascontiguousarray(times, dtype=np.int64),
+            np.ascontiguousarray(equity, dtype=np.float64),
+            float(capital),
+        )
     day_times, day_equity = _daily(times, equity, capital)
     returns = _step_returns(day_equity, capital) if len(day_equity) else np.array([])
     out = {"daily_observations": int(len(returns)), "sharpe": None, "sortino": None, "calmar": None,
@@ -157,6 +173,11 @@ def _path_stats(paths, pnl):
 def monte_carlo_permutation(trades, capital, n_simulations=1000, seed=42) -> dict:
     """Shuffle the order of trade PnLs. Raises ValueError if any equity path reaches <= 0."""
     pnl = _pnl_array(trades)
+    native = rust_bridge.get_native("validation")
+    if native is not None and isinstance(seed, int):
+        return native.monte_carlo_permutation(
+            np.ascontiguousarray(pnl, dtype=np.float64), float(capital), int(n_simulations), int(seed)
+        )
     if len(pnl) < 2:
         raise ValueError("Monte Carlo butuh minimal 2 trade.")
     if n_simulations < 1:
@@ -196,6 +217,11 @@ def bootstrap_sharpe_ci(equity_curve, n_bootstrap=1000, confidence=0.95, seed=42
     equity = np.asarray(equity_curve, dtype="float64")
     if equity.ndim != 1 or not np.isfinite(equity).all() or (equity <= 0).any():
         raise ValueError("Kurva ekuitas harus berhingga dan > 0.")
+    native = rust_bridge.get_native("validation")
+    if native is not None and isinstance(seed, int):
+        return native.bootstrap_sharpe_ci(
+            np.ascontiguousarray(equity, dtype=np.float64), int(n_bootstrap), float(confidence), int(seed), float(periods)
+        )
     empty = {"ci_lower": None, "ci_upper": None, "median_sharpe": None, "prob_positive": None,
              "confidence": confidence, "n_bootstrap": int(n_bootstrap), "n_returns": 0, "seed": seed}
     if len(equity) < 3:
@@ -216,6 +242,9 @@ def bootstrap_sharpe_ci(equity_curve, n_bootstrap=1000, confidence=0.95, seed=42
 
 def sharpe_moments(returns):
     """Per-observation Sharpe (NOT annualised), skew and NON-excess kurtosis (fisher=False; Gaussian = 3.0)."""
+    native = rust_bridge.get_native("validation")
+    if native is not None:
+        return native.sharpe_moments(np.ascontiguousarray(returns, dtype=np.float64))
     r = np.asarray(returns, dtype="float64")
     r = r[np.isfinite(r)]
     if len(r) < 4:
@@ -236,6 +265,9 @@ def _variance_term(m):
 
 def probabilistic_sharpe_ratio(returns, sr_benchmark=0.0):
     """P(true Sharpe > benchmark) (Bailey & Lopez de Prado). The benchmark is per observation too."""
+    native = rust_bridge.get_native("validation")
+    if native is not None:
+        return native.probabilistic_sharpe_ratio(np.ascontiguousarray(returns, dtype=np.float64), float(sr_benchmark))
     m = sharpe_moments(returns)
     if m is None:
         return None
@@ -251,6 +283,13 @@ def deflated_sharpe_ratio(returns, n_trials, trials_sr_variance=None):
     `trials_sr_variance` is the variance of the per-observation Sharpe across trials; without it the sampling
     variance of this strategy's own Sharpe estimate is used.
     """
+    native = rust_bridge.get_native("validation")
+    if native is not None:
+        return native.deflated_sharpe_ratio(
+            np.ascontiguousarray(returns, dtype=np.float64),
+            int(n_trials),
+            None if trials_sr_variance is None else float(trials_sr_variance),
+        )
     if n_trials < 1:
         raise ValueError("n_trials harus >= 1.")
     m = sharpe_moments(returns)
@@ -288,6 +327,9 @@ def purged_walk_forward_splits(n_bars, n_folds, train_ratio, embargo_bars) -> li
     Ranges are [start, end) bar indices. The embargo comes out of the test side so train_ratio is the train share
     of each fold window.
     """
+    native = rust_bridge.get_native("validation")
+    if native is not None:
+        return native.purged_walk_forward_splits(int(n_bars), int(n_folds), float(train_ratio), int(embargo_bars))
     if n_folds < 1 or not 0 < train_ratio < 1 or embargo_bars < 0 or n_bars < 1:
         raise ValueError("Argumen walk-forward tidak valid.")
     window = (n_bars - (n_folds - 1) * embargo_bars) // n_folds

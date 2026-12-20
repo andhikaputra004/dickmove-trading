@@ -5,7 +5,7 @@ import numpy as np
 import pytest
 
 from app import aggregate as agg_mod
-from app import backtest, instruments, rust_bridge
+from app import backtest, instruments, portfolio_xray, rust_bridge, validation
 from rust_baseline import GOLDEN, _dst_m1_bars, compute_all
 
 
@@ -133,6 +133,19 @@ def test_golden_rust_baseline_fixture_matches_current_engine():
     assert GOLDEN.is_file(), f"Missing golden fixture: {GOLDEN}"
     expected = json.loads(GOLDEN.read_text(encoding="utf-8"))
     actual = compute_all()
+    if rust_bridge.module_enabled("validation"):
+        # Per source.md Asumsi #2, Rust MC/Bootstrap uses its own deterministic per-seed PRNG stream
+        # (Xoshiro256++), so exact-compare observed/deterministic fields and drop RNG-stream quantiles here.
+        act_v = actual["validation_xray"]["validation"]
+        exp_v = expected["validation_xray"]["validation"]
+        for key in ("n_simulations", "n_trades", "seed", "observed_sharpe", "observed_max_dd_percent"):
+            _assert_close(act_v["mc_meta"][key], exp_v["mc_meta"][key], f"mc_meta.{key}")
+        for key in ("confidence", "n_bootstrap", "n_returns", "seed"):
+            _assert_close(act_v["bootstrap"][key], exp_v["bootstrap"][key], f"bootstrap.{key}")
+        act_v = dict(act_v, mc_meta=None, bootstrap=None)
+        exp_v = dict(exp_v, mc_meta=None, bootstrap=None)
+        actual = dict(actual, validation_xray=dict(actual["validation_xray"], validation=act_v))
+        expected = dict(expected, validation_xray=dict(expected["validation_xray"], validation=exp_v))
     _assert_close(actual, expected)
     # Sanity checks that all 15 strategies and Diagnosis hooks are covered
     assert len(actual["backtest_diag"]["strategies_15"]) == 15
@@ -226,4 +239,93 @@ def test_wave1_rollover_nights_and_day_deadline_parity(monkeypatch):
             monkeypatch.setenv("DICKMOVE_RUST_ENGINE", "1")
             rs_dl = ctx._day_deadline(decision, days)
             assert rs_dl == py_dl
+
+
+# ---- Wave 2 (K2.1–K2.3): Validation metrics, MC/Bootstrap, Portfolio X-Ray + FUSED regime ---------------
+
+def test_wave2_validation_deterministic_parity(monkeypatch):
+    rng = np.random.default_rng(2026)
+    days = 300
+    t0 = 1704067200000
+    times = t0 + np.arange(days, dtype="int64") * 86400_000 + 12 * 3600_000
+    returns = rng.normal(0.0007, 0.011, days)
+    equity = 10000.0 * np.cumprod(1.0 + returns)
+
+    monkeypatch.setenv("DICKMOVE_RUST_ENGINE", "0")
+    py_mtm = validation.daily_mtm_metrics(times, equity, 10000.0)
+    py_mom = validation.sharpe_moments(returns)
+    py_psr = validation.probabilistic_sharpe_ratio(returns, 0.01)
+    py_dsr1 = validation.deflated_sharpe_ratio(returns, 1)
+    py_dsr25 = validation.deflated_sharpe_ratio(returns, 25)
+    py_splits = validation.purged_walk_forward_splits(1000, 5, 0.7, 12)
+
+    monkeypatch.setenv("DICKMOVE_RUST_ENGINE", "1")
+    monkeypatch.setenv("DICKMOVE_RUST_VALIDATION", "1")
+    rs_mtm = validation.daily_mtm_metrics(times, equity, 10000.0)
+    rs_mom = validation.sharpe_moments(returns)
+    rs_psr = validation.probabilistic_sharpe_ratio(returns, 0.01)
+    rs_dsr1 = validation.deflated_sharpe_ratio(returns, 1)
+    rs_dsr25 = validation.deflated_sharpe_ratio(returns, 25)
+    rs_splits = validation.purged_walk_forward_splits(1000, 5, 0.7, 12)
+
+    _assert_close(rs_mtm, py_mtm, "daily_mtm")
+    _assert_close(rs_mom, py_mom, "sharpe_moments")
+    assert rs_psr == pytest.approx(py_psr, rel=1e-12, abs=1e-12)
+    assert rs_dsr1 == pytest.approx(py_dsr1, rel=1e-12, abs=1e-12)
+    assert rs_dsr25 == pytest.approx(py_dsr25, rel=1e-12, abs=1e-12)
+    assert rs_splits == py_splits
+
+
+def test_wave2_mc_bootstrap_determinism_and_statistical_parity(monkeypatch):
+    rng = np.random.default_rng(4242)
+    pnl = rng.normal(30.0, 110.0, 120).tolist()
+    eq = 10000.0 * np.cumprod(1.0 + rng.normal(0.001, 0.009, 300))
+
+    monkeypatch.setenv("DICKMOVE_RUST_ENGINE", "0")
+    py_mc = validation.monte_carlo_permutation(pnl, 10000.0, n_simulations=2000, seed=7)
+    py_bs = validation.bootstrap_sharpe_ci(eq, n_bootstrap=2000, seed=7)
+
+    monkeypatch.setenv("DICKMOVE_RUST_ENGINE", "1")
+    monkeypatch.setenv("DICKMOVE_RUST_VALIDATION", "1")
+    rs_mc1 = validation.monte_carlo_permutation(pnl, 10000.0, n_simulations=2000, seed=7)
+    rs_mc2 = validation.monte_carlo_permutation(pnl, 10000.0, n_simulations=2000, seed=7)
+    rs_bs1 = validation.bootstrap_sharpe_ci(eq, n_bootstrap=2000, seed=7)
+    rs_bs2 = validation.bootstrap_sharpe_ci(eq, n_bootstrap=2000, seed=7)
+
+    assert rs_mc1 == rs_mc2
+    assert rs_bs1 == rs_bs2
+    assert rs_mc1["observed_sharpe"] == pytest.approx(py_mc["observed_sharpe"], rel=1e-12, abs=1e-12)
+    assert rs_mc1["observed_max_dd_percent"] == pytest.approx(py_mc["observed_max_dd_percent"], rel=1e-12, abs=1e-12)
+    assert rs_mc1["equity_path_index"] == py_mc["equity_path_index"]
+    # Statistical agreement across 2000 simulations
+    assert abs(rs_mc1["max_dd_percent_p95"] - py_mc["max_dd_percent_p95"]) < 1.5
+    assert abs(rs_bs1["median_sharpe"] - py_bs["median_sharpe"]) < 0.25
+    assert abs(rs_bs1["prob_positive"] - py_bs["prob_positive"]) < 0.05
+
+
+def test_wave2_portfolio_xray_parity(monkeypatch):
+    rng = np.random.default_rng(555)
+    days = 150
+    t0 = 1704067200000
+    times = t0 + np.arange(days, dtype="int64") * 86400_000 + 12 * 3600_000
+    base_r = rng.normal(0.0005, 0.01, days)
+    runs = []
+    for k, beta in enumerate((0.9, 0.85, -0.25)):
+        r = beta * base_r + rng.normal(0.0002, 0.006, days)
+        eq = 10000.0 * np.cumprod(1.0 + r)
+        runs.append({
+            "id": f"run{k}",
+            "symbol": f"SYM{k}",
+            "config": {"capital": 10000.0},
+            "equity": [{"timestamp": int(t), "equity": float(e)} for t, e in zip(times, eq)],
+        })
+
+    monkeypatch.setenv("DICKMOVE_RUST_ENGINE", "0")
+    py_x = portfolio_xray.xray(runs, weights=[0.5, 0.3, 0.2], regime_window=15)
+    monkeypatch.setenv("DICKMOVE_RUST_ENGINE", "1")
+    monkeypatch.setenv("DICKMOVE_RUST_VALIDATION", "1")
+    rs_x = portfolio_xray.xray(runs, weights=[0.5, 0.3, 0.2], regime_window=15)
+
+    _assert_close(rs_x, py_x, "portfolio_xray")
+
 

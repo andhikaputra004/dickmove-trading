@@ -5,7 +5,9 @@
 
 pub mod aggregate;
 pub mod instruments;
+pub mod portfolio_xray;
 pub mod time_tz;
+pub mod validation;
 
 /// Engine semantics version (kept aligned with `server/app/backtest.py::ENGINE_VERSION`).
 pub const ENGINE_VERSION: &str = "3";
@@ -26,7 +28,7 @@ pub struct BuildInfo {
 
 /// Implemented Rust engine modules ready to serve production paths.
 /// Populated progressively across waves 01..05.
-pub const READY_MODULES: &[&str] = &["aggregate"];
+pub const READY_MODULES: &[&str] = &["aggregate", "validation"];
 
 /// Return health and build metadata for the Rust core engine.
 pub fn healthcheck() -> BuildInfo {
@@ -52,5 +54,6 @@ mod tests {
         assert!(!info.arch.is_empty());
         assert!(!info.os.is_empty());
         assert!(info.modules.contains(&"aggregate"));
+        assert!(info.modules.contains(&"validation"));
     }
 }
