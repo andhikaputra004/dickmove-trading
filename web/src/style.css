@@ -70,3 +70,11 @@ tbody tr[title="Lihat di chart"] { cursor: pointer; }
 .floating-tools .grip { cursor: grab; touch-action: none; user-select: none; opacity: .6; padding: 0 4px; letter-spacing: -2px; }
 .floating-tools .grip:active { cursor: grabbing; }
 .floating-tools .sep { width: 1px; align-self: stretch; margin: 2px 4px; background: var(--openui-border-default); }
+
+.row { display: flex; flex-wrap: wrap; gap: 8px; align-items: center; margin: 4px 0; }
+.badge { display: inline-block; padding: 1px 8px; border: 1px solid var(--openui-border-default); border-radius: 999px; font-size: 11px; margin-right: 6px; }
+.swatch { display: inline-block; width: 10px; height: 10px; border-radius: 2px; margin-right: 6px; }
+.compare-runs { border-bottom: 1px solid var(--openui-border-default); margin-bottom: 8px; padding-bottom: 8px; }
+.matrix td { text-align: center; }
+.validation, .xray { margin: 8px 0; }
+.sr-only { position: absolute; width: 1px; height: 1px; overflow: hidden; clip: rect(0 0 0 0); white-space: nowrap; }

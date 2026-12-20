@@ -31,13 +31,49 @@ export interface Metrics {
   max_drawdown: number; max_drawdown_percent: number
   total_return_percent?: number; cagr?: number | null; return_to_drawdown?: number | null
   yearly?: { year: number; return_percent: number | null }[]
+  /** daily mark-to-market risk metrics (engine v3); absent in older runs */
+  sharpe?: number | null; sortino?: number | null; calmar?: number | null
+  var_95?: number | null; cvar_95?: number | null; var_99?: number | null; cvar_99?: number | null
+  drawdown_episodes?: Episode[]
+}
+export interface Episode { start: number; trough: number; recovery: number | null; depth_pct: number; duration_bars: number }
+export interface Failed { error: string }
+export interface MonteCarlo {
+  n_simulations: number; n_trades: number; observed_sharpe: number | null; p_value_sharpe: number | null
+  observed_max_dd_percent: number | null; p_value_max_dd: number | null; sharpe_p5: number | null; sharpe_p95: number | null
+  max_dd_percent_p95: number | null
+  equity_paths: Record<'p5' | 'p25' | 'p50' | 'p75' | 'p95', number[]>; equity_path_index: number[]
+}
+export interface Bootstrap { ci_lower: number | null; ci_upper: number | null; median_sharpe: number | null; prob_positive: number | null; confidence: number; n_bootstrap: number; n_returns: number }
+export interface Validation {
+  n_trials: number; n_trials_source: 'request' | 'study' | 'default'; daily_observations: number
+  monte_carlo: MonteCarlo | Failed; bootstrap: Bootstrap | Failed; psr: number | null; dsr: number | null
+}
+export interface CostScenario { multiplier: number; swap: boolean; metrics: Metrics; stop_outs: number }
+export interface CostSensitivity { run_id: string; costs: Record<string, number>; scenarios: CostScenario[]; break_even_multiplier: number | null }
+export interface RegimePoint { time: number; score: number | null; edge_density: number | null; mean_correlation: number | null; crowded: boolean }
+export interface XRay {
+  run_ids: string[]; labels: string[]; weights: number[]
+  alignment: { days: number; start: number; end: number; join: string; dropped_days: number }
+  concentration: { hhi: number; effective_n: number; risk_contribution: number[] | null; diversification_ratio: number | null; top_weight: number }
+  volatility: { portfolio_annual: number | null; runs_annual: (number | null)[] }
+  metrics: Metrics
+  drawdown_episodes: Episode[]
+  correlation: { labels: string[]; matrix: (number | null)[][] }
+  equity: { time: number; equity: number }[]
+  regime: {
+    detector: string; window: number; enter: number; exit: number; timeline: RegimePoint[]
+    segments: { start: number; end: number; days: number }[]; crowded_share: number; crowded_now: boolean
+  }
 }
 export interface RunSummary {
   id: string; created: number; strategy: string; symbol: string; dataset_id: string; timeframe: string; day_tz: string; day_hour: number
   params: Record<string, unknown>; config: Record<string, number>; metrics: Metrics; start: number; end: number
   part?: 'train' | 'test' | null; split?: number
 }
-export interface Run extends RunSummary { trades: Trade[]; equity: { timestamp: number; equity: number; drawdown: number }[]; skipped_orders: number; fixed_lot_orders?: number; last?: number; warnings?: string[] }
+export interface Run extends RunSummary { trades: Trade[]; equity: { timestamp: number; equity: number; drawdown: number }[]; skipped_orders: number; fixed_lot_orders?: number; last?: number; warnings?: string[]
+  engine_version?: string; stop_outs?: { time: number; side: string; equity: number }[]; validation?: Validation
+  snapshot?: { research_mode?: string; study_id?: string | null; trial_count?: number } }
 
 async function request<T>(path: string, init?: RequestInit): Promise<T> {
   const response = await fetch(`/api${path}`, init)
@@ -77,5 +113,8 @@ export const api = {
   backtest: (body: object) => request<Run>('/backtests', json('POST', body)),
   runs: () => request<RunSummary[]>('/backtests'),
   run: (id: string) => request<Run>(`/backtests/${id}`),
+  validate: (id: string, body: object = {}) => request<Validation>(`/runs/${id}/validate`, json('POST', body)),
+  costSensitivity: (runId: string) => request<CostSensitivity>('/research/cost-sensitivity', json('POST', { run_id: runId })),
+  xray: (runIds: string[]) => request<XRay>('/portfolio/xray', json('POST', { run_ids: runIds })),
   deleteRun: (id: string) => request(`/backtests/${id}`, { method: 'DELETE' }),
 }

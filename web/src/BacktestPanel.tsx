@@ -1,13 +1,23 @@
 import { useEffect, useState } from 'react'
 import { api, type Dataset, type Day, type Metrics, type Run, type RunSummary, type ScriptInfo, type Trade } from './api'
 import { formatNumber, formatPrice, formatTime, parseUtc } from './format'
+import { CompareRuns } from './CompareRuns'
 import { ParamsForm } from './ParamsForm'
+import { ValidationPanel } from './ValidationPanel'
 import { Button, Callout, CheckBoxItem, Dropdown, Input, Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from './ui'
 
 const CONFIG: [string, string, number][] = [
   ['capital', 'Modal awal', 10000], ['lots', 'Lot tetap', 0.1], ['risk_percent', 'Risiko per trade % (perlu SL)', 0],
   ['contract_size', 'Ukuran kontrak', 100], ['spread', 'Spread (harga)', 0], ['slippage', 'Slippage (harga)', 0], ['commission', 'Komisi per lot', 0],
 ]
+/** margin and swap settings; stop-out is typed as a percent and sent as a fraction (50 -> 0.5); swap may be a credit */
+const MARGIN: [string, string, number, boolean][] = [
+  ['leverage', 'Leverage (0 = tanpa batas)', 30, false], ['stop_out_pct', 'Stop-out % (0 = mati)', 50, false],
+  ['swap_long', 'Swap long / lot / malam', 0, true], ['swap_short', 'Swap short / lot / malam', 0, true],
+]
+const MODES = [{ value: 'explore', label: 'Explore' }, { value: 'strict', label: 'Strict (butuh Study ID)' }, { value: 'locked', label: 'Locked (sekali jalan)' }]
+const MIN_COMPARE = 2
+const MAX_COMPARE = 4
 const MAX_ROWS = 500
 const LOG_ROWS = 10
 const SPLIT = 0.7
@@ -22,6 +32,8 @@ function figures(m: Metrics): [string, string][] {
     ['Return / Max DD', formatNumber(m.return_to_drawdown ?? null)], ['Win rate', percent(m.win_rate, 1)],
     ['Profit factor', formatNumber(m.profit_factor)], ['Trade', String(m.trades)],
     ['Net profit', formatNumber(m.net_profit)], ['Expectancy', formatNumber(m.expectancy)],
+    ['Sharpe (MTM)', formatNumber(m.sharpe ?? null)], ['Sortino', formatNumber(m.sortino ?? null)],
+    ['VaR / CVaR 95%', m.var_95 == null ? '–' : `${percent(m.var_95 * 100)} / ${percent((m.cvar_95 ?? 0) * 100)}`],
   ]
 }
 
@@ -34,6 +46,8 @@ interface Props {
   onJump: (run: Run, time: number) => void
   onSimulate: (run: Run) => void
 }
+
+export const engineBadge = (run: Run) => (run.engine_version ? `ENGINE v${run.engine_version}` : 'ENGINE lama')
 
 export function BacktestPanel({ dataset, timeframe, day, run, onRun, onJump, onSimulate }: Props) {
   const [strategies, setStrategies] = useState<ScriptInfo[]>([])
@@ -48,6 +62,11 @@ export function BacktestPanel({ dataset, timeframe, day, run, onRun, onJump, onS
   /** run the first 70% (train) and the last 30% (test) of the range separately */
   const [split, setSplit] = useState(false)
   const [pair, setPair] = useState<Run[] | null>(null)
+  const [margin, setMargin] = useState(() => Object.fromEntries(MARGIN.map(([key, , value]) => [key, value])))
+  const [mode, setMode] = useState('explore')
+  const [study, setStudy] = useState('')
+  const [chosen, setChosen] = useState<string[]>([])
+  const [comparing, setComparing] = useState(false)
 
   const fail = (e: unknown) => setError((e as Error).message)
   const choose = (next: string, list = strategies) => { setName(next); setParams({ ...(list.find((s) => s.name === next)?.params ?? {}) }) }
@@ -70,7 +89,11 @@ export function BacktestPanel({ dataset, timeframe, day, run, onRun, onJump, onS
   async function execute() {
     setBusy(true); setError('')
     try {
-      const body = { dataset_id: dataset.id, strategy: name, timeframe, params, config, start: parseUtc(start), end: parseUtc(end), ...day }
+      const { stop_out_pct, ...margins } = margin
+      const body = {
+        dataset_id: dataset.id, strategy: name, timeframe, params, start: parseUtc(start), end: parseUtc(end), ...day,
+        config: { ...config, ...margins, stop_out_level: stop_out_pct / 100 }, research_mode: mode, ...(study.trim() ? { study_id: study.trim() } : {}),
+      }
       if (split) {
         const train = await api.backtest({ ...body, part: 'train', split: SPLIT })
         const test = await api.backtest({ ...body, part: 'test', split: SPLIT })
@@ -103,26 +126,41 @@ export function BacktestPanel({ dataset, timeframe, day, run, onRun, onJump, onS
             <label key={key}>{text}<Input size="small" type="number" step="any" min="0" value={config[key]} onChange={(e) => setConfig({ ...config, [key]: Number(e.target.value) })} /></label>
           ))}
         </details>
+        <details><summary>Margin, stop-out dan swap</summary>
+          {MARGIN.map(([key, text, , signed]) => (
+            <label key={key}>{text}<Input size="small" type="number" step="any" min={signed ? undefined : '0'} value={margin[key]} onChange={(e) => setMargin({ ...margin, [key]: Number(e.target.value) })} /></label>
+          ))}
+        </details>
+        <details><summary>Mode riset</summary>
+          <span>Mode<Dropdown label="Mode riset" value={mode} options={MODES} onChange={setMode} /></span>
+          <label>Study ID<Input size="small" aria-label="Study ID" placeholder="mis. ma-cross-2024" value={study} onChange={(e) => setStudy(e.target.value)} /></label>
+          <small className="note">Study ID menghitung jumlah percobaan untuk DSR.</small>
+        </details>
         <CheckBoxItem label={`Latih/uji ${SPLIT * 100}/${Math.round((1 - SPLIT) * 100)}`} checked={split} onChange={setSplit} />
-        <Button variant="primary" disabled={busy || !name} onClick={execute}>{busy ? 'Berjalan…' : 'Jalankan backtest'}</Button>
+        <Button variant="primary" disabled={busy || !name || (mode === 'strict' && !study.trim())} onClick={execute}>{busy ? 'Berjalan…' : 'Jalankan backtest'}</Button>
         {error && <Callout variant="danger" description={error} />}
       </div>
 
       <div className="column grow">
+        {comparing && chosen.length >= MIN_COMPARE && <CompareRuns ids={chosen} onClose={() => setComparing(false)} />}
         {pair && run && pair.some((r) => r.id === run.id) && <Compare runs={pair} current={run} onRun={onRun} />}
         {run ? <Result run={run} onJump={onJump} onSimulate={onSimulate} /> : <p>Belum ada hasil.</p>}
       </div>
 
       <div className="column">
         <h3>Riwayat run</h3>
+        <Button size="small" variant="secondary" disabled={chosen.length < MIN_COMPARE} onClick={() => setComparing(true)}
+          title={`Pilih ${MIN_COMPARE}–${MAX_COMPARE} run dengan kotak centang`}>Bandingkan ({chosen.length})</Button>
         <Table>
-          <TableHeader><TableRow><TableHead>Strategi</TableHead><TableHead>Net</TableHead><TableHead>PF</TableHead><TableHead>Trade</TableHead><TableHead /></TableRow></TableHeader>
+          <TableHeader><TableRow><TableHead /><TableHead>Strategi</TableHead><TableHead>Net</TableHead><TableHead>PF</TableHead><TableHead>Trade</TableHead><TableHead /></TableRow></TableHeader>
           <TableBody>
             {runs.map((r) => (
               <TableRow key={r.id} className={run?.id === r.id ? 'active' : ''} title={`${JSON.stringify(r.params)}\n${JSON.stringify(r.config)}`}>
+                <TableCell><CheckBoxItem label={<span className="sr-only">Pilih {r.strategy} {r.symbol}</span>} checked={chosen.includes(r.id)} disabled={!chosen.includes(r.id) && chosen.length >= MAX_COMPARE}
+                  onChange={(on) => setChosen(on ? [...chosen, r.id] : chosen.filter((id) => id !== r.id))} /></TableCell>
                 <TableCell><Button size="extra-small" variant="tertiary" onClick={() => api.run(r.id).then(onRun).catch(fail)}>{r.strategy} {r.symbol} {r.timeframe}{r.part ? ` · ${PARTS[r.part]}` : ''}</Button></TableCell>
                 <TableCell>{formatNumber(r.metrics.net_profit)}</TableCell><TableCell>{formatNumber(r.metrics.profit_factor)}</TableCell><TableCell>{r.metrics.trades}</TableCell>
-                <TableCell><Button size="extra-small" variant="tertiary" aria-label="Hapus run" onClick={() => api.deleteRun(r.id).then(() => { if (run?.id === r.id) onRun(null); return reload() }).catch(fail)}>×</Button></TableCell>
+                <TableCell><Button size="extra-small" variant="tertiary" aria-label="Hapus run" onClick={() => api.deleteRun(r.id).then(() => { if (run?.id === r.id) onRun(null); setChosen((c) => c.filter((id) => id !== r.id)); return reload() }).catch(fail)}>×</Button></TableCell>
               </TableRow>
             ))}
           </TableBody>
@@ -137,6 +175,9 @@ function Result({ run, onJump, onSimulate }: { run: Run } & Pick<Props, 'onJump'
   return (
     <>
       <Button variant="primary" onClick={() => onSimulate(run)} title="Putar run ini di chart, candle demi candle">Putar simulasi</Button>
+      <p><b className="badge" data-testid="engine-badge">{engineBadge(run)}</b>
+        {!!run.stop_outs?.length && <b className="badge loss" data-testid="stop-outs">{run.stop_outs.length} stop-out</b>}
+        {run.snapshot?.research_mode && run.snapshot.research_mode !== 'explore' && <b className="badge">{run.snapshot.research_mode}{run.snapshot.study_id ? ` · ${run.snapshot.study_id}` : ''}</b>}</p>
       <div className="stats">{stats.map(([label, value]) => <div key={label}><small>{label}</small><b data-testid={label}>{value}</b></div>)}</div>
       <p className="note">{run.strategy} · {run.symbol} {run.timeframe}{run.part ? ` · data ${PARTS[run.part].toLowerCase()}` : ''} · {formatTime(run.start)} – {formatTime(run.end)}
         {run.skipped_orders ? ` · ${run.skipped_orders} order dilewati (ukuran posisi tidak bisa dihitung)` : ''}</p>
@@ -144,6 +185,7 @@ function Result({ run, onJump, onSimulate }: { run: Run } & Pick<Props, 'onJump'
       {run.warnings?.map((text) => <Callout key={text} variant="warning" description={text} />)}
       <Curve title="Equity" values={run.equity.map((e) => e.equity)} color="var(--openui-text-success-primary)" />
       <Curve title="Drawdown" values={run.equity.map((e) => -e.drawdown)} color="var(--openui-text-danger-primary)" />
+      <ValidationPanel key={run.id} run={run} />
       {!!run.metrics.yearly?.length && (
         <details><summary>Return per tahun</summary>
           <Table aria-label="Return per tahun"><TableBody>

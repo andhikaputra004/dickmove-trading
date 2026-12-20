@@ -30,6 +30,12 @@ async function open(page: Page, timeframe = 'M1') {
 const lastOnChart = async (page: Page) => Number(await page.getByTestId('chart').getAttribute('data-last'))
 const cursorTime = async (page: Page) => Date.parse((await page.getByTestId('cursor').textContent())!.slice(0, 16).replace(' ', 'T') + 'Z')
 
+/** the TEST symbol defaults to a 100000 contract: at 2000 a 0.1 lot needs far more margin than the capital, so fit it */
+async function fitContract(page: Page) {
+  await page.getByText('Biaya dan ukuran posisi').click()
+  await page.getByLabel('Ukuran kontrak').fill('100')
+}
+
 const drawingsSaved = (page: Page) => page.waitForResponse((r) => r.url().includes('/api/drawings/') && r.request().method() === 'PUT')
 const savedDrawings = async (page: Page) => (await page.request.get('/api/drawings/TEST')).json()
 
@@ -217,6 +223,8 @@ test('run the sample strategy and a Python indicator', async ({ page }) => {
   expect((await computed).status()).toBe(200)
   await page.getByText('Indikator', { exact: true }).click()
   await page.getByRole('button', { name: 'Backtest', exact: true }).click()
+  await fitContract(page)
+  await chooseOption(page, 'Strategi', 'ma_cross')
   await page.getByRole('button', { name: 'Jalankan backtest' }).click()
   await expect(page.getByRole('img', { name: 'Equity' })).toBeVisible()
   expect(Number(await page.getByTestId('Trade').textContent())).toBeGreaterThan(0)
@@ -226,6 +234,7 @@ test('run the sample strategy and a Python indicator', async ({ page }) => {
 test('a backtest run can be played back candle by candle', async ({ page }) => {
   await open(page, 'M5')
   await page.getByRole('button', { name: 'Backtest', exact: true }).click()
+  await fitContract(page)
   await chooseOption(page, 'Strategi', 'donchian')
   await page.getByRole('button', { name: 'Semua data' }).click()
   const answered = page.waitForResponse((r) => r.url().endsWith('/api/backtests') && r.request().method() === 'POST')
@@ -265,6 +274,7 @@ test('a backtest run can be played back candle by candle', async ({ page }) => {
 test('train and test parts are reported side by side with a log of the first trades', async ({ page }) => {
   await open(page, 'M1')
   await page.getByRole('button', { name: 'Backtest', exact: true }).click()
+  await fitContract(page)
   await chooseOption(page, 'Strategi', 'donchian')
   await page.getByRole('button', { name: 'Semua data' }).click()
   await page.getByLabel('Latih/uji 70/30').check()
@@ -443,4 +453,44 @@ test('an old drawing makes the chart load history back to it', async ({ page }) 
   const { candles } = await (await reached).json()
   expect(candles[0].timestamp).toBeLessThanOrEqual(START + 60_000)
   await page.request.delete(`/api/datasets/${id}`)
+})
+
+test('validation, cost sensitivity and run comparison from the history', async ({ page }) => {
+  await open(page)
+  await page.getByRole('button', { name: 'Backtest', exact: true }).click()
+  await fitContract(page)
+  await chooseOption(page, 'Strategi', 'ma_cross')
+  await page.getByRole('button', { name: 'Semua data' }).click()
+  const run = async () => {
+    const answered = page.waitForResponse((r) => r.url().endsWith('/api/backtests') && r.request().method() === 'POST')
+    await page.getByRole('button', { name: 'Jalankan backtest' }).click()
+    return (await answered).json()
+  }
+  await page.getByText('Margin, stop-out dan swap').click()
+  await page.getByLabel('Leverage (0 = tanpa batas)').fill('20')
+  await page.getByLabel('Swap long / lot / malam').fill('-2.5')
+  await page.getByText('Mode riset').click()
+  await page.getByLabel('Study ID').fill('e2e-study')
+  const first = await run()
+  expect(first.config).toMatchObject({ leverage: 20, stop_out_level: 0.5, swap_long: -2.5 })
+  expect(first.snapshot.study_id).toBe('e2e-study')
+  await expect(page.getByTestId('engine-badge')).toHaveText('ENGINE v3')
+  await expect(page.getByTestId('Sharpe (MTM)')).not.toHaveText('')
+
+  await page.getByRole('button', { name: 'Uji Validasi Statistik' }).click()
+  await expect(page.getByTestId('DSR')).toBeVisible()
+  await expect(page.getByTestId('fan-chart')).toBeVisible()
+  await page.getByRole('button', { name: 'Uji Sensitivitas Biaya' }).click()
+  await expect(page.getByRole('table', { name: 'Sensitivitas biaya' })).toBeVisible()
+  await page.screenshot({ path: 'test-results/validation.png' })
+
+  await chooseOption(page, 'Strategi', 'donchian')
+  await run()
+  await page.getByRole('checkbox', { name: /Pilih/ }).nth(0).click()
+  await expect(page.getByRole('button', { name: /Bandingkan \(1\)/ })).toBeDisabled()
+  await page.getByRole('checkbox', { name: /Pilih/ }).nth(1).click()
+  await page.getByRole('button', { name: 'Bandingkan (2)' }).click()
+  await expect(page.getByRole('table', { name: 'Perbandingan run' })).toBeVisible()
+  await expect(page.getByTestId('overlay')).toBeVisible()
+  await page.screenshot({ path: 'test-results/compare.png' })
 })
