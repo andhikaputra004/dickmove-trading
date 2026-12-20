@@ -1,12 +1,15 @@
 """Wave 0 parity & scaffold tests (K0.1, K0.2, K0.3) for the Rust engine bridge."""
 import io
 import json
+import threading
 
 import numpy as np
+import pandas as pd
 import pytest
 
 from app import aggregate as agg_mod
-from app import backtest, importer, instruments, market, overlay, portfolio_xray, rust_bridge, validation
+from app import backtest, importer, instruments, market, overlay, portfolio_xray, rust_bridge, scripts, validation, worker
+from app.control import Cancelled
 from diag_scenarios import COSTS, result_of, scenarios, walk
 from rust_baseline import GOLDEN, STRATEGIES_DIR, _dst_m1_bars, _load_strategy, compute_all
 
@@ -438,6 +441,80 @@ def test_wave4_importer_and_market_parity(monkeypatch):
     _assert_close(rs_mg, py_mg, "market_gaps")
     _assert_close(rs_fc, py_fc, "friday_close")
     _assert_close(rs_rl, py_rl, "rollover")
+
+
+# ---- Wave 5 (K5.1–K5.3): Native Parquet Slice-Before-Load & Isolated Batch Worker ----------------------
+
+def test_wave5_parquet_read_and_slice_parity(monkeypatch, tmp_path):
+    base = walk(505, 5000, start=2000.0, step=0.5)
+    pq_path = tmp_path / "m1.parquet"
+    pd.DataFrame(base).to_parquet(pq_path, index=False, row_group_size=500)
+    cut = int(base["time"][1234])
+
+    for end_ms in (None, cut):
+        monkeypatch.setenv("DICKMOVE_RUST_ENGINE", "0")
+        py_bars = worker.load_base(str(pq_path), end_ms)
+
+        monkeypatch.setenv("DICKMOVE_RUST_ENGINE", "1")
+        monkeypatch.setenv("DICKMOVE_RUST_WORKER", "1")
+        rs_bars = worker.load_base(str(pq_path), end_ms)
+
+        for field in agg_mod.FIELDS:
+            np.testing.assert_array_equal(rs_bars[field], py_bars[field])
+
+
+def test_wave5_batch_worker_parity_cancel_and_crash_isolation(monkeypatch, tmp_path):
+    base = walk(506, 2000, start=2000.0, step=0.5)
+    pq_path = tmp_path / "m1.parquet"
+    pd.DataFrame(base).to_parquet(pq_path, index=False)
+
+    strat = tmp_path / "s.py"
+    strat.write_text(
+        "PARAMS = {'step': 20}\n"
+        "def on_bar(ctx):\n"
+        "    if ctx.index == 0:\n"
+        "        print('noisy stdout should not break batch protocol')\n"
+        "    if ctx.index % int(ctx.params['step']) == 0:\n"
+        "        if ctx.position is None: ctx.buy(sl=float(ctx.closes[-1]) - 3.0)\n"
+        "        else: ctx.close()\n",
+        encoding="utf-8",
+    )
+    crash_strat = tmp_path / "crash.py"
+    crash_strat.write_text("import os\ndef on_bar(ctx): os._exit(9)\n", encoding="utf-8")
+
+    def mk_job(script_path, step, ov=None):
+        j = {
+            "kind": "backtest", "script": str(script_path), "candles": str(pq_path),
+            "symbol": "XAUUSD", "timeframe": "M5", "day_tz": "America/New_York", "day_hour": 17,
+            "start": None, "end": None, "part": None, "split": 0.7,
+            "params": {"step": step}, "config": dict(COSTS),
+        }
+        if ov:
+            j["overlay"] = ov
+        return j
+
+    monkeypatch.setenv("DICKMOVE_RUST_ENGINE", "1")
+    monkeypatch.setenv("DICKMOVE_RUST_WORKER", "1")
+    with scripts.batch_session() as run_batch:
+        # 1. Exact parity against single-process execute (including overlay + noisy stdout)
+        for step, ov in ((15, None), (25, {"dimension": "direction", "values": ["short"]})):
+            job = mk_job(strat, step, ov)
+            rs_res = run_batch(job, 30.0)
+            py_res = scripts.execute(job, 30.0)
+            _assert_close(rs_res, py_res, f"batch[step={step}]")
+
+        # 2. Crash isolation: crashing script fails cleanly and worker respawns for next job
+        with pytest.raises(agg_mod.BadRequest):
+            run_batch(mk_job(crash_strat, 10), 10.0)
+        recovered = run_batch(mk_job(strat, 20), 30.0)
+        assert recovered["engine_version"] == "3"
+
+        # 3. Cooperative cancel
+        ev = threading.Event()
+        ev.set()
+        with pytest.raises(Cancelled):
+            run_batch(mk_job(strat, 20), 30.0, ev)
+
 
 
 

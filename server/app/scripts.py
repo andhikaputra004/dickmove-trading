@@ -4,19 +4,25 @@ This is crash isolation, not a security sandbox: a script can do anything your u
 """
 import ast
 import json
+import os
 import re
+import selectors
 import subprocess
 import sys
 import tempfile
+import threading
 import time
+from contextlib import contextmanager
 from pathlib import Path
 
+from . import rust_bridge
 from .aggregate import TIMEFRAMES, BadRequest
 from .control import Cancelled
 from .storage import NotFound
 
 SERVER_DIR = Path(__file__).resolve().parents[1]
 NAME = re.compile(r"^[A-Za-z0-9_]+$")
+_BATCH_LOCAL = threading.local()
 
 
 def _negative(node) -> bool:
@@ -223,6 +229,9 @@ def find(folder: Path, name: str) -> Path:
 
 def execute(job: dict, timeout: float, cancel=None) -> dict:
     """Run one job in a child process. `cancel` (a threading.Event) kills the child and raises Cancelled."""
+    worker = getattr(_BATCH_LOCAL, "worker", None)
+    if worker is not None:
+        return worker.execute(job, timeout, cancel)
     with tempfile.TemporaryDirectory() as folder:
         job_file, out_file, err_file = Path(folder) / "job.json", Path(folder) / "out.json", Path(folder) / "err.txt"
         job_file.write_text(json.dumps(job))
@@ -253,3 +262,140 @@ def execute(job: dict, timeout: float, cancel=None) -> dict:
     if "error" in output:
         raise BadRequest(output["error"])
     return output["result"]
+
+
+class BatchWorker:
+    """One persistent isolated child process (`python -m app.worker --batch`) shared across a batch of jobs.
+
+    Caches Parquet loading and aggregation inside the child while preserving crash isolation, timeouts,
+    and cooperative cancel (killing the child immediately). Thread-safe for concurrent callers.
+    """
+
+    def __init__(self):
+        self._lock = threading.Lock()
+        self._proc = None
+        self._tmp = None
+        self._err_path = None
+        self._err_handle = None
+
+    def _start(self):
+        self._close_proc()
+        self._tmp = tempfile.TemporaryDirectory()
+        self._err_path = Path(self._tmp.name) / "err.txt"
+        self._err_handle = open(self._err_path, "wb")
+        self._proc = subprocess.Popen(
+            [sys.executable, "-m", "app.worker", "--batch"],
+            cwd=str(SERVER_DIR),
+            stdin=subprocess.PIPE,
+            stdout=subprocess.PIPE,
+            stderr=self._err_handle,
+        )
+
+    def _close_proc(self):
+        proc, self._proc = self._proc, None
+        if proc is not None:
+            try:
+                if proc.stdin and not proc.stdin.closed:
+                    proc.stdin.close()
+            except OSError:
+                pass
+            if proc.poll() is None:
+                proc.kill()
+                proc.wait()
+            try:
+                if proc.stdout and not proc.stdout.closed:
+                    proc.stdout.close()
+            except OSError:
+                pass
+        if self._err_handle is not None:
+            try:
+                self._err_handle.close()
+            except OSError:
+                pass
+            self._err_handle = None
+        if self._tmp is not None:
+            self._tmp.cleanup()
+            self._tmp = None
+            self._err_path = None
+
+    def _err_tail(self) -> str:
+        if self._err_path and self._err_path.is_file():
+            return self._err_path.read_bytes().decode("utf-8", errors="replace")[-2000:]
+        return ""
+
+    def execute(self, job: dict, timeout: float, cancel=None) -> dict:
+        with self._lock:
+            if cancel is not None and cancel.is_set():
+                raise Cancelled()
+            if self._proc is None or self._proc.poll() is not None:
+                self._start()
+            proc = self._proc
+            try:
+                payload = (json.dumps(job, allow_nan=False) + "\n").encode("utf-8")
+                proc.stdin.write(payload)
+                proc.stdin.flush()
+            except OSError:
+                tail = self._err_tail()
+                rc = proc.poll()
+                self._close_proc()
+                raise BadRequest("Script berhenti tanpa hasil (kode %s).\n%s" % (rc, tail))
+
+            deadline = time.monotonic() + timeout
+            sel = selectors.DefaultSelector()
+            fd = proc.stdout.fileno()
+            sel.register(fd, selectors.EVENT_READ)
+            buf = bytearray()
+            try:
+                while True:
+                    if cancel is not None and cancel.is_set():
+                        self._close_proc()
+                        raise Cancelled()
+                    if time.monotonic() > deadline:
+                        self._close_proc()
+                        raise BadRequest("Timeout: script dihentikan setelah %g detik." % timeout)
+                    events = sel.select(timeout=0.05)
+                    if not events:
+                        if proc.poll() is not None:
+                            tail = self._err_tail()
+                            rc = proc.returncode
+                            self._close_proc()
+                            raise BadRequest("Script berhenti tanpa hasil (kode %s).\n%s" % (rc, tail))
+                        continue
+                    chunk = os.read(fd, 65536)
+                    if not chunk:
+                        proc.wait()
+                        tail = self._err_tail()
+                        rc = proc.returncode
+                        self._close_proc()
+                        raise BadRequest("Script berhenti tanpa hasil (kode %s).\n%s" % (rc, tail))
+                    buf.extend(chunk)
+                    nl = buf.find(b"\n")
+                    if nl != -1:
+                        line = bytes(buf[:nl]).decode("utf-8")
+                        break
+            finally:
+                sel.close()
+
+            output = json.loads(line)
+            if "error" in output:
+                raise BadRequest(output["error"])
+            return output["result"]
+
+    def close(self):
+        with self._lock:
+            self._close_proc()
+
+
+@contextmanager
+def batch_session():
+    """Bind a persistent isolated `BatchWorker` for `execute()` calls on this thread when `DICKMOVE_RUST_WORKER` is active."""
+    if rust_bridge.get_native("worker") is None or getattr(_BATCH_LOCAL, "worker", None) is not None:
+        yield execute
+        return
+    worker = BatchWorker()
+    _BATCH_LOCAL.worker = worker
+    try:
+        yield execute
+    finally:
+        _BATCH_LOCAL.worker = None
+        worker.close()

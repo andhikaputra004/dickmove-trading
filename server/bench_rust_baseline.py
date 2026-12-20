@@ -141,12 +141,67 @@ def _bench_importer_csv_250k():
     return time.perf_counter() - t0
 
 
+def _bench_parquet_slice_250k():
+    import tempfile
+    import pandas as pd
+    from app import worker
+
+    base = _make_m1(250_000, seed=606)
+    cut = int(base["time"][50_000])
+    with tempfile.TemporaryDirectory() as tmp:
+        pq = Path(tmp) / "m1.parquet"
+        pd.DataFrame(base).to_parquet(pq, index=False, row_group_size=25_000)
+        del base
+        t0 = time.perf_counter()
+        bars = worker.load_base(str(pq), cut)
+        elapsed = time.perf_counter() - t0
+        assert len(bars["time"]) == 50_001
+        return elapsed
+
+
+def _bench_batch_sweep_15x():
+    import tempfile
+    import pandas as pd
+    from app import scripts
+
+    base = _make_m1(100_000, seed=707)
+    with tempfile.TemporaryDirectory() as tmp:
+        pq = Path(tmp) / "m1.parquet"
+        pd.DataFrame(base).to_parquet(pq, index=False, row_group_size=25_000)
+        del base
+        strat = Path(tmp) / "sweep_strat.py"
+        strat.write_text(
+            "PARAMS = {'n': 10}\n"
+            "def on_bar(ctx):\n"
+            "    n = int(ctx.params['n'])\n"
+            "    if ctx.index < n: return\n"
+            "    c = float(ctx.closes[-1])\n"
+            "    if ctx.position is None and ctx.index % n == 0:\n"
+            "        ctx.buy(sl=c - 3.0, tp=c + 4.0)\n",
+            encoding="utf-8",
+        )
+        t0 = time.perf_counter()
+        with scripts.batch_session() as run_job:
+            for n in range(10, 25):
+                job = {
+                    "kind": "backtest", "script": str(strat), "candles": str(pq),
+                    "symbol": "XAUUSD", "timeframe": "H1", "day_tz": "America/New_York", "day_hour": 17,
+                    "start": None, "end": None, "part": None, "split": 0.7,
+                    "params": {"n": n}, "config": {"spread": 0.3, "lots": 0.1, "contract_size": 100.0},
+                }
+                res = run_job(job, 60.0)
+                assert res["engine_version"] == "3"
+        return time.perf_counter() - t0
+
+
 BENCHMARKS = {
     "aggregate_1m_h1_d1_w1": ("Agregasi 1M bar M1 -> H1+D1+W1 (DST NY 17:00)", _bench_aggregate_1m),
     "backtest_250k_m5_mtf_pending": ("Backtest 250k M1 (M5 + MTF H1 + pending + swap + capture)", _bench_backtest_m5_mtf_pending),
     "validation_mc5k_bs5k": ("Validasi MC 5.000 sim (250 trade) + Bootstrap 5.000 (1k hari)", _bench_validation_mc_bootstrap),
     "portfolio_xray_4x1k": ("Portfolio X-Ray + FUSED regime (4 run x 1.000 hari)", _bench_portfolio_xray),
     "importer_csv_250k": ("Importer CSV + Market quality (250k baris M1)", _bench_importer_csv_250k),
+    "parquet_slice_250k": ("Parquet slice-before-load (250k -> 50k bar M1)", _bench_parquet_slice_250k),
+    "batch_sweep_15x": ("Sweep 15 kombinasi (100k M1 -> H1, isolated worker)", _bench_batch_sweep_15x),
 }
 
 

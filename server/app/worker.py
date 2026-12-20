@@ -1,4 +1,7 @@
-"""Child process that runs one user script: python -m app.worker job.json out.json"""
+"""Child process that runs user scripts:
+- Single mode: `python -m app.worker job.json out.json`
+- Batch mode : `python -m app.worker --batch` (NDJSON on stdin/stdout, caches Parquet & aggregates across jobs).
+"""
 import importlib.util
 import json
 import sys
@@ -7,6 +10,7 @@ import traceback
 import numpy as np
 import pandas as pd
 
+from . import rust_bridge
 from .aggregate import FIELDS, aggregate, truncated
 from .backtest import run_backtest
 from .overlay import wrap
@@ -28,20 +32,55 @@ def required(module, name):
     return function
 
 
-def perform(job):
-    frame = pd.read_parquet(job["candles"])
+def load_base(candles_path: str, requested_end=None):
+    """Load base M1 bars from Parquet, cutting at `requested_end` before materializing when Rust worker is active."""
+    native = rust_bridge.get_native("worker")
+    if native is not None:
+        cut = None if requested_end is None else int(requested_end)
+        base = native.read_parquet_ohlcv(str(candles_path), cut)
+        if requested_end is not None and not len(base["time"]):
+            raise ValueError("Tidak ada candle pada rentang yang dipilih.")
+        return base
+    frame = pd.read_parquet(candles_path)
     base = {field: frame[field].to_numpy() for field in FIELDS}
-    module = load_script(job["script"])
-    params = dict(getattr(module, "PARAMS", {}), **job["params"])
-    timeframe, day = job["timeframe"], (job["day_tz"], job["day_hour"])
-    # Cut the base minutes at `end` before aggregating, so minutes after it never reach the last candle.
-    requested_end = job.get("end")
     if requested_end is not None:
         keep = int(np.searchsorted(base["time"], requested_end, side="right"))
         if keep == 0:
             raise ValueError("Tidak ada candle pada rentang yang dipilih.")
         base = {field: values[:keep] for field, values in base.items()}
-    full = aggregate(base, timeframe, *day)
+    return base
+
+
+def perform(job, cache=None):
+    requested_end = job.get("end")
+    candles_path = job["candles"]
+    script_path = job["script"]
+    timeframe, day = job["timeframe"], (job["day_tz"], job["day_hour"])
+
+    if cache is not None:
+        base_key = ("base", candles_path, requested_end)
+        base = cache.get(base_key)
+        if base is None:
+            base = load_base(candles_path, requested_end)
+            if len(cache) > 16:
+                cache.clear()
+            cache[base_key] = base
+        mod_key = ("script", script_path)
+        module = cache.get(mod_key)
+        if module is None:
+            module = load_script(script_path)
+            cache[mod_key] = module
+        agg_key = ("agg", candles_path, requested_end, timeframe, day[0], day[1])
+        full = cache.get(agg_key)
+        if full is None:
+            full = aggregate(base, timeframe, *day)
+            cache[agg_key] = full
+    else:
+        base = load_base(candles_path, requested_end)
+        module = load_script(script_path)
+        full = aggregate(base, timeframe, *day)
+
+    params = dict(getattr(module, "PARAMS", {}), **job["params"])
 
     if job["kind"] == "backtest":
         times = full["time"]
@@ -93,5 +132,26 @@ def main(job_file, out_file):
         handle.write(output)
 
 
+def main_batch():
+    """Run multiple jobs in one isolated child process via NDJSON over stdin/stdout."""
+    proto_out = sys.stdout
+    sys.stdout = sys.stderr  # keep strategy prints from polluting the JSON protocol stream
+    cache = {}
+    for raw_line in sys.stdin:
+        line = raw_line.strip()
+        if not line:
+            continue
+        try:
+            job = json.loads(line)
+            payload = json.dumps({"result": perform(job, cache=cache)}, allow_nan=False)
+        except BaseException:
+            payload = json.dumps({"error": traceback.format_exc(limit=-5)})
+        proto_out.write(payload + "\n")
+        proto_out.flush()
+
+
 if __name__ == "__main__":
-    main(*sys.argv[1:3])
+    if sys.argv[1:2] == ["--batch"]:
+        main_batch()
+    else:
+        main(*sys.argv[1:3])

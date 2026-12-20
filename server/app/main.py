@@ -525,22 +525,24 @@ def create_app(data_dir, strategies_dir, indicators_dir, script_timeout: float =
         trials_before = store.trial_count(request.study_id)
         cells = []
         ctl.progress(0, grid_size, "Sweep")
-        for combo in itertools.product(*(axis["values"] for axis in axes)):
-            ctl.check()
-            cell_params = {axis["param"]: value for axis, value in zip(axes, combo)}
-            try:
-                result = run_backtest(BacktestRequest(params=dict(request.params, **cell_params), **shared), path, ctl)
-            except (BadRequest, HTTPException) as error:
-                cells.append({"params": cell_params, "run_id": None, "metrics": None, "dsr": None, "psr": None,
-                              "error": str(getattr(error, "detail", error))})
+        with scripts.batch_session():
+            for combo in itertools.product(*(axis["values"] for axis in axes)):
+                ctl.check()
+                cell_params = {axis["param"]: value for axis, value in zip(axes, combo)}
+                try:
+                    result = run_backtest(BacktestRequest(params=dict(request.params, **cell_params), **shared),
+                                          path, ctl)
+                except (BadRequest, HTTPException) as error:
+                    cells.append({"params": cell_params, "run_id": None, "metrics": None, "dsr": None, "psr": None,
+                                  "error": str(getattr(error, "detail", error))})
+                    ctl.progress(len(cells), grid_size, "Sweep")
+                    continue
+                times = [point["timestamp"] for point in result["equity"]]
+                equity = [point["equity"] for point in result["equity"]]
+                returns = validation.daily_returns(times, equity, float(result["config"]["capital"]))
+                cells.append({"params": cell_params, "run_id": result["id"], "error": None, "returns": returns,
+                              "metrics": {key: result["metrics"].get(key) for key in SWEEP_METRICS}})
                 ctl.progress(len(cells), grid_size, "Sweep")
-                continue
-            times = [point["timestamp"] for point in result["equity"]]
-            equity = [point["equity"] for point in result["equity"]]
-            returns = validation.daily_returns(times, equity, float(result["config"]["capital"]))
-            cells.append({"params": cell_params, "run_id": result["id"], "error": None, "returns": returns,
-                          "metrics": {key: result["metrics"].get(key) for key in SWEEP_METRICS}})
-            ctl.progress(len(cells), grid_size, "Sweep")
         n_trials = store.trial_count(request.study_id)
         for cell in cells:  # the DSR of every cell is judged against the whole study, not the trials so far
             returns = cell.pop("returns", None)
@@ -581,39 +583,40 @@ def create_app(data_dir, strategies_dir, indicators_dir, script_timeout: float =
         rows = []
         total = len(request.timeframes)
         ctl.progress(0, total, "Multi-timeframe")
-        for index, tf in enumerate(request.timeframes):
-            ctl.check()
-            ctl.progress(index, total, "Multi-timeframe (%s)" % tf)
-            body = BacktestRequest(
-                dataset_id=request.dataset_id, strategy=request.strategy, timeframe=tf, params=request.params,
-                config=request.config, start=request.start, end=request.end, day_tz=request.day_tz,
-                day_hour=request.day_hour, research_mode=request.research_mode, study_id=request.study_id,
-            )
-            try:
-                result = run_backtest(body, path, ctl)
-            except (BadRequest, HTTPException) as error:
-                rows.append({
-                    "timeframe": tf, "status": "error", "run_id": None, "higher_timeframes": [],
-                    "return_pct": None, "sharpe": None, "max_drawdown": None, "max_drawdown_abs": None,
-                    "profit_factor": None, "trades": None, "net_profit": None, "win_rate": None,
-                    "error": _short_error(error),
-                })
-            else:
-                m = result["metrics"]
-                rows.append({
-                    "timeframe": tf, "status": "ok", "run_id": result["id"],
-                    "higher_timeframes": result.get("higher_timeframes") or [],
-                    "return_pct": m.get("total_return_percent"),
-                    "sharpe": m.get("sharpe"),
-                    "max_drawdown": m.get("max_drawdown_percent"),
-                    "max_drawdown_abs": m.get("max_drawdown"),
-                    "profit_factor": m.get("profit_factor"),
-                    "trades": m.get("trades"),
-                    "net_profit": m.get("net_profit"),
-                    "win_rate": m.get("win_rate"),
-                    "error": None,
-                })
-            ctl.progress(index + 1, total, "Multi-timeframe (%s)" % tf)
+        with scripts.batch_session():
+            for index, tf in enumerate(request.timeframes):
+                ctl.check()
+                ctl.progress(index, total, "Multi-timeframe (%s)" % tf)
+                body = BacktestRequest(
+                    dataset_id=request.dataset_id, strategy=request.strategy, timeframe=tf, params=request.params,
+                    config=request.config, start=request.start, end=request.end, day_tz=request.day_tz,
+                    day_hour=request.day_hour, research_mode=request.research_mode, study_id=request.study_id,
+                )
+                try:
+                    result = run_backtest(body, path, ctl)
+                except (BadRequest, HTTPException) as error:
+                    rows.append({
+                        "timeframe": tf, "status": "error", "run_id": None, "higher_timeframes": [],
+                        "return_pct": None, "sharpe": None, "max_drawdown": None, "max_drawdown_abs": None,
+                        "profit_factor": None, "trades": None, "net_profit": None, "win_rate": None,
+                        "error": _short_error(error),
+                    })
+                else:
+                    m = result["metrics"]
+                    rows.append({
+                        "timeframe": tf, "status": "ok", "run_id": result["id"],
+                        "higher_timeframes": result.get("higher_timeframes") or [],
+                        "return_pct": m.get("total_return_percent"),
+                        "sharpe": m.get("sharpe"),
+                        "max_drawdown": m.get("max_drawdown_percent"),
+                        "max_drawdown_abs": m.get("max_drawdown"),
+                        "profit_factor": m.get("profit_factor"),
+                        "trades": m.get("trades"),
+                        "net_profit": m.get("net_profit"),
+                        "win_rate": m.get("win_rate"),
+                        "error": None,
+                    })
+                ctl.progress(index + 1, total, "Multi-timeframe (%s)" % tf)
         n_trials = store.trial_count(request.study_id) if request.study_id else None
         succeeded = sum(1 for row in rows if row["status"] == "ok")
         return validation.finite_safe({
@@ -644,20 +647,21 @@ def create_app(data_dir, strategies_dir, indicators_dir, script_timeout: float =
         swaps = [True, False] if request.swap_toggle and has_swap else [True]
         total = len(swaps) * len(request.multipliers)
         ctl.progress(0, total, "Sensitivitas biaya")
-        for swap in swaps:
-            for multiplier in request.multipliers:
-                ctl.check()
-                config = dict(base_config)
-                for key in COST_KEYS:
-                    config[key] = base_config[key] * multiplier
-                if not swap:
-                    config.update(swap_long=0.0, swap_short=0.0)
-                replay = BacktestRequest(dataset_id=shot["dataset"]["id"], strategy=shot["strategy"]["name"],
-                                         config=config, **shot["request"])
-                result = scripts.execute(job("backtest", path, replay), script_timeout, ctl.event)
-                scenarios.append({"multiplier": multiplier, "swap": swap, "metrics": result["metrics"],
-                                  "stop_outs": len(result.get("stop_outs", []))})
-                ctl.progress(len(scenarios), total, "Sensitivitas biaya")
+        with scripts.batch_session():
+            for swap in swaps:
+                for multiplier in request.multipliers:
+                    ctl.check()
+                    config = dict(base_config)
+                    for key in COST_KEYS:
+                        config[key] = base_config[key] * multiplier
+                    if not swap:
+                        config.update(swap_long=0.0, swap_short=0.0)
+                    replay = BacktestRequest(dataset_id=shot["dataset"]["id"], strategy=shot["strategy"]["name"],
+                                             config=config, **shot["request"])
+                    result = scripts.execute(job("backtest", path, replay), script_timeout, ctl.event)
+                    scenarios.append({"multiplier": multiplier, "swap": swap, "metrics": result["metrics"],
+                                      "stop_outs": len(result.get("stop_outs", []))})
+                    ctl.progress(len(scenarios), total, "Sensitivitas biaya")
         costs = {key: base_config[key] for key in COST_KEYS}
         main_line = [(s["multiplier"], s["metrics"]["net_profit"]) for s in scenarios if s["swap"]]
         return validation.finite_safe({
@@ -737,30 +741,31 @@ def create_app(data_dir, strategies_dir, indicators_dir, script_timeout: float =
         except ValueError as error:
             raise BadRequest(str(error))
 
-        def window(first, last):
-            """Run bars [first, last) of the range; the cutoff is the last base minute of the last bar."""
-            first, last = low + first, low + last
-            end = int(base_time[int(full["first"][last]) - 1]) if last < len(times) else int(base_time[-1])
-            body = BacktestRequest(dataset_id=request.dataset_id, strategy=request.strategy, timeframe=request.timeframe,
-                                   params=request.params, config=request.config, start=int(times[first]), end=end,
-                                   day_tz=request.day_tz, day_hour=request.day_hour)
-            ctl.check()
-            return scripts.execute(job("backtest", path, body), script_timeout, ctl.event)
-
         folds, pnl = [], []
         total = 2 * len(splits)
         ctl.progress(0, total, "Walk-forward")
-        for split in splits:
-            fold = dict(split)
-            for part in ("train", "test"):
-                result = window(split[part + "_start"], split[part + "_end"])
-                fold[part] = {name: result["metrics"].get(name) for name in WALK_FORWARD_FIELDS}
-                fold[part + "_start_time"] = int(times[low + split[part + "_start"]])
-                fold[part + "_end_time"] = int(times[low + split[part + "_end"] - 1])
-                if part == "test":
-                    pnl.extend(t["pnl"] for t in result["trades"])
-                ctl.progress(2 * len(folds) + (1 if part == "train" else 2), total, "Walk-forward")
-            folds.append(fold)
+        with scripts.batch_session():
+            def window(first, last):
+                """Run bars [first, last) of the range; the cutoff is the last base minute of the last bar."""
+                first, last = low + first, low + last
+                end = int(base_time[int(full["first"][last]) - 1]) if last < len(times) else int(base_time[-1])
+                body = BacktestRequest(dataset_id=request.dataset_id, strategy=request.strategy, timeframe=request.timeframe,
+                                       params=request.params, config=request.config, start=int(times[first]), end=end,
+                                       day_tz=request.day_tz, day_hour=request.day_hour)
+                ctl.check()
+                return scripts.execute(job("backtest", path, body), script_timeout, ctl.event)
+
+            for split in splits:
+                fold = dict(split)
+                for part in ("train", "test"):
+                    result = window(split[part + "_start"], split[part + "_end"])
+                    fold[part] = {name: result["metrics"].get(name) for name in WALK_FORWARD_FIELDS}
+                    fold[part + "_start_time"] = int(times[low + split[part + "_start"]])
+                    fold[part + "_end_time"] = int(times[low + split[part + "_end"] - 1])
+                    if part == "test":
+                        pnl.extend(t["pnl"] for t in result["trades"])
+                    ctl.progress(2 * len(folds) + (1 if part == "train" else 2), total, "Walk-forward")
+                folds.append(fold)
         wins, gains, losses = sum(p > 0 for p in pnl), sum(p for p in pnl if p > 0), -sum(p for p in pnl if p < 0)
         metrics = {"trades": len(pnl), "net_profit": float(sum(pnl)),
                    "win_rate": 100.0 * wins / len(pnl) if pnl else None,
@@ -1089,26 +1094,26 @@ def create_app(data_dir, strategies_dir, indicators_dir, script_timeout: float =
             done = [0]
             ctl.progress(0, total, "Seleksi")
 
-            def window(first, last, params, cfg):
-                first, last = low + first, low + last
-                end = int(base_time[int(full["first"][last]) - 1]) if last < len(times) else int(base_time[-1])
-                body = BacktestRequest(dataset_id=study["dataset_id"], strategy=study["strategy"],
-                                       timeframe=study["timeframe"], params=params, config=cfg, start=int(times[first]),
-                                       end=min(end, final_start - 1), day_tz=study["day_tz"], day_hour=study["day_hour"])
-                ctl.check()
-                result = scripts.execute(job("backtest", path, body), script_timeout, ctl.event)
-                done[0] += 1
-                ctl.progress(done[0], total, "Seleksi")
-                return {key: result["metrics"].get(key) for key in ("trades", "net_profit", "max_drawdown_percent")}
-
             matrix = [[{} for _ in grid] for _ in folds]
-            with ThreadPoolExecutor(max_workers=4) as pool:
+            with scripts.batch_session():
+                def window(first, last, params, cfg):
+                    first, last = low + first, low + last
+                    end = int(base_time[int(full["first"][last]) - 1]) if last < len(times) else int(base_time[-1])
+                    body = BacktestRequest(dataset_id=study["dataset_id"], strategy=study["strategy"],
+                                           timeframe=study["timeframe"], params=params, config=cfg, start=int(times[first]),
+                                           end=min(end, final_start - 1), day_tz=study["day_tz"], day_hour=study["day_hour"])
+                    ctl.check()
+                    result = scripts.execute(job("backtest", path, body), script_timeout, ctl.event)
+                    done[0] += 1
+                    ctl.progress(done[0], total, "Seleksi")
+                    return {key: result["metrics"].get(key) for key in ("trades", "net_profit", "max_drawdown_percent")}
+
                 for f, fold in enumerate(folds):
                     for part, span, cfg in (("train", "train", config), ("test", "test", config), ("test_cost", "test", stressed)):
-                        futures = [pool.submit(window, fold[span + "_start"], fold[span + "_end"],
-                                               dict(study["params"], **cand["params"]), cfg) for cand in grid]
-                        for c, future in enumerate(futures):
-                            matrix[f][c][part] = future.result()
+                        for c, cand in enumerate(grid):
+                            matrix[f][c][part] = window(
+                                fold[span + "_start"], fold[span + "_end"],
+                                dict(study["params"], **cand["params"]), cfg)
                         store.audit_add(study["id"], "window_run", {
                             "fold": f + 1, "part": part, "candidates": len(grid),
                             "start": fold[span + "_start_time"], "end": fold[span + "_end_time"]})

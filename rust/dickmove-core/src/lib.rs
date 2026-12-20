@@ -9,6 +9,7 @@ pub mod importer;
 pub mod instruments;
 pub mod market;
 pub mod metrics;
+pub mod parquet_io;
 pub mod portfolio_xray;
 pub mod time_tz;
 pub mod validation;
@@ -32,7 +33,7 @@ pub struct BuildInfo {
 
 /// Implemented Rust engine modules ready to serve production paths.
 /// Populated progressively across waves 01..05.
-pub const READY_MODULES: &[&str] = &["aggregate", "validation", "backtest", "importer"];
+pub const READY_MODULES: &[&str] = &["aggregate", "validation", "backtest", "importer", "worker"];
 
 /// Return health and build metadata for the Rust core engine.
 pub fn healthcheck() -> BuildInfo {

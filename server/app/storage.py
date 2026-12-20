@@ -10,7 +10,7 @@ from pathlib import Path
 
 import pandas as pd
 
-from . import capture
+from . import capture, rust_bridge
 from .aggregate import FIELDS, TIMEFRAMES, BadRequest, aggregate, check_day
 
 SCHEMA = """
@@ -101,7 +101,11 @@ class Store:
 
     def base(self, dataset_id: str):
         def build():
-            frame = pd.read_parquet(self.candle_path(dataset_id))
+            path = self.candle_path(dataset_id)
+            native = rust_bridge.get_native("worker")
+            if native is not None:
+                return native.read_parquet_ohlcv(str(path), None)
+            frame = pd.read_parquet(path)
             return {field: frame[field].to_numpy() for field in FIELDS}
 
         self.dataset(dataset_id)

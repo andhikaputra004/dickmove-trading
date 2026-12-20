@@ -4,6 +4,7 @@ mod py_aggregate;
 mod py_backtest;
 mod py_importer;
 mod py_validation;
+mod py_worker;
 
 use pyo3::prelude::*;
 use pyo3::types::PyDict;
@@ -47,5 +48,6 @@ fn _dickmove_rs(m: &Bound<'_, PyModule>) -> PyResult<()> {
     py_backtest::register(m)?;
     py_importer::register(m)?;
     py_validation::register(m)?;
+    py_worker::register(m)?;
     Ok(())
 }
