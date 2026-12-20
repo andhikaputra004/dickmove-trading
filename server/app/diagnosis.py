@@ -10,6 +10,7 @@ import os
 import numpy as np
 import pandas as pd
 
+from . import rust_bridge
 from .aggregate import TIMEFRAMES, aggregate
 
 VERSION = 1
@@ -60,6 +61,9 @@ def _local(times, zone):
 
 def session_labels(times):
     """([label], [overlap]) for UTC milliseconds."""
+    native = rust_bridge.get_native("diagnosis")
+    if native is not None:
+        return native.diag_session_labels(times)
     active = []
     for _name, zone, opens, closes in SESSIONS:
         local = _local(times, zone)
@@ -74,6 +78,9 @@ def session_labels(times):
 
 
 def day_and_hour(times, day_tz, day_hour):
+    native = rust_bridge.get_native("diagnosis")
+    if native is not None:
+        return native.diag_day_and_hour(times, str(day_tz), int(day_hour))
     local = _local(times, day_tz)
     shifted = local + pd.Timedelta(hours=(24 - day_hour) % 24)
     return [WEEKDAYS[d] for d in shifted.weekday], [int(h) for h in local.hour]
@@ -107,6 +114,17 @@ def _with_last(bars, size):
     return np.r_[bars["first"][1:], size] - 1
 
 
+def _base_arrays(base):
+    return (
+        np.ascontiguousarray(base["time"], dtype=np.int64),
+        np.ascontiguousarray(base["open"], dtype=np.float64),
+        np.ascontiguousarray(base["high"], dtype=np.float64),
+        np.ascontiguousarray(base["low"], dtype=np.float64),
+        np.ascontiguousarray(base["close"], dtype=np.float64),
+        np.ascontiguousarray(base["volume"], dtype=np.float64),
+    )
+
+
 def entry_features(run, base, htf=None):
     """One dict per trade with the value of every dimension, from information available at its entry."""
     trades = run.get("trades") or []
@@ -114,6 +132,16 @@ def entry_features(run, base, htf=None):
         return []
     zone, hour = run.get("day_tz") or "America/New_York", int(run.get("day_hour", 17))
     timeframe = run["timeframe"]
+    native = rust_bridge.get_native("diagnosis")
+    if native is not None:
+        t, o, h, l, c, v = _base_arrays(base)
+        try:
+            return native.diag_entry_features(trades, t, o, h, l, c, v, timeframe, zone, hour, htf)
+        except ValueError as err:
+            msg = str(err)
+            if msg.startswith("DATASET_CHANGED:"):
+                raise DatasetChanged(msg[len("DATASET_CHANGED:"):]) from None
+            raise
     times = np.asarray(base["time"])
     for t in trades:
         i = t["entry_index"]
@@ -155,6 +183,9 @@ def entry_features(run, base, htf=None):
 
 
 def group_stats(trades, min_sample=MIN_SAMPLE):
+    native = rust_bridge.get_native("diagnosis")
+    if native is not None:
+        return native.diag_group_stats(list(trades), int(min_sample))
     pnls = [float(t["pnl"]) for t in trades]
     gains = math.fsum(p for p in pnls if p > 0)
     losses = -math.fsum(p for p in pnls if p < 0)
@@ -169,6 +200,24 @@ def group_stats(trades, min_sample=MIN_SAMPLE):
 
 def diagnose(run, base, htf=None, min_sample=MIN_SAMPLE):
     trades = run.get("trades") or []
+    native = rust_bridge.get_native("diagnosis")
+    if native is not None:
+        zone, hour = run.get("day_tz") or "America/New_York", int(run.get("day_hour", 17))
+        t, o, h, l, c, v = _base_arrays(base)
+        try:
+            raw = native.diag_diagnose(trades, t, o, h, l, c, v, run["timeframe"], zone, hour, htf, int(min_sample))
+        except ValueError as err:
+            msg = str(err)
+            if msg.startswith("DATASET_CHANGED:"):
+                raise DatasetChanged(msg[len("DATASET_CHANGED:"):]) from None
+            raise
+        warnings = []
+        if raw["has_session_overlap"]:
+            warnings.append("Sesi tumpang tindih ditampilkan sebagai kelompok sendiri (contoh london+newyork), bukan dihitung dua kali.")
+        return {"version": VERSION, "run_id": run.get("id"), "trades": raw["trades"], "empty": not trades,
+                "min_sample": min_sample, "htf": raw["htf"], "definitions": DEFINITIONS,
+                "dimensions": raw["dimensions"], "warnings": warnings,
+                "reconciliation": {"ok": raw["ok"], "total_n": raw["trades"], "total_pnl": raw["total_pnl"]}}
     features = entry_features(run, base, htf)
     total_pnl = math.fsum(float(t["pnl"]) for t in trades)
     dimensions = {}

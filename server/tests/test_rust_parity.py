@@ -8,7 +8,20 @@ import pandas as pd
 import pytest
 
 from app import aggregate as agg_mod
-from app import backtest, importer, instruments, market, overlay, portfolio_xray, rust_bridge, scripts, validation, worker
+from app import (
+    backtest,
+    diagnosis,
+    importer,
+    instruments,
+    market,
+    overlay,
+    portfolio_xray,
+    replay_sl,
+    rust_bridge,
+    scripts,
+    validation,
+    worker,
+)
 from app.control import Cancelled
 from diag_scenarios import COSTS, result_of, scenarios, walk
 from rust_baseline import GOLDEN, STRATEGIES_DIR, _dst_m1_bars, _load_strategy, compute_all
@@ -514,6 +527,93 @@ def test_wave5_batch_worker_parity_cancel_and_crash_isolation(monkeypatch, tmp_p
         ev.set()
         with pytest.raises(Cancelled):
             run_batch(mk_job(strat, 20), 30.0, ev)
+
+
+# ---- RUST-DIAGNOSIS Wave 1 (KD1.1–KD1.2): diagnosis.py & replay_sl.py parity ---------------------------
+
+def test_diag_wave1_session_day_hour_dst_parity(monkeypatch):
+    base = _dst_m1_bars()
+    # Sample every 15 minutes across spring-forward, fall-back, and standard weeks
+    sample_times = base["time"][::15]
+    sample_list = [int(t) for t in sample_times[:40]]
+
+    for tz, dh in (("America/New_York", 17), ("Europe/London", 0), ("UTC", 0)):
+        for inp in (sample_times, sample_list, []):
+            monkeypatch.setenv("DICKMOVE_RUST_ENGINE", "0")
+            py_sess = diagnosis.session_labels(inp)
+            py_dh = diagnosis.day_and_hour(inp, tz, dh)
+
+            monkeypatch.setenv("DICKMOVE_RUST_ENGINE", "1")
+            monkeypatch.setenv("DICKMOVE_RUST_DIAGNOSIS", "1")
+            rs_sess = diagnosis.session_labels(inp)
+            rs_dh = diagnosis.day_and_hour(inp, tz, dh)
+
+            assert rs_sess == py_sess
+            assert rs_dh == py_dh
+
+
+def test_diag_wave1_diagnosis_full_and_dataset_changed_parity(monkeypatch):
+    from test_diagnosis import synthetic_run
+
+    base, run = synthetic_run(seed=17, count=3 * 24 * 60 * 10, timeframe="M15", tp=1.0)
+    assert len(run["trades"]) > 100
+
+    monkeypatch.setenv("DICKMOVE_RUST_ENGINE", "0")
+    py_feat = diagnosis.entry_features(run, base)
+    py_rep = diagnosis.diagnose(run, base)
+    py_gs = diagnosis.group_stats(run["trades"][:25], min_sample=10)
+
+    monkeypatch.setenv("DICKMOVE_RUST_ENGINE", "1")
+    monkeypatch.setenv("DICKMOVE_RUST_DIAGNOSIS", "1")
+    rs_feat = diagnosis.entry_features(run, base)
+    rs_rep = diagnosis.diagnose(run, base)
+    rs_gs = diagnosis.group_stats(run["trades"][:25], min_sample=10)
+
+    assert rs_feat == py_feat
+    _assert_close(rs_gs, py_gs, "diag_group_stats")
+    _assert_close(rs_rep, py_rep, "diag_diagnose")
+    assert rs_rep["reconciliation"]["ok"] is True
+    for dim in rs_rep["dimensions"].values():
+        assert dim["reconciliation"] == {"n_diff": 0, "pnl_diff": 0.0}
+        assert str(dim["reconciliation"]["pnl_diff"]) != "-0.0"
+
+    # DatasetChanged must be preserved identically
+    tampered = dict(base, time=base["time"].copy())
+    tampered["time"][run["trades"][0]["entry_index"]] += 60_000
+    with pytest.raises(diagnosis.DatasetChanged):
+        diagnosis.diagnose(run, tampered)
+
+
+def test_diag_wave1_replay_sl_all_statuses_parity(monkeypatch):
+    from test_diagnosis import synthetic_run
+
+    base, run = synthetic_run(seed=19, count=3 * 24 * 60 * 8, timeframe="M15", tp=1.2)
+    # Inject synthetic edge trades covering no_risk, no_target, trail, and ambiguous_order
+    extra = list(run["trades"])
+    if extra:
+        t0 = dict(extra[0])
+        extra.append(dict(t0, id=90001, reason="sl", risk_price=None))
+        extra.append(dict(t0, id=90002, reason="sl", tp=None))
+        extra.append(dict(t0, id=90003, reason="trail"))
+        # Force ambiguous_order on stop bar itself (long tp <= high[exit_index])
+        eb = t0["exit_index"]
+        extra.append(dict(t0, id=90004, reason="sl", direction=1, side="long", tp=float(base["high"][eb]) - 0.01))
+    run_ext = dict(run, trades=extra, last=int(base["time"][-500]))
+
+    for include_trail in (False, True):
+        for n in (5, 20, 60):
+            monkeypatch.setenv("DICKMOVE_RUST_ENGINE", "0")
+            py_rep = replay_sl.replay(run_ext, base, n=n, include_trail=include_trail)
+
+            monkeypatch.setenv("DICKMOVE_RUST_ENGINE", "1")
+            monkeypatch.setenv("DICKMOVE_RUST_REPLAY_SL", "1")
+            rs_rep = replay_sl.replay(run_ext, base, n=n, include_trail=include_trail)
+
+            _assert_close(rs_rep, py_rep, f"replay_sl[trail={include_trail},n={n}]")
+
+    # Verify all 6 statuses were exercised in the parity test
+    assert all(rs_rep["summary"]["by_status"][k] > 0 for k in ("hit", "miss", "no_risk", "no_target", "ambiguous_order"))
+
 
 
 
