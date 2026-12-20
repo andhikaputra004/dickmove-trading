@@ -7,3 +7,6 @@ web/dist/
 test-results/
 playwright-report/
 .DS_Store
+target/
+*.so
+*.pyd

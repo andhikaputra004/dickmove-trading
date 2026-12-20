@@ -1,0 +1,8 @@
+[package]
+name = "dickmove-core"
+description = "Pure-Rust core trading, aggregation, validation and analytics engine for dickmove-trading."
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[dependencies]

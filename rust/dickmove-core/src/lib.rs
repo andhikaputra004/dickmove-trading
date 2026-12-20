@@ -1,0 +1,52 @@
+//! Pure-Rust core engine for `dickmove-trading`.
+//!
+//! This crate has zero Python or PyO3 dependencies so that it can be reused directly by
+//! Python bindings (`dickmove-py`), a Tauri desktop shell, or standalone CLI tools.
+
+/// Engine semantics version (kept aligned with `server/app/backtest.py::ENGINE_VERSION`).
+pub const ENGINE_VERSION: &str = "3";
+
+/// Semantic version of the `dickmove-core` Rust crate.
+pub const CORE_VERSION: &str = env!("CARGO_PKG_VERSION");
+
+/// Static build and runtime capability metadata returned by [`healthcheck`].
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct BuildInfo {
+    pub core_version: &'static str,
+    pub engine_version: &'static str,
+    pub arch: &'static str,
+    pub os: &'static str,
+    pub debug: bool,
+    pub modules: &'static [&'static str],
+}
+
+/// Implemented Rust engine modules ready to serve production paths.
+/// Populated progressively across waves 01..05.
+pub const READY_MODULES: &[&str] = &[];
+
+/// Return health and build metadata for the Rust core engine.
+pub fn healthcheck() -> BuildInfo {
+    BuildInfo {
+        core_version: CORE_VERSION,
+        engine_version: ENGINE_VERSION,
+        arch: std::env::consts::ARCH,
+        os: std::env::consts::OS,
+        debug: cfg!(debug_assertions),
+        modules: READY_MODULES,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn healthcheck_reports_expected_metadata() {
+        let info = healthcheck();
+        assert_eq!(info.engine_version, "3");
+        assert!(!info.core_version.is_empty());
+        assert!(!info.arch.is_empty());
+        assert!(!info.os.is_empty());
+        assert!(info.modules.is_empty());
+    }
+}
