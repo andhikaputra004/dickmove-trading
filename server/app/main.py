@@ -14,7 +14,7 @@ from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel, Field, field_validator
 from starlette.middleware.trustedhost import TrustedHostMiddleware
 
-from . import importer, scripts, snapshot, validation
+from . import importer, portfolio_xray, scripts, snapshot, validation
 from .aggregate import BadRequest, to_candles, truncated
 from .backtest import DEFAULT_CONFIG, TEXT_CONFIG
 from .storage import NotFound, Store
@@ -108,6 +108,12 @@ class ValidateRequest(BaseModel):
     n_simulations: int = Field(1000, ge=1, le=5000)
     n_bootstrap: int = Field(1000, ge=1, le=5000)
     seed: int = 42
+
+
+class XRayRequest(BaseModel):
+    run_ids: List[str] = Field(min_length=1, max_length=8)  # fewer than 2 is refused with a clear message
+    weights: Optional[List[float]] = None  # one per run, normalised; omitted = equal weights
+    regime_window: int = Field(20, ge=3, le=250)
 
 
 class WalkForwardRequest(BaseModel):
@@ -359,6 +365,21 @@ def create_app(data_dir, strategies_dir, indicators_dir, script_timeout: float =
         })
         store.set_validation(run_id, result)
         return result
+
+    @app.post("/api/portfolio/xray")
+    def portfolio_xray_endpoint(request: XRayRequest):
+        """Risk X-Ray and correlation regime of 2+ stored runs held together (daily MTM returns, inner join)."""
+        if len(request.run_ids) < 2:
+            raise BadRequest("Portfolio X-Ray butuh minimal 2 run.")
+        if len(set(request.run_ids)) != len(request.run_ids):
+            raise BadRequest("Run yang sama dipilih lebih dari sekali.")
+        runs = [store.run(run_id) for run_id in request.run_ids]
+        if any("equity" not in r or r.get("kind") == "walk-forward" for r in runs):
+            raise BadRequest("Hanya run backtest biasa yang bisa dimasukkan ke portfolio.")
+        try:
+            return portfolio_xray.xray(runs, request.weights, request.regime_window)
+        except ValueError as error:
+            raise BadRequest(str(error))
 
     @app.post("/api/backtests/walk-forward")
     def walk_forward(request: WalkForwardRequest):
