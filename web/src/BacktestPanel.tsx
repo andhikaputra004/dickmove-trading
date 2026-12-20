@@ -55,6 +55,9 @@ interface Props {
   onSimulate: (run: Run) => void
 }
 
+/** Runs made before the diagnosis capture existed lack ids, initial risk and MFE/MAE: say so next to the result. */
+export const captureBadge = (run: Run) => (run.capture?.legacy ? 'Data capture tidak lengkap (run lama): Diagnosis perlu run ulang' : null)
+
 export const engineBadge = (run: Run) => (run.engine_version ? `ENGINE v${run.engine_version}` : 'ENGINE lama')
 
 /** Short HTF label for a strategy using ctx.tf(...), reflecting live parameter overrides when present. */
@@ -228,6 +231,7 @@ function Result({ run, onJump, onSimulate }: { run: Run } & Pick<Props, 'onJump'
       <Button variant="primary" onClick={() => onSimulate(run)} title="Putar run ini di chart, candle demi candle">Putar simulasi</Button>
       <ExportLinks runId={run.id} />
       <p><b className="badge" data-testid="engine-badge">{engineBadge(run)}</b>
+        {captureBadge(run) && <b className="badge loss" data-testid="capture-badge">{captureBadge(run)}</b>}
         {runHtfBadge(run) && <b className="badge" data-testid="run-htf-badge">{runHtfBadge(run)}</b>}
         {!!run.stop_outs?.length && <b className="badge loss" data-testid="stop-outs">{run.stop_outs.length} stop-out</b>}
         {run.snapshot?.research_mode && run.snapshot.research_mode !== 'explore' && <b className="badge">{run.snapshot.research_mode}{run.snapshot.study_id ? ` · ${run.snapshot.study_id}` : ''}</b>}</p>

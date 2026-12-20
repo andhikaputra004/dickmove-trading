@@ -3,7 +3,7 @@ import { describe, expect, it } from 'vitest'
 import type { CostSensitivity, Run, Validation, XRay } from '../src/api'
 import { CompareView, XRayView, compareRows } from '../src/CompareRuns'
 import { CostView, ValidationView } from '../src/ValidationPanel'
-import { engineBadge } from '../src/BacktestPanel'
+import { captureBadge, engineBadge } from '../src/BacktestPanel'
 
 const metrics = (extra = {}) => ({ trades: 5, net_profit: 120, win_rate: 60, profit_factor: 1.5, expectancy: 24, max_drawdown: 50, max_drawdown_percent: 2, ...extra })
 const run = (id: string, extra: Partial<Run> = {}) => ({
@@ -84,5 +84,14 @@ describe('engineBadge', () => {
   it('names the engine version, and marks runs from before it existed', () => {
     expect(engineBadge(run('a'))).toBe('ENGINE v3')
     expect(engineBadge(run('a', { engine_version: undefined }))).toBe('ENGINE lama')
+  })
+})
+
+describe('captureBadge', () => {
+  it('flags an old run whose capture data is missing, and only that', () => {
+    const capture = (legacy: boolean) => ({ version: 1, legacy, trades: 3, flagged: {}, note: '' })
+    expect(captureBadge(run('a', { capture: capture(true) }))).toContain('tidak lengkap')
+    expect(captureBadge(run('a', { capture: capture(false) }))).toBeNull()
+    expect(captureBadge(run('a'))).toBeNull()
   })
 })
