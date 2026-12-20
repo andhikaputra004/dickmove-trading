@@ -14,12 +14,25 @@ from starlette.middleware.trustedhost import TrustedHostMiddleware
 
 from . import importer, scripts
 from .aggregate import BadRequest, to_candles, truncated
-from .backtest import DEFAULT_CONFIG
+from .backtest import DEFAULT_CONFIG, TEXT_CONFIG
 from .storage import NotFound, Store
 
 LOOPBACK = ["127.0.0.1", "localhost", "testserver"]
 DAY_TZ = "America/New_York"
 DAY_HOUR = 17
+SIGNED_CONFIG = ("swap_long", "swap_short")  # a swap can be a credit or a cost
+
+
+def invalid_setting(key, value) -> bool:
+    if key not in DEFAULT_CONFIG:
+        return True
+    if key in TEXT_CONFIG:
+        return not isinstance(value, str) or len(value.strip()) != 3 or not value.strip().isalpha()
+    if isinstance(value, bool) or not isinstance(value, (int, float)):
+        return True
+    if key == "swap_triple_day":
+        return value not in range(7)
+    return (value < 0 and key not in SIGNED_CONFIG) or (value == 0 and key in ("capital", "contract_size"))
 
 
 class Point(BaseModel):
@@ -177,9 +190,7 @@ def create_app(data_dir, strategies_dir, indicators_dir, script_timeout: float =
     @app.post("/api/backtests")
     def backtest(request: BacktestRequest):
         path = scripts.find(folders["strategies"], request.strategy)
-        bad = [key for key, value in request.config.items()
-               if key not in DEFAULT_CONFIG or not isinstance(value, (int, float)) or value < 0
-               or (value == 0 and key in ("capital", "contract_size"))]
+        bad = [key for key, value in request.config.items() if invalid_setting(key, value)]
         if bad:
             raise HTTPException(400, "Pengaturan tidak valid: %s" % ", ".join(bad))
         result = scripts.execute(job("backtest", path, request), script_timeout)

@@ -48,7 +48,7 @@ def perform(job):
         stop = int(full["first"][high]) if high < len(times) else len(base["time"])
         sliced = {field: base[field][:stop] for field in FIELDS}
         result = run_backtest(sliced, bars, required(module, "on_bar"), params, job["config"],
-                              job.get("symbol", ""), timeframe)
+                              job.get("symbol", ""), timeframe, day)
         result.update(params=params, start=int(bars["time"][0]), end=int(bars["time"][-1]), candles=high - low,
                       last=int(sliced["time"][-1]), part=job.get("part"))
         return result

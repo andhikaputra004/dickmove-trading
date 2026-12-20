@@ -37,10 +37,10 @@ def test_a_weight_sizes_the_notional_against_the_equity(client):
 
 def test_a_new_weight_on_the_same_side_resizes_at_the_next_open(client):
     quads = [(10, 10, 10, 10), (10, 10, 10, 10), (10, 20, 10, 20), (20, 20, 20, 20), (20, 20, 20, 20)]
-    # 100 lots from 10 to 20 = +1000; equity 2000 -> 0.5 x 2000 / 20 = 50 lots
+    # 100 lots from 10 to 20 = +1000; equity 2000 -> 0.5 x 2000 / 20 = 50 lots: only the 50 lots that go are closed
     first, second = weighted_run(client, quads, "0:buy:1.0,2:buy:0.5")["trades"]
-    assert (first["lots"], first["exit_price"], first["reason"], first["pnl"]) == (100, 20, "resize", 1000)
-    assert (second["lots"], second["entry_price"], second["reason"]) == (50, 20, "end")
+    assert (first["lots"], first["exit_price"], first["reason"], first["pnl"]) == (50, 20, "resize", 500)
+    assert (second["lots"], second["entry_price"], second["reason"]) == (50, 10, "end")
 
 
 def test_the_same_size_keeps_the_position(client):
