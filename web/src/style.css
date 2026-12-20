@@ -99,3 +99,4 @@ tbody tr[title="Lihat di chart"] { cursor: pointer; }
 .mtf-grid { display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); gap: 2px 6px; margin: 4px 0; }
 .mtf-view { border-bottom: 1px solid var(--openui-border-default); margin-bottom: 8px; padding-bottom: 8px; }
 td.mtf-error { white-space: normal; min-width: 220px; }
+.study-select label { display: block; }

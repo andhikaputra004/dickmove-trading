@@ -94,7 +94,7 @@ export function SelectionPanel({ dataset, timeframe, day, strategy, params, conf
   const showAudit = (study: SelectionStudy) => guard(async () => setAudit(await api.studyAudit(study.id)))
 
   return (
-    <details className="selection"><summary>Seleksi kandidat (walk-forward + kunci)</summary>
+    <details className="study-select"><summary>Seleksi kandidat (walk-forward + kunci)</summary>
       <p className="note">Kriteria ditetapkan sekarang dan tidak bisa diubah. Periode final (ujung data) disegel: tidak ada backtest, chart, replay, atau diagnosis yang boleh menyentuhnya sampai evaluasi final satu kali.</p>
       {!current || current.status === 'final_evaluated' ? (
         <>
