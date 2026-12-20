@@ -2,6 +2,8 @@ import { useState } from 'react'
 import { api, type CostSensitivity, type Episode, type Failed, type MonteCarlo, type Run, type Validation } from './api'
 import { fanGeometry, H, W } from './charts'
 import { formatNumber, formatTime } from './format'
+import { JobProgress } from './JobProgress'
+import { useJob } from './jobs'
 import { Button, Callout, Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from './ui'
 
 const num = (value: number | null | undefined, digits = 2) => formatNumber(value ?? null, digits)
@@ -15,12 +17,16 @@ export function ValidationPanel({ run }: { run: Run }) {
   const [cost, setCost] = useState<CostSensitivity | null>(null)
   const [busy, setBusy] = useState<'validate' | 'cost' | null>(null)
   const [error, setError] = useState('')
+  const { job, run: runJob, cancel } = useJob()
 
   async function go(kind: 'validate' | 'cost') {
     setBusy(kind); setError('')
     try {
       if (kind === 'validate') setValidation(await api.validate(run.id))
-      else setCost(await api.costSensitivity(run.id))
+      else {
+        const result = await runJob<CostSensitivity>('cost-sensitivity', { run_id: run.id })
+        if (result) setCost(result); else setError('Sensitivitas biaya dibatalkan.')
+      }
     } catch (e) { setError((e as Error).message) }
     setBusy(null)
   }
@@ -31,6 +37,7 @@ export function ValidationPanel({ run }: { run: Run }) {
         <Button size="small" variant="secondary" disabled={busy !== null} onClick={() => go('validate')}>{busy === 'validate' ? 'Menguji…' : 'Uji Validasi Statistik'}</Button>
         <Button size="small" variant="secondary" disabled={busy !== null} onClick={() => go('cost')}>{busy === 'cost' ? 'Menguji…' : 'Uji Sensitivitas Biaya'}</Button>
       </div>
+      {busy === 'cost' && <JobProgress job={job} label="Sensitivitas biaya" onCancel={cancel} />}
       {error && <Callout variant="danger" description={error} />}
       {validation && <ValidationView validation={validation} />}
       {cost && <CostView cost={cost} />}

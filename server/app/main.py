@@ -5,6 +5,7 @@ import itertools
 import json
 import math
 import re
+from contextlib import asynccontextmanager
 from pathlib import Path
 from typing import Any, List, Literal, Optional
 from urllib.parse import urlsplit
@@ -13,12 +14,14 @@ import numpy as np
 from fastapi import FastAPI, File, Form, HTTPException, UploadFile
 from fastapi.responses import JSONResponse, Response
 from fastapi.staticfiles import StaticFiles
-from pydantic import BaseModel, Field, field_validator
+from pydantic import BaseModel, Field, field_validator, model_validator
 from starlette.middleware.trustedhost import TrustedHostMiddleware
 
 from . import importer, portfolio_xray, scripts, snapshot, validation
+from .jobs import JobManager
 from .aggregate import BadRequest, to_candles, truncated
 from .backtest import DEFAULT_CONFIG, TEXT_CONFIG
+from .control import NO_CONTROL
 from .storage import NotFound, Store
 
 LOOPBACK = ["127.0.0.1", "localhost", "testserver"]
@@ -171,6 +174,18 @@ WALK_FORWARD_COLUMNS = (["fold", "train_start", "train_end", "test_start", "test
                         + ["%s_%s" % (part, name) for part in ("train", "test") for name in WALK_FORWARD_FIELDS])
 
 
+class JobRequest(BaseModel):
+    kind: Literal["backtest", "walk-forward", "sweep", "cost-sensitivity"]
+    request: dict
+
+    @model_validator(mode="after")
+    def valid_body(self):
+        models = {"backtest": BacktestRequest, "walk-forward": WalkForwardRequest, "sweep": SweepRequest,
+                  "cost-sensitivity": CostSensitivityRequest}
+        models[self.kind].model_validate(self.request)  # a malformed body is refused at once, not as a failed job
+        return self
+
+
 class Drawing(BaseModel):
     id: str
     name: str
@@ -183,7 +198,15 @@ class Drawing(BaseModel):
 
 def create_app(data_dir, strategies_dir, indicators_dir, script_timeout: float = 300, web_dir=None) -> FastAPI:
     store = Store(Path(data_dir))
-    app = FastAPI(title="Trading research")
+    runners = {}
+    jobs = JobManager(store, runners, run_backed=("backtest", "walk-forward"))
+
+    @asynccontextmanager
+    async def lifespan(_app):
+        yield
+        jobs.shutdown()  # cancel what still runs: no orphaned child processes
+
+    app = FastAPI(title="Trading research", lifespan=lifespan)
     # Only answer to loopback names, so a web page cannot reach this server through DNS rebinding.
     app.add_middleware(TrustedHostMiddleware, allowed_hosts=LOOPBACK)
 
@@ -310,18 +333,26 @@ def create_app(data_dir, strategies_dir, indicators_dir, script_timeout: float =
         if request.research_mode == "strict" and not request.study_id:
             raise HTTPException(400, "Mode strict wajib memakai study_id.")
 
-    @app.post("/api/backtests")
-    def backtest(request: BacktestRequest):
+    def do_backtest(request, ctl):
         path = scripts.find(folders["strategies"], request.strategy)
         check_settings(request, path)
-        return run_backtest(request, path)
+        ctl.progress(0, 1, "Backtest")
+        result = run_backtest(request, path, ctl)
+        ctl.progress(1, 1, "Backtest")
+        return result
 
-    def run_backtest(request, path):
+    @app.post("/api/backtests")
+    def backtest(request: BacktestRequest):
+        return do_backtest(request, NO_CONTROL)
+
+    def run_backtest(request, path, ctl=NO_CONTROL):
         store.candles(request.dataset_id, request.timeframe, request.day_tz, request.day_hour)  # validates
         shot = snapshot.build(request, path, store.candle_path(request.dataset_id))
         if request.research_mode == "locked" and store.is_locked(snapshot.lock_key(shot)):
             raise HTTPException(409, "Mode locked: kombinasi strategi, dataset dan rentang ini sudah pernah dijalankan.")
-        result = scripts.execute(job("backtest", path, request), script_timeout)
+        ctl.check()
+        result = scripts.execute(job("backtest", path, request), script_timeout, ctl.event)
+        ctl.check()  # a cancelled run is never stored
         symbol = store.dataset(request.dataset_id)["symbol"]
         summary = {"strategy": request.strategy, "symbol": symbol, "dataset_id": request.dataset_id,
                    "timeframe": request.timeframe, "day_tz": request.day_tz, "day_hour": request.day_hour,
@@ -339,6 +370,9 @@ def create_app(data_dir, strategies_dir, indicators_dir, script_timeout: float =
 
     @app.post("/api/backtests/sweep")
     def sweep(request: SweepRequest):
+        return do_sweep(request, NO_CONTROL)
+
+    def do_sweep(request, ctl):
         """Grid over one or two numeric parameters. Every cell is a normal backtest recorded as a trial of the study,
         so the study's trial count (and the DSR) grows by itself. Fails closed before running anything."""
         path = scripts.find(folders["strategies"], request.strategy)
@@ -373,19 +407,23 @@ def create_app(data_dir, strategies_dir, indicators_dir, script_timeout: float =
         check_settings(BacktestRequest(params=request.params, **shared), path)
         trials_before = store.trial_count(request.study_id)
         cells = []
+        ctl.progress(0, grid_size, "Sweep")
         for combo in itertools.product(*(axis["values"] for axis in axes)):
+            ctl.check()
             cell_params = {axis["param"]: value for axis, value in zip(axes, combo)}
             try:
-                result = run_backtest(BacktestRequest(params=dict(request.params, **cell_params), **shared), path)
+                result = run_backtest(BacktestRequest(params=dict(request.params, **cell_params), **shared), path, ctl)
             except (BadRequest, HTTPException) as error:
                 cells.append({"params": cell_params, "run_id": None, "metrics": None, "dsr": None, "psr": None,
                               "error": str(getattr(error, "detail", error))})
+                ctl.progress(len(cells), grid_size, "Sweep")
                 continue
             times = [point["timestamp"] for point in result["equity"]]
             equity = [point["equity"] for point in result["equity"]]
             returns = validation.daily_returns(times, equity, float(result["config"]["capital"]))
             cells.append({"params": cell_params, "run_id": result["id"], "error": None, "returns": returns,
                           "metrics": {key: result["metrics"].get(key) for key in SWEEP_METRICS}})
+            ctl.progress(len(cells), grid_size, "Sweep")
         n_trials = store.trial_count(request.study_id)
         for cell in cells:  # the DSR of every cell is judged against the whole study, not the trials so far
             returns = cell.pop("returns", None)
@@ -399,6 +437,9 @@ def create_app(data_dir, strategies_dir, indicators_dir, script_timeout: float =
 
     @app.post("/api/research/cost-sensitivity")
     def cost_sensitivity(request: CostSensitivityRequest):
+        return do_cost_sensitivity(request, NO_CONTROL)
+
+    def do_cost_sensitivity(request, ctl):
         """Replay a stored run with its costs scaled (and swap on/off). Refuses if strategy or dataset changed."""
         run = store.run(request.run_id)
         shot = run.get("snapshot")
@@ -412,8 +453,12 @@ def create_app(data_dir, strategies_dir, indicators_dir, script_timeout: float =
         base_config = dict(run["config"])
         has_swap = bool(base_config.get("swap_long") or base_config.get("swap_short"))
         scenarios = []
-        for swap in ([True, False] if request.swap_toggle and has_swap else [True]):
+        swaps = [True, False] if request.swap_toggle and has_swap else [True]
+        total = len(swaps) * len(request.multipliers)
+        ctl.progress(0, total, "Sensitivitas biaya")
+        for swap in swaps:
             for multiplier in request.multipliers:
+                ctl.check()
                 config = dict(base_config)
                 for key in COST_KEYS:
                     config[key] = base_config[key] * multiplier
@@ -421,9 +466,10 @@ def create_app(data_dir, strategies_dir, indicators_dir, script_timeout: float =
                     config.update(swap_long=0.0, swap_short=0.0)
                 replay = BacktestRequest(dataset_id=shot["dataset"]["id"], strategy=shot["strategy"]["name"],
                                          config=config, **shot["request"])
-                result = scripts.execute(job("backtest", path, replay), script_timeout)
+                result = scripts.execute(job("backtest", path, replay), script_timeout, ctl.event)
                 scenarios.append({"multiplier": multiplier, "swap": swap, "metrics": result["metrics"],
                                   "stop_outs": len(result.get("stop_outs", []))})
+                ctl.progress(len(scenarios), total, "Sensitivitas biaya")
         costs = {key: base_config[key] for key in COST_KEYS}
         main_line = [(s["multiplier"], s["metrics"]["net_profit"]) for s in scenarios if s["swap"]]
         return validation.finite_safe({
@@ -483,6 +529,9 @@ def create_app(data_dir, strategies_dir, indicators_dir, script_timeout: float =
 
     @app.post("/api/backtests/walk-forward")
     def walk_forward(request: WalkForwardRequest):
+        return do_walk_forward(request, NO_CONTROL)
+
+    def do_walk_forward(request, ctl):
         """Purged walk-forward: every fold runs its train and its test window; one stored run holds all folds."""
         path = scripts.find(folders["strategies"], request.strategy)
         bad = [key for key, value in request.config.items() if invalid_setting(key, value)]
@@ -506,9 +555,12 @@ def create_app(data_dir, strategies_dir, indicators_dir, script_timeout: float =
             body = BacktestRequest(dataset_id=request.dataset_id, strategy=request.strategy, timeframe=request.timeframe,
                                    params=request.params, config=request.config, start=int(times[first]), end=end,
                                    day_tz=request.day_tz, day_hour=request.day_hour)
-            return scripts.execute(job("backtest", path, body), script_timeout)
+            ctl.check()
+            return scripts.execute(job("backtest", path, body), script_timeout, ctl.event)
 
         folds, pnl = [], []
+        total = 2 * len(splits)
+        ctl.progress(0, total, "Walk-forward")
         for split in splits:
             fold = dict(split)
             for part in ("train", "test"):
@@ -518,6 +570,7 @@ def create_app(data_dir, strategies_dir, indicators_dir, script_timeout: float =
                 fold[part + "_end_time"] = int(times[low + split[part + "_end"] - 1])
                 if part == "test":
                     pnl.extend(t["pnl"] for t in result["trades"])
+                ctl.progress(2 * len(folds) + (1 if part == "train" else 2), total, "Walk-forward")
             folds.append(fold)
         wins, gains, losses = sum(p > 0 for p in pnl), sum(p for p in pnl if p > 0), -sum(p for p in pnl if p < 0)
         metrics = {"trades": len(pnl), "net_profit": float(sum(pnl)),
@@ -548,6 +601,33 @@ def create_app(data_dir, strategies_dir, indicators_dir, script_timeout: float =
                                for part in ("train", "test") for name in WALK_FORWARD_FIELDS])
         return Response(out.getvalue(), media_type="text/csv",
                         headers={"Content-Disposition": 'attachment; filename="walk-forward-%s.csv"' % run_id})
+
+    runners.update({"backtest": do_backtest, "walk-forward": do_walk_forward, "sweep": do_sweep,
+                    "cost-sensitivity": do_cost_sensitivity})
+    job_models = {"backtest": BacktestRequest, "walk-forward": WalkForwardRequest, "sweep": SweepRequest,
+                  "cost-sensitivity": CostSensitivityRequest}
+
+    @app.post("/api/jobs", status_code=202)
+    def create_job(request: JobRequest):
+        """Run one of the heavy endpoints in the background; poll /api/jobs/{id}, fetch /result, or cancel."""
+        model = job_models[request.kind]
+        return jobs.submit(request.kind, model.model_validate(request.request))
+
+    @app.get("/api/jobs")
+    def list_jobs():
+        return jobs.list()
+
+    @app.get("/api/jobs/{job_id}")
+    def job_status(job_id: str):
+        return jobs.view(jobs.get(job_id))
+
+    @app.get("/api/jobs/{job_id}/result")
+    def job_result(job_id: str):
+        return jobs.result(job_id)
+
+    @app.post("/api/jobs/{job_id}/cancel")
+    def cancel_job(job_id: str):
+        return jobs.cancel(job_id)
 
     @app.get("/api/backtests")
     def backtests():

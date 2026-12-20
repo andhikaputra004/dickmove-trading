@@ -8,9 +8,11 @@ import re
 import subprocess
 import sys
 import tempfile
+import time
 from pathlib import Path
 
 from .aggregate import TIMEFRAMES, BadRequest
+from .control import Cancelled
 from .storage import NotFound
 
 SERVER_DIR = Path(__file__).resolve().parents[1]
@@ -109,18 +111,33 @@ def find(folder: Path, name: str) -> Path:
     return path
 
 
-def execute(job: dict, timeout: float) -> dict:
+def execute(job: dict, timeout: float, cancel=None) -> dict:
+    """Run one job in a child process. `cancel` (a threading.Event) kills the child and raises Cancelled."""
     with tempfile.TemporaryDirectory() as folder:
-        job_file, out_file = Path(folder) / "job.json", Path(folder) / "out.json"
+        job_file, out_file, err_file = Path(folder) / "job.json", Path(folder) / "out.json", Path(folder) / "err.txt"
         job_file.write_text(json.dumps(job))
-        try:
-            process = subprocess.run(
+        with open(err_file, "wb") as err:
+            process = subprocess.Popen(
                 [sys.executable, "-m", "app.worker", str(job_file), str(out_file)], cwd=str(SERVER_DIR),
-                stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.PIPE, timeout=timeout)
-        except subprocess.TimeoutExpired:
-            raise BadRequest("Timeout: script dihentikan setelah %g detik." % timeout)
+                stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=err)
+            deadline = time.monotonic() + timeout
+            try:
+                while True:
+                    try:
+                        process.wait(timeout=0.05)
+                        break
+                    except subprocess.TimeoutExpired:
+                        pass
+                    if cancel is not None and cancel.is_set():
+                        raise Cancelled()
+                    if time.monotonic() > deadline:
+                        raise BadRequest("Timeout: script dihentikan setelah %g detik." % timeout)
+            finally:
+                if process.poll() is None:
+                    process.kill()
+                    process.wait()
         if not out_file.exists():
-            tail = process.stderr.decode("utf-8", errors="replace")[-2000:]
+            tail = err_file.read_bytes().decode("utf-8", errors="replace")[-2000:]
             raise BadRequest("Script berhenti tanpa hasil (kode %s).\n%s" % (process.returncode, tail))
         output = json.loads(out_file.read_text())
     if "error" in output:

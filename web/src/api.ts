@@ -88,6 +88,12 @@ export interface SweepResult {
   study_id: string; strategy: string; research_mode: string; axes: { param: string; values: number[] }[]
   grid_size: number; max_combinations: number; cells: SweepCell[]; failed: number; trials_before: number; n_trials: number
 }
+export type JobKind = 'backtest' | 'walk-forward' | 'sweep' | 'cost-sensitivity'
+export interface Job {
+  id: string; kind: JobKind; status: 'queued' | 'running' | 'succeeded' | 'failed' | 'cancelled'
+  progress: { done: number; total: number; message: string }; cancel_requested: boolean
+  error: { status: number; message: string } | null
+}
 export interface RunSummary {
   kind?: string
   id: string; created: number; strategy: string; symbol: string; dataset_id: string; timeframe: string; day_tz: string; day_hour: number
@@ -141,6 +147,10 @@ export const api = {
   xray: (runIds: string[]) => request<XRay>('/portfolio/xray', json('POST', { run_ids: runIds })),
   walkForward: (body: object) => request<WalkForwardRun>('/backtests/walk-forward', json('POST', body)),
   sweep: (body: object) => request<SweepResult>('/backtests/sweep', json('POST', body)),
+  createJob: (kind: JobKind, body: object) => request<Job>('/jobs', json('POST', { kind, request: body })),
+  job: (id: string) => request<Job>(`/jobs/${id}`),
+  jobResult: <T>(id: string) => request<T>(`/jobs/${id}/result`),
+  cancelJob: (id: string) => request<Job>(`/jobs/${id}/cancel`, { method: 'POST' }),
   walkForwardCsvUrl: (id: string) => `/api/runs/${id}/walk-forward.csv`,
   deleteRun: (id: string) => request(`/backtests/${id}`, { method: 'DELETE' }),
 }

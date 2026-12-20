@@ -2,6 +2,8 @@ import { useState } from 'react'
 import { api, type Dataset, type Day, type WalkForwardFold, type WalkForwardRun } from './api'
 import { H, W } from './charts'
 import { formatNumber, formatTime, parseUtc } from './format'
+import { JobProgress } from './JobProgress'
+import { useJob } from './jobs'
 import { Button, Callout, Input, Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from './ui'
 import { degradation, detectLeakage, sharpeBars } from './foldStats'
 
@@ -21,14 +23,17 @@ export function WalkForwardPanel({ dataset, timeframe, day, strategy, params, co
   const [embargo, setEmbargo] = useState(0)
   const [busy, setBusy] = useState(false)
   const [error, setError] = useState('')
+  const [note, setNote] = useState('')
+  const { job, run: runJob, cancel } = useJob()
 
   async function go() {
-    setBusy(true); setError('')
+    setBusy(true); setError(''); setNote('')
     try {
-      onRun(await api.walkForward({
+      const result = await runJob<WalkForwardRun>('walk-forward', {
         dataset_id: dataset.id, strategy, timeframe, params, config, ...day,
         start: parseUtc(start), end: parseUtc(end), n_folds: folds, train_ratio: ratio / 100, embargo_bars: embargo,
-      }))
+      })
+      if (result) onRun(result); else setNote('Walk-forward dibatalkan.')
     } catch (e) { setError((e as Error).message) }
     setBusy(false)
   }
@@ -41,7 +46,8 @@ export function WalkForwardPanel({ dataset, timeframe, day, strategy, params, co
       <small className="note">Rentang mengikuti kolom Dari/Sampai. Embargo = bar yang dilewati antara latih dan uji.</small>
       <Button size="small" variant="secondary" disabled={busy || !strategy || folds < 1 || ratio <= 0 || ratio >= 100 || embargo < 0} onClick={go}>
         {busy ? 'Menjalankan walk-forward…' : 'Jalankan walk-forward'}</Button>
-      {busy && <p className="note" role="status">Menjalankan walk-forward (2 run per fold)…</p>}
+      {busy && <JobProgress job={job} label="Walk-forward (2 run per fold)" onCancel={cancel} />}
+      {note && <p className="note" role="status">{note}</p>}
       {error && <Callout variant="danger" description={error} />}
       {!run && !busy && !error && <p className="note">Belum ada hasil walk-forward.</p>}
     </details>

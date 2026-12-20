@@ -88,3 +88,6 @@ tbody tr[title="Lihat di chart"] { cursor: pointer; }
 .heatmap td.best { outline: 2px solid #f0a030; outline-offset: -2px; }
 .heatmap .cell-button { all: unset; display: block; box-sizing: border-box; width: 100%; padding: 6px 8px; color: #fff; cursor: pointer; }
 .heatmap .cell-button:focus-visible { outline: 2px solid #fff; outline-offset: -4px; }
+
+.job-progress { display: flex; flex-wrap: wrap; gap: 8px; align-items: center; margin: 4px 0; font-size: 12px; }
+.job-progress progress { flex: 1 1 120px; min-width: 120px; }

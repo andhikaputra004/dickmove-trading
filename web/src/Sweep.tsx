@@ -1,6 +1,8 @@
 import { useState } from 'react'
-import { api, type Dataset, type Day, type SweepResult } from './api'
+import { type Dataset, type Day, type SweepResult } from './api'
 import { formatNumber, parseUtc } from './format'
+import { JobProgress } from './JobProgress'
+import { useJob } from './jobs'
 import { Button, Callout, Dropdown } from './ui'
 import { MAX_SWEEP, METRICS, gridSize, heatmapModel, parseValues, position, sweepWarnings, type MetricKey } from './sweepStats'
 
@@ -30,6 +32,8 @@ export function SweepPanel({ dataset, timeframe, day, strategy, declared, params
   const [yText, setYText] = useState<string | null>(null)
   const [busy, setBusy] = useState(false)
   const [error, setError] = useState('')
+  const [note, setNote] = useState('')
+  const { job, run: runJob, cancel } = useJob()
   const xKey = numeric.includes(x) ? x : numeric[0] ?? ''
   const yKey = y !== NONE && y !== xKey && numeric.includes(y) ? y : NONE
   const suggest = (key: string) => (key ? around(Number(params[key] ?? declared[key])) : '')
@@ -43,13 +47,14 @@ export function SweepPanel({ dataset, timeframe, day, strategy, declared, params
     : xs.error ?? ys.error ?? (size > MAX_SWEEP ? `Grid ${size} kombinasi melebihi batas ${MAX_SWEEP}.` : '')
 
   async function go() {
-    setBusy(true); setError('')
+    setBusy(true); setError(''); setNote('')
     try {
-      onRun(await api.sweep({
+      const result = await runJob<SweepResult>('sweep', {
         dataset_id: dataset.id, strategy, timeframe, params, config, ...day, start: parseUtc(start), end: parseUtc(end),
         research_mode: mode, study_id: study.trim(),
         axes: [{ param: xKey, values: xs.values }, ...(yKey === NONE ? [] : [{ param: yKey, values: ys.values }])],
-      }))
+      })
+      if (result) onRun(result); else setNote('Sweep dibatalkan; kombinasi yang sudah selesai tetap tercatat sebagai percobaan study.')
     } catch (e) { setError((e as Error).message) }
     setBusy(false)
   }
@@ -64,7 +69,8 @@ export function SweepPanel({ dataset, timeframe, day, strategy, declared, params
       <small className="note" data-testid="sweep-size">{size} kombinasi (batas {MAX_SWEEP}) · menambah hingga {size} percobaan pada study {study.trim() || '(belum diisi)'}.</small>
       <Button size="small" variant="secondary" disabled={busy || !strategy || !!reason} title={reason || undefined} onClick={go}>{busy ? 'Menjalankan sweep…' : 'Jalankan sweep'}</Button>
       {reason && <small className="note" data-testid="sweep-reason">{reason}</small>}
-      {busy && <p className="note" role="status">Menjalankan sweep ({size} run)…</p>}
+      {busy && <JobProgress job={job} label={`Sweep (${size} run)`} onCancel={cancel} />}
+      {note && <p className="note" role="status">{note}</p>}
       {error && <Callout variant="danger" description={error} />}
     </details>
   )

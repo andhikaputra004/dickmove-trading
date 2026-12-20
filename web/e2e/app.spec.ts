@@ -495,6 +495,9 @@ test('validation, cost sensitivity and run comparison from the history', async (
   await page.screenshot({ path: 'test-results/compare.png' })
 })
 
+// heavy runs go through background jobs: the UI polls, then fetches the result
+const jobResult = (r: { url(): string; request(): { method(): string } }) => /\/api\/jobs\/[^/]+\/result$/.test(r.url()) && r.request().method() === 'GET'
+
 test('walk-forward runs from the backtest panel, shows folds, warns on a short range and offers the CSV', async ({ page }) => {
   await open(page, 'M1')
   await page.getByRole('button', { name: 'Backtest', exact: true }).click()
@@ -512,7 +515,7 @@ test('walk-forward runs from the backtest panel, shows folds, warns on a short r
 
   await page.getByLabel('Embargo (bar)').fill('5')
   await page.getByLabel('Jumlah fold').fill('3')
-  const answered = page.waitForResponse((r) => r.url().endsWith('/api/backtests/walk-forward') && r.request().method() === 'POST')
+  const answered = page.waitForResponse(jobResult)
   await page.getByRole('button', { name: 'Jalankan walk-forward' }).click()
   const body = await (await answered).json()
   expect(body.folds).toHaveLength(3)
@@ -556,7 +559,7 @@ test('parameter sweep: needs a study, refuses a grid that is too big, records ev
   await page.getByLabel('Nilai X').fill('10, 20, 30')
   await page.getByLabel('Nilai Y').fill('5, 10')
   await expect(page.getByTestId('sweep-size')).toContainText('6 kombinasi')
-  const answered = page.waitForResponse((r) => r.url().endsWith('/api/backtests/sweep') && r.request().method() === 'POST')
+  const answered = page.waitForResponse(jobResult)
   await page.getByRole('button', { name: 'Jalankan sweep' }).click()
   const body = await (await answered).json()
   expect(body.cells).toHaveLength(6)
@@ -573,7 +576,7 @@ test('parameter sweep: needs a study, refuses a grid that is too big, records ev
   await expect(page.getByTestId('engine-badge')).toBeVisible()
 
   // the same grid again adds no new trials
-  const again = page.waitForResponse((r) => r.url().endsWith('/api/backtests/sweep') && r.request().method() === 'POST')
+  const again = page.waitForResponse(jobResult)
   await page.getByRole('button', { name: 'Jalankan sweep' }).click()
   expect((await (await again).json()).n_trials).toBe(6)
   await page.screenshot({ path: 'test-results/sweep.png' })

@@ -16,6 +16,7 @@ SCHEMA = """
 CREATE TABLE IF NOT EXISTS datasets (id TEXT PRIMARY KEY, symbol TEXT, created REAL, info TEXT);
 CREATE TABLE IF NOT EXISTS drawings (symbol TEXT PRIMARY KEY, items TEXT);
 CREATE TABLE IF NOT EXISTS runs (id TEXT PRIMARY KEY, created REAL, summary TEXT, result TEXT);
+CREATE TABLE IF NOT EXISTS jobs (id TEXT PRIMARY KEY, created REAL, data TEXT);
 CREATE TABLE IF NOT EXISTS trials (study_id TEXT, trial_key TEXT, run_id TEXT, PRIMARY KEY (study_id, trial_key));
 CREATE TABLE IF NOT EXISTS locks (strategy_sha256 TEXT, dataset_sha256 TEXT, start INTEGER, "end" INTEGER, run_id TEXT);
 CREATE UNIQUE INDEX IF NOT EXISTS locks_key ON locks (strategy_sha256, dataset_sha256, IFNULL(start, -1), IFNULL("end", -1));
@@ -188,3 +189,13 @@ class Store:
         self.run(run_id)
         with self._db() as db:  # trials and locks stay: deleting a run must not hide what was tried
             db.execute("DELETE FROM runs WHERE id=?", (run_id,))
+
+    # background jobs (status, progress and result of long runs)
+
+    def save_job(self, job: dict):
+        with self._db() as db:
+            db.execute("INSERT OR REPLACE INTO jobs VALUES (?,?,?)", (job["id"], job["created"], json.dumps(job)))
+
+    def jobs(self) -> list:
+        with self._db() as db:
+            return [json.loads(row[0]) for row in db.execute("SELECT data FROM jobs ORDER BY created DESC")]
