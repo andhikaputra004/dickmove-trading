@@ -27,6 +27,9 @@ CREATE TABLE IF NOT EXISTS seals (study_id TEXT PRIMARY KEY, symbol TEXT, final_
 CREATE UNIQUE INDEX IF NOT EXISTS seals_active ON seals (symbol) WHERE released = 0;
 CREATE TABLE IF NOT EXISTS final_claims (study_id TEXT PRIMARY KEY, ts REAL);
 CREATE UNIQUE INDEX IF NOT EXISTS locks_key ON locks (strategy_sha256, dataset_sha256, IFNULL(start, -1), IFNULL("end", -1));
+CREATE TABLE IF NOT EXISTS projects (id TEXT PRIMARY KEY, created REAL, updated REAL, status TEXT, data TEXT);
+CREATE TABLE IF NOT EXISTS project_items (project_id TEXT, item_kind TEXT, item_id TEXT, attached REAL, PRIMARY KEY (project_id, item_kind, item_id));
+CREATE INDEX IF NOT EXISTS project_items_by_item ON project_items (item_kind, item_id);
 """
 CACHE_SIZE = 12
 
@@ -297,3 +300,169 @@ class Store:
     def jobs(self) -> list:
         with self._db() as db:
             return [json.loads(row[0]) for row in db.execute("SELECT data FROM jobs ORDER BY created DESC")]
+
+    # optional lookups for project summaries (never mutate legacy tables)
+
+    def dataset_optional(self, dataset_id: str):
+        with self._db() as db:
+            row = db.execute("SELECT info FROM datasets WHERE id=?", (dataset_id,)).fetchone()
+        return json.loads(row[0]) if row else None
+
+    def run_meta(self, run_id: str):
+        """Return (summary, legacy_capture) or None when the run was deleted."""
+        with self._db() as db:
+            row = db.execute("SELECT summary, result FROM runs WHERE id=?", (run_id,)).fetchone()
+        if not row:
+            return None
+        summary = json.loads(row[0])
+        result = json.loads(row[1])
+        legacy = False
+        if "trades" in result and "equity" in result and summary.get("kind") != "walk-forward":
+            legacy = bool(capture.summary(result)["legacy"])
+        return summary, legacy
+
+    def experiment_optional(self, experiment_id: str):
+        with self._db() as db:
+            row = db.execute("SELECT data FROM experiments WHERE id=?", (experiment_id,)).fetchone()
+        return json.loads(row[0]) if row else None
+
+    def study_optional(self, study_id: str):
+        with self._db() as db:
+            row = db.execute("SELECT data FROM selection_studies WHERE id=?", (study_id,)).fetchone()
+        return json.loads(row[0]) if row else None
+
+    def locks_for_runs(self, run_ids: list) -> list:
+        if not run_ids:
+            return []
+        marks = ",".join("?" for _ in run_ids)
+        with self._db() as db:
+            rows = db.execute(
+                'SELECT strategy_sha256, dataset_sha256, start, "end", run_id '
+                'FROM locks WHERE run_id IN (%s) ORDER BY rowid DESC' % marks,
+                tuple(run_ids),
+            ).fetchall()
+        return [{"strategy_sha256": r[0], "dataset_sha256": r[1], "start": r[2], "end": r[3], "run_id": r[4]}
+                for r in rows]
+
+    # research projects (additive: never deletes or mutates runs, experiments, studies, trials or locks)
+
+    def add_project(self, project: dict) -> dict:
+        with self._db() as db:
+            db.execute("INSERT INTO projects VALUES (?,?,?,?,?)",
+                       (project["id"], project["created_at"], project["updated_at"], project["status"], json.dumps(project)))
+        return project
+
+    def projects(self, status: str = None, q: str = None) -> list:
+        with self._db() as db:
+            if status:
+                rows = db.execute("SELECT data FROM projects WHERE status=? ORDER BY updated DESC, created DESC, rowid DESC",
+                                  (status,)).fetchall()
+            else:
+                rows = db.execute("SELECT data FROM projects ORDER BY updated DESC, created DESC, rowid DESC").fetchall()
+        items = [json.loads(row[0]) for row in rows]
+        if q:
+            needle = q.strip().lower()
+            if needle:
+                items = [p for p in items if needle in (p.get("name") or "").lower()
+                         or needle in (p.get("thesis") or "").lower()
+                         or needle in (p.get("goal") or "").lower()]
+        return items
+
+    def project(self, project_id: str) -> dict:
+        with self._db() as db:
+            row = db.execute("SELECT data FROM projects WHERE id=?", (project_id,)).fetchone()
+        if not row:
+            raise NotFound("Proyek tidak ditemukan.")
+        return json.loads(row[0])
+
+    def update_project(self, project_id: str, project: dict) -> dict:
+        with self._lock, self._db() as db:
+            row = db.execute("SELECT 1 FROM projects WHERE id=?", (project_id,)).fetchone()
+            if not row:
+                raise NotFound("Proyek tidak ditemukan.")
+            db.execute("UPDATE projects SET updated=?, status=?, data=? WHERE id=?",
+                       (project["updated_at"], project["status"], json.dumps(project), project_id))
+        return project
+
+    def delete_project(self, project_id: str):
+        self.project(project_id)
+        with self._lock, self._db() as db:
+            db.execute("DELETE FROM project_items WHERE project_id=?", (project_id,))
+            db.execute("DELETE FROM projects WHERE id=?", (project_id,))
+
+    def attach_project_item(self, project_id: str, item_kind: str, item_id: str) -> dict:
+        self.project(project_id)
+        now = int(time.time() * 1000)
+        with self._lock, self._db() as db:
+            existing = db.execute(
+                "SELECT attached FROM project_items WHERE project_id=? AND item_kind=? AND item_id=?",
+                (project_id, item_kind, item_id),
+            ).fetchone()
+            if existing:
+                return {"project_id": project_id, "item_kind": item_kind, "item_id": item_id,
+                        "attached_at": int(existing[0]), "already_attached": True}
+            db.execute("INSERT INTO project_items VALUES (?,?,?,?)", (project_id, item_kind, item_id, now))
+            row = db.execute("SELECT data FROM projects WHERE id=?", (project_id,)).fetchone()
+            if row:
+                proj = dict(json.loads(row[0]), updated_at=now)
+                db.execute("UPDATE projects SET updated=?, data=? WHERE id=?", (now, json.dumps(proj), project_id))
+        return {"project_id": project_id, "item_kind": item_kind, "item_id": item_id,
+                "attached_at": now, "already_attached": False}
+
+    def detach_project_item(self, project_id: str, item_kind: str, item_id: str) -> bool:
+        self.project(project_id)
+        now = int(time.time() * 1000)
+        with self._lock, self._db() as db:
+            cur = db.execute("DELETE FROM project_items WHERE project_id=? AND item_kind=? AND item_id=?",
+                             (project_id, item_kind, item_id))
+            if cur.rowcount:
+                row = db.execute("SELECT data FROM projects WHERE id=?", (project_id,)).fetchone()
+                if row:
+                    proj = dict(json.loads(row[0]), updated_at=now)
+                    db.execute("UPDATE projects SET updated=?, data=? WHERE id=?", (now, json.dumps(proj), project_id))
+            return cur.rowcount > 0
+
+    def project_items(self, project_id: str, item_kind: str = None) -> list:
+        with self._db() as db:
+            if item_kind:
+                rows = db.execute(
+                    "SELECT project_id, item_kind, item_id, attached FROM project_items "
+                    "WHERE project_id=? AND item_kind=? ORDER BY attached DESC, rowid DESC",
+                    (project_id, item_kind),
+                ).fetchall()
+            else:
+                rows = db.execute(
+                    "SELECT project_id, item_kind, item_id, attached FROM project_items "
+                    "WHERE project_id=? ORDER BY attached DESC, rowid DESC",
+                    (project_id,),
+                ).fetchall()
+        return [{"project_id": r[0], "item_kind": r[1], "item_id": r[2], "attached_at": int(r[3])} for r in rows]
+
+    def attached_item_ids(self, item_kind: str, project_id: str = None) -> set:
+        with self._db() as db:
+            if project_id is not None:
+                rows = db.execute("SELECT item_id FROM project_items WHERE project_id=? AND item_kind=?",
+                                  (project_id, item_kind)).fetchall()
+            else:
+                rows = db.execute("SELECT DISTINCT item_id FROM project_items WHERE item_kind=?",
+                                  (item_kind,)).fetchall()
+        return {r[0] for r in rows}
+
+    def item_project_ids(self, item_kind: str, item_ids: list = None) -> dict:
+        with self._db() as db:
+            if item_ids is not None:
+                if not item_ids:
+                    return {}
+                marks = ",".join("?" for _ in item_ids)
+                rows = db.execute(
+                    "SELECT item_id, project_id FROM project_items WHERE item_kind=? AND item_id IN (%s) "
+                    "ORDER BY attached DESC" % marks,
+                    (item_kind,) + tuple(item_ids),
+                ).fetchall()
+            else:
+                rows = db.execute("SELECT item_id, project_id FROM project_items WHERE item_kind=? ORDER BY attached DESC",
+                                  (item_kind,)).fetchall()
+        out = {}
+        for item_id, proj_id in rows:
+            out.setdefault(item_id, []).append(proj_id)
+        return out
