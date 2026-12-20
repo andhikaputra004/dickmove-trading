@@ -102,7 +102,13 @@ export interface RunSummary {
   params: Record<string, unknown>; config: Record<string, number>; metrics: Metrics; start: number; end: number
   part?: 'train' | 'test' | null; split?: number
 }
+export interface OrderRecord {
+  id: number; side: 'long' | 'short'; kind: 'limit' | 'stop'; price: number; sl: number | null; tp: number | null
+  placed_at: number; expires_at: number; status: 'filled' | 'expired' | 'cancelled' | 'rejected' | 'open_at_end'
+  status_time: number | null; fill_price: number | null; reason: string | null
+}
 export interface Run extends RunSummary { trades: Trade[]; equity: { timestamp: number; equity: number; drawdown: number }[]; skipped_orders: number; fixed_lot_orders?: number; last?: number; warnings?: string[]
+  orders?: OrderRecord[]
   engine_version?: string; stop_outs?: { time: number; side: string; equity: number }[]; validation?: Validation
   snapshot?: { research_mode?: string; study_id?: string | null; trial_count?: number } }
 

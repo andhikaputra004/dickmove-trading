@@ -3,6 +3,7 @@ import { api, type Dataset, type Day, type Metrics, type Run, type RunSummary, t
 import { formatNumber, formatPrice, formatTime, parseUtc } from './format'
 import { CompareRuns } from './CompareRuns'
 import { ExportLinks } from './ExportLinks'
+import { OrdersPanel } from './OrdersPanel'
 import { ParamsForm } from './ParamsForm'
 import { TradeTable } from './TradeTable'
 import { ValidationPanel } from './ValidationPanel'
@@ -201,6 +202,7 @@ function Result({ run, onJump, onSimulate }: { run: Run } & Pick<Props, 'onJump'
       {run.warnings?.map((text) => <Callout key={text} variant="warning" description={text} />)}
       <Curve title="Equity" values={run.equity.map((e) => e.equity)} color="var(--openui-text-success-primary)" />
       <Curve title="Drawdown" values={run.equity.map((e) => -e.drawdown)} color="var(--openui-text-danger-primary)" />
+      <OrdersPanel orders={run.orders} />
       <ValidationPanel key={run.id} run={run} />
       {!!run.metrics.yearly?.length && (
         <details><summary>Return per tahun</summary>

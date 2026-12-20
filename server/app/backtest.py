@@ -2,8 +2,14 @@
 
 Conservative rules: market orders fill at the next candle open; stop and target are checked on base bars;
 if both are hit inside one base bar the stop wins; a gap through a level fills at the open.
+
+Pending orders (limit / stop) wait for a price on the base bars that follow the candle that placed them. They need an
+explicit calendar expiry (absolute time, calendar minutes, whole candles or New York days; never a count of available
+bars), fill at their price or at the open when the bar gaps through it, and every outcome (filled, expired, cancelled,
+rejected, still open at the end) is listed in `result["orders"]`.
 """
 import math
+from dataclasses import dataclass
 from datetime import datetime, timezone
 from typing import Optional
 
@@ -25,6 +31,25 @@ DEFAULT_CONFIG = {"spread": 0.0, "slippage": 0.0, "commission": 0.0, "contract_s
 TEXT_CONFIG = ("account_currency",)
 MAX_EQUITY_POINTS = 2000
 YEAR_MS = 365.25 * 86400_000
+MINUTE_MS = 60_000
+ORDER_STATUSES = ("filled", "expired", "cancelled", "rejected", "open_at_end")
+PENDING_KINDS = {("long", "limit"), ("long", "stop"), ("short", "limit"), ("short", "stop")}
+
+
+@dataclass
+class Pending:
+    """A pending order waiting for its price. `id` is its index in the list of order records."""
+    id: int
+    side: str
+    kind: str
+    price: float
+    sl: Optional[float]
+    tp: Optional[float]
+    risk: Optional[float]
+    target_r: Optional[float]
+    weight: Optional[float]
+    placed_at: int
+    expires_at: int
 
 
 class Position:
@@ -90,6 +115,8 @@ class Context:
         self.balance = 0.0
         self.equity = 0.0
         self._order = None
+        self._requests = []  # pending order requests of this candle, applied in call order when it has been handled
+        self.pending = None  # the pending order waiting right now (a copy as a dict), or None
         self._now = None  # time of the last base bar of the candle that just closed
 
     def _advance(self, index, end_index=None):
@@ -147,6 +174,96 @@ class Context:
     def sell(self, sl=None, tp=None, risk=None, target_r=None, weight=None):
         self._order = ("short", sl, tp, risk, target_r, weight)
 
+    def _decision_time(self):
+        """The moment the active candle closed: pending orders exist from then on."""
+        if self._decision is not None:
+            return int(self._decision)
+        return int(self._now) + MINUTE_MS
+
+    def _deadline(self, expires_at, expires_minutes, expires_bars, expires_days):
+        """The earliest of the given expiries as an absolute time (ms). Always calendar time: a missing minute in
+        the data never stretches an order's life (audit F09)."""
+        decision, limits = self._decision_time(), []
+        for name, value in (("expires_at", expires_at), ("expires_minutes", expires_minutes),
+                            ("expires_bars", expires_bars), ("expires_days", expires_days)):
+            if value is None:
+                continue
+            value = float(value)
+            if not math.isfinite(value) or value <= 0:
+                raise ValueError("%s harus lebih besar dari 0 (expiry order pending)." % name)
+            if name == "expires_at":
+                limits.append(int(value))
+            elif name == "expires_minutes":
+                limits.append(decision + int(round(value * MINUTE_MS)))
+            elif name == "expires_bars":
+                if self.timeframe not in TIMEFRAMES:
+                    raise ValueError("expires_bars butuh timeframe strategi yang dikenal.")
+                limits.append(decision + int(round(value * TIMEFRAMES[self.timeframe] * 1000)))
+            else:
+                limits.append(self._day_deadline(decision, int(value)))
+        if not limits:
+            raise ValueError("Order pending wajib punya expiry eksplisit: isi expires_at, expires_minutes, "
+                             "expires_bars atau expires_days.")
+        deadline = min(limits)
+        if deadline <= decision:
+            raise ValueError("expiry order pending sudah lewat saat order dibuat.")
+        return deadline
+
+    def _day_deadline(self, decision, days):
+        """The `days`-th New York day boundary (17:00 local, follows DST) after `decision`."""
+        zone, hour = self._day
+        local = pd.Timestamp(decision, unit="ms", tz="UTC").tz_convert(zone).tz_localize(None)
+        boundary = (local - pd.Timedelta(hours=hour)).normalize() + pd.Timedelta(days=days, hours=hour)
+        stamp = boundary.tz_localize(zone, ambiguous=True, nonexistent="shift_forward").tz_convert("UTC")
+        return int(stamp.value // 1_000_000)
+
+    def _pend(self, side, kind, price, sl, tp, risk, target_r, weight, expires):
+        price = float(price)
+        if not math.isfinite(price) or price <= 0:
+            raise ValueError("Harga order pending tidak valid: %r." % price)
+        sl = None if sl is None else float(sl)
+        tp = None if tp is None else float(tp)
+        direction = 1 if side == "long" else -1
+        if sl is not None and (price - sl) * direction <= 0:
+            raise ValueError("sl (%s) harus berada di sisi rugi dari harga order pending %s." % (sl, price))
+        if tp is not None and (tp - price) * direction <= 0:
+            raise ValueError("tp (%s) harus berada di sisi untung dari harga order pending %s." % (tp, price))
+        deadline = self._deadline(*expires)
+        self._requests.append(("place", {
+            "side": side, "kind": kind, "price": price, "sl": sl, "tp": tp, "risk": risk, "target_r": target_r,
+            "weight": weight, "placed_at": self._decision_time(), "expires_at": deadline}))
+
+    def buy_limit(self, price, sl=None, tp=None, risk=None, target_r=None, weight=None, *, expires_at=None,
+                  expires_minutes=None, expires_bars=None, expires_days=None):
+        """Buy when the (ask) price falls to `price`. Needs an expiry: `expires_at` (ms, absolute),
+        `expires_minutes` (calendar minutes), `expires_bars` (this many candles of calendar time) or `expires_days`
+        (New York trading days, 17:00 boundary); with several, the earliest counts. One pending order at a time:
+        a new one replaces the old. Filled on the bars after this candle, never on this one."""
+        self._pend("long", "limit", price, sl, tp, risk, target_r, weight,
+                   (expires_at, expires_minutes, expires_bars, expires_days))
+
+    def buy_stop(self, price, sl=None, tp=None, risk=None, target_r=None, weight=None, *, expires_at=None,
+                 expires_minutes=None, expires_bars=None, expires_days=None):
+        """Buy when the (ask) price rises to `price` (breakout). Same expiry rules as `buy_limit`."""
+        self._pend("long", "stop", price, sl, tp, risk, target_r, weight,
+                   (expires_at, expires_minutes, expires_bars, expires_days))
+
+    def sell_limit(self, price, sl=None, tp=None, risk=None, target_r=None, weight=None, *, expires_at=None,
+                   expires_minutes=None, expires_bars=None, expires_days=None):
+        """Sell when the price rises to `price`. Same expiry rules as `buy_limit`."""
+        self._pend("short", "limit", price, sl, tp, risk, target_r, weight,
+                   (expires_at, expires_minutes, expires_bars, expires_days))
+
+    def sell_stop(self, price, sl=None, tp=None, risk=None, target_r=None, weight=None, *, expires_at=None,
+                  expires_minutes=None, expires_bars=None, expires_days=None):
+        """Sell when the price falls to `price`. Same expiry rules as `buy_limit`."""
+        self._pend("short", "stop", price, sl, tp, risk, target_r, weight,
+                   (expires_at, expires_minutes, expires_bars, expires_days))
+
+    def cancel_orders(self):
+        """Cancel the pending order (if any) when this candle has been handled."""
+        self._requests.append(("cancel", self._decision_time()))
+
     def close(self):
         self._order = ("flat", None, None, None, None, None)
 
@@ -182,6 +299,8 @@ class Broker:
         self.swap_total = 0.0
         self.resizes = 0
         self.index = 0  # base bar being processed
+        self.orders = []  # one record per pending order, with how it ended
+        self.active = None  # the pending order waiting for its price (one at a time)
 
     def skip(self, reason):
         self.skipped += 1
@@ -253,45 +372,49 @@ class Broker:
         self.balance += swap
         self.swap_total += swap
 
-    def execute(self, order, time, bid):
+    def execute(self, order, time, bid, slippage=None):
+        """Carry the order out at `bid` (plus spread and slippage). Returns "filled", "resized", "flat", or why it did
+        not happen ("breached_sl", "zero_size", "insolvent", "insufficient_margin", "position_open")."""
         side, sl, tp, risk, target_r, weight = order
         position = self.context.position
-        slip = self.config["slippage"]
+        slip = self.config["slippage"] if slippage is None else slippage
         price = bid + self.config["spread"] + slip if side == "long" else bid - slip
         if position and position.side != side:
             self.exit_at_market(time, bid, "signal")  # costs are booked before the new size is worked out
             position = None
         if side == "flat":
-            return
+            return "flat"
         sl = None if sl is None else float(sl)
         tp = None if tp is None else float(tp)
         direction = 1 if side == "long" else -1
         if sl is not None and (price - sl) * direction <= 0:
             self.skip("breached_sl")  # the stop is already behind the fill price, in every sizing mode
-            return
+            return "breached_sl"
         if target_r and sl is not None:
             tp = price + float(target_r) * (price - sl)
         if position:
             if weight is not None:
                 self.resize(position, price, bid, time, sl, tp, weight)
-            return
+                return "resized"
+            return "position_open"
         if weight is not None:
             lots = self.weighted(price, weight, self.balance, time)
         else:
             lots = self.size(side, price, sl, risk, time)
         if lots <= 0:
             self.skip("zero_size")
-            return
+            return "zero_size"
         if self.balance <= 0:
             self.skip("insolvent")
-            return
+            return "insolvent"
         margin = self.margin_for(lots, price, time)
         if margin > self.balance:
             self.skip("insufficient_margin")
-            return
+            return "insufficient_margin"
         position = Position(side, lots, time, price, sl, tp)
         position.entry_index, position.margin = self.index, margin
         self.context.position = position
+        return "filled"
 
     def resize(self, position, price, bid, time, sl, tp, weight):
         lots = self.weighted(price, weight, self.balance + self.unrealized(bid), time)
@@ -356,10 +479,11 @@ class Broker:
         self.exit(time, mark - position.direction * config["slippage"], "stop_out")
         return True
 
-    def check_levels(self, time, open_, high, low):
-        """Apply stop/target (and the stop-out) to one base bar."""
+    def check_levels(self, time, open_, high, low, target=True):
+        """Apply stop/target (and the stop-out) to one base bar. `target=False` leaves the target out: used on the
+        bar where a pending order filled inside the bar, where the order of the high and the low is not known."""
         position = self.context.position
-        sl, tp, slip = position.sl, position.tp, self.config["slippage"]
+        sl, tp, slip = position.sl, position.tp if target else None, self.config["slippage"]
         # An exit of a long sells at the bid; an exit of a short buys at the ask.
         spread = 0.0 if position.side == "long" else self.config["spread"]
         sign = position.direction
@@ -376,6 +500,75 @@ class Broker:
             stop(sl)
         elif tp is not None and (best - tp) * sign >= 0:
             target(tp)
+
+    # --- pending orders ---------------------------------------------------------------------------------------
+
+    def apply_requests(self):
+        """Handle the pending order requests the strategy made on the candle that just closed, in call order."""
+        context = self.context
+        requests, context._requests = context._requests, []
+        for kind, payload in requests:
+            if kind == "cancel":
+                self.finish(payload, "cancelled", "cancelled")
+                continue
+            self.finish(payload["placed_at"], "cancelled", "replaced")
+            record = dict(payload, id=len(self.orders), status="open", status_time=None, fill_price=None, reason=None)
+            self.orders.append(record)
+            self.active = Pending(record["id"], payload["side"], payload["kind"], payload["price"], payload["sl"],
+                                  payload["tp"], payload["risk"], payload["target_r"], payload["weight"],
+                                  payload["placed_at"], payload["expires_at"])
+        pending = self.active
+        context.pending = None if pending is None else {
+            "side": pending.side, "kind": pending.kind, "price": pending.price, "sl": pending.sl, "tp": pending.tp,
+            "placed_at": pending.placed_at, "expires_at": pending.expires_at}
+
+    def finish(self, time, status, reason=None, fill_price=None):
+        """Close the pending order out with its outcome (a no-op without one)."""
+        pending = self.active
+        if pending is None:
+            return
+        record = self.orders[pending.id]
+        record.update(status=status, status_time=None if time is None else int(time), reason=reason,
+                      fill_price=None if fill_price is None else float(fill_price))
+        self.active = None
+
+    def pending_bar(self, time, open_, high, low):
+        """Expire or fill the pending order on one base bar; True when it filled (the bar is then fully handled).
+
+        The bar is checked for the order only from the moment the order exists (the base bars after the candle that
+        placed it). A bar at or after the deadline is too late. Prices are bid prices: a buy level is an ask level, so
+        it is compared as `price - spread`. A bar that opens through the level fills at its open, otherwise the order
+        fills at its own price; a limit pays no slippage, a stop does."""
+        pending = self.active
+        if time >= pending.expires_at:
+            self.finish(pending.expires_at, "expired", "expired")
+            return False
+        long = pending.side == "long"
+        level = pending.price - (self.config["spread"] if long else 0.0)
+        if pending.kind == "limit":
+            touched = low <= level if long else high >= level
+            gap = open_ <= level if long else open_ >= level
+            fill = min(open_, level) if long else max(open_, level)
+        else:
+            touched = high >= level if long else low <= level
+            gap = open_ >= level if long else open_ <= level
+            fill = max(open_, level) if long else min(open_, level)
+        if not touched:
+            return False
+        order = (pending.side, pending.sl, pending.tp, pending.risk, pending.target_r, pending.weight)
+        slippage = 0.0 if pending.kind == "limit" else None
+        outcome = self.execute(order, time, fill, slippage)
+        if outcome == "position_open":
+            self.skip(outcome)
+        if outcome in ("filled", "resized"):
+            self.finish(time, "filled", None, self.context.position.entry_price if outcome == "filled" else fill)
+            if self.context.position:
+                # Audit F05: a fill and a stop in the same bar. A gap fill is at the open, so the whole bar counts;
+                # inside the bar the target is left out (the order of high and low is unknown) but the stop is not.
+                self.check_levels(time, open_ if gap else fill, high, low, target=gap)
+        else:
+            self.finish(time, "rejected", outcome)
+        return True
 
     def unrealized(self, bid):
         position = self.context.position
@@ -428,13 +621,18 @@ def run_backtest(base, bars, on_bar, params, config, symbol="", timeframe="",
         if order:
             broker.execute(order, base_time[start], float(base_open[start]))
         position = context.position
-        if position and (margined or position.sl is not None or position.tp is not None):
+        waiting = broker.active is not None
+        if waiting or (position and (margined or position.sl is not None or position.tp is not None)):
             for i in range(start, end):
                 if i > start:
                     broker.rollover(i)
                 broker.index = i
-                broker.check_levels(base_time[i], float(base_open[i]), float(base_high[i]), float(base_low[i]))
-                if not context.position:
+                bar = (base_time[i], float(base_open[i]), float(base_high[i]), float(base_low[i]))
+                if context.position:
+                    broker.check_levels(*bar)
+                if broker.active is not None:
+                    broker.pending_bar(*bar)
+                elif not context.position:
                     break
         elif position and nights is not None:
             for i in range(start + 1, end):
@@ -445,12 +643,14 @@ def run_backtest(base, bars, on_bar, params, config, symbol="", timeframe="",
         context._advance(index, end)
         context._now = base_time[end - 1]
         on_bar(context)
+        broker.apply_requests()
         equity[index] = context.equity
 
     if context.position:
         broker.exit_at_market(base_time[int(ends[-1]) - 1], float(bars["close"][-1]), "end")
         equity[-1] = broker.balance
 
+    broker.finish(None, "open_at_end")  # the data ended first: no time of its own
     peaks = np.maximum.accumulate(np.r_[config["capital"], equity])[1:]
     drawdown = peaks - equity
     return {
@@ -460,7 +660,9 @@ def run_backtest(base, bars, on_bar, params, config, symbol="", timeframe="",
         "fixed_lot_orders": broker.fixed,
         "stop_outs": broker.stop_outs,
         "fills_report": {"swap": float(broker.swap_total), "stop_outs": len(broker.stop_outs),
-                         "skipped": broker.skip_reasons, "resizes": broker.resizes},
+                         "skipped": broker.skip_reasons, "resizes": broker.resizes,
+                         "orders": {status: sum(o["status"] == status for o in broker.orders) for status in ORDER_STATUSES}},
+        "orders": broker.orders,
         "metrics": metrics(broker.trades, drawdown, peaks, bars["time"], equity, config["capital"]),
         "warnings": context.warnings,
         "equity": equity_points(bars["time"], equity, drawdown),
