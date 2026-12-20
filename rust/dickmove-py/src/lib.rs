@@ -1,5 +1,7 @@
 //! PyO3 bindings exposing `dickmove-core` to Python as `_dickmove_rs`.
 
+mod py_aggregate;
+
 use pyo3::prelude::*;
 use pyo3::types::PyDict;
 
@@ -38,5 +40,6 @@ fn _dickmove_rs(m: &Bound<'_, PyModule>) -> PyResult<()> {
     m.add_function(wrap_pyfunction!(core_version, m)?)?;
     m.add_function(wrap_pyfunction!(engine_version, m)?)?;
     m.add_function(wrap_pyfunction!(healthcheck, m)?)?;
+    py_aggregate::register(m)?;
     Ok(())
 }

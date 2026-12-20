@@ -1,10 +1,12 @@
 """Wave 0 parity & scaffold tests (K0.1, K0.2, K0.3) for the Rust engine bridge."""
 import json
 
+import numpy as np
 import pytest
 
-from app import backtest, rust_bridge
-from rust_baseline import GOLDEN, compute_all
+from app import aggregate as agg_mod
+from app import backtest, instruments, rust_bridge
+from rust_baseline import GOLDEN, _dst_m1_bars, compute_all
 
 
 def _assert_close(actual, expected, path="root", rtol=1e-12, atol=1e-9):
@@ -137,3 +139,91 @@ def test_golden_rust_baseline_fixture_matches_current_engine():
     assert actual["backtest_diag"]["diag_capture_on"]["bracket_m1"]["capture"]["version"] == 1
     assert actual["backtest_diag"]["diag_capture_off"]["bracket_m1"]["capture"] is None
     assert actual["backtest_diag"]["diag_overlay"]["bracket_no_short"]["trades_count"] > 0
+
+
+# ---- Wave 1 (K1.1–K1.3): Instruments, Aggregate M1..W1 + DST, rollover_nights, day_deadline -------------
+
+def test_wave1_instruments_parity(monkeypatch):
+    fx_series = {
+        "pair": "USD/JPY",
+        "time": np.array([1000, 2000, 3000], dtype=np.int64),
+        "close": np.array([140.0, 150.0, 160.0], dtype=np.float64),
+    }
+    cases = [
+        ("EURUSD", "USD", 1.1, None, None, None),
+        ("USD/JPY", "USD", 150.0, None, None, None),
+        ("GBPJPY", "USD", 190.0, 2500, 0.0, fx_series),
+        ("GBPJPY", "USD", 190.0, 500, 0.0, fx_series),
+        ("GBPJPY", "USD", 190.0, None, 0.0067, None),
+        ("xau_usd", "USD", 2400.0, None, None, None),
+        ("XAGUSD", "USD", 30.0, None, None, None),
+        ("BTCUSD", "USD", 65000.0, None, None, None),
+    ]
+    for sym, acct, price, t, fxr, fxs in cases:
+        monkeypatch.setenv("DICKMOVE_RUST_ENGINE", "0")
+        py_pair = instruments.parse_pair(sym)
+        py_spec = instruments.spec_for(sym)
+        py_rate = instruments.quote_to_account_rate(sym, acct, price, t, fxr, fxs)
+
+        monkeypatch.setenv("DICKMOVE_RUST_ENGINE", "1")
+        monkeypatch.setenv("DICKMOVE_RUST_AGGREGATE", "1")
+        rs_pair = instruments.parse_pair(sym)
+        rs_spec = instruments.spec_for(sym)
+        rs_rate = instruments.quote_to_account_rate(sym, acct, price, t, fxr, fxs)
+
+        assert rs_pair == py_pair
+        assert rs_spec == py_spec
+        assert rs_rate == pytest.approx(py_rate, rel=1e-15, abs=1e-15)
+
+    # Fail-closed cross without rate
+    monkeypatch.setenv("DICKMOVE_RUST_ENGINE", "1")
+    with pytest.raises(instruments.UnsupportedConversion):
+        instruments.quote_to_account_rate("GBPJPY", "USD", 190.0)
+
+
+@pytest.mark.parametrize("tf", list(agg_mod.TIMEFRAMES.keys()))
+def test_wave1_aggregate_and_truncated_bit_exact_across_dst(monkeypatch, tf):
+    base = _dst_m1_bars()
+    mid = int(base["time"][len(base["time"]) // 2])
+
+    monkeypatch.setenv("DICKMOVE_RUST_ENGINE", "0")
+    py_full = agg_mod.aggregate(base, tf, "America/New_York", 17)
+    py_trunc = agg_mod.truncated(base, py_full, mid, tf, "America/New_York", 17)
+
+    monkeypatch.setenv("DICKMOVE_RUST_ENGINE", "1")
+    monkeypatch.setenv("DICKMOVE_RUST_AGGREGATE", "1")
+    rs_full = agg_mod.aggregate(base, tf, "America/New_York", 17)
+    rs_trunc = agg_mod.truncated(base, rs_full, mid, tf, "America/New_York", 17)
+
+    for rs, py in ((rs_full, py_full), (rs_trunc, py_trunc)):
+        for k in ("time", "first", "end"):
+            np.testing.assert_array_equal(rs[k], py[k])
+        for k in ("open", "high", "low", "close"):
+            np.testing.assert_array_equal(rs[k], py[k])
+        np.testing.assert_allclose(rs["volume"], py["volume"], rtol=1e-12, atol=1e-12)
+
+
+def test_wave1_rollover_nights_and_day_deadline_parity(monkeypatch):
+    base = _dst_m1_bars()
+    times = base["time"]
+
+    for triple in (0, 2, 4):
+        monkeypatch.setenv("DICKMOVE_RUST_ENGINE", "0")
+        py_nights = backtest.rollover_nights(times, "America/New_York", 17, triple)
+        monkeypatch.setenv("DICKMOVE_RUST_ENGINE", "1")
+        monkeypatch.setenv("DICKMOVE_RUST_AGGREGATE", "1")
+        rs_nights = backtest.rollover_nights(times, "America/New_York", 17, triple)
+        np.testing.assert_array_equal(rs_nights, py_nights)
+
+    # Context._day_deadline across DST spring-forward, fall-back, and standard days
+    bars = agg_mod.aggregate(base, "H1", "America/New_York", 17)
+    ctx = backtest.Context(bars, {}, "EURUSD", "H1", base, ("America/New_York", 17))
+    samples = [int(times[0]), int(times[120]), int(times[600]), int(times[1900]), int(times[-1])]
+    for decision in samples:
+        for days in (1, 2, 5):
+            monkeypatch.setenv("DICKMOVE_RUST_ENGINE", "0")
+            py_dl = ctx._day_deadline(decision, days)
+            monkeypatch.setenv("DICKMOVE_RUST_ENGINE", "1")
+            rs_dl = ctx._day_deadline(decision, days)
+            assert rs_dl == py_dl
+

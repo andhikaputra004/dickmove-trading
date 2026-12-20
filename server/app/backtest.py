@@ -17,7 +17,7 @@ import numpy as np
 
 import pandas as pd
 
-from . import capture
+from . import capture, rust_bridge
 from .aggregate import FIELDS, TIMEFRAMES, aggregate
 from .instruments import LOT_STEP, quote_to_account_rate
 from .validation import daily_mtm_metrics
@@ -217,6 +217,9 @@ class Context:
     def _day_deadline(self, decision, days):
         """The `days`-th New York day boundary (17:00 local, follows DST) after `decision`."""
         zone, hour = self._day
+        native = rust_bridge.get_native("aggregate")
+        if native is not None:
+            return int(native.day_deadline(int(decision), int(days), zone, int(hour)))
         local = pd.Timestamp(decision, unit="ms", tz="UTC").tz_convert(zone).tz_localize(None)
         boundary = (local - pd.Timedelta(hours=hour)).normalize() + pd.Timedelta(days=days, hours=hour)
         stamp = boundary.tz_localize(zone, ambiguous=True, nonexistent="shift_forward").tz_convert("UTC")
@@ -650,6 +653,9 @@ def rollover_nights(times, day_tz, day_hour, triple_day):
     """Swap nights charged on the base bar that opens a new trading day (rollover at `day_hour` local time).
 
     Only Monday to Friday rollovers are charged; the one of `triple_day` counts three (it carries the weekend)."""
+    native = rust_bridge.get_native("aggregate")
+    if native is not None:
+        return native.rollover_nights(np.ascontiguousarray(times, dtype=np.int64), day_tz, int(day_hour), int(triple_day))
     count = len(times)
     nights = np.zeros(count, dtype="int64")
     if count < 2:

@@ -3,6 +3,10 @@
 //! This crate has zero Python or PyO3 dependencies so that it can be reused directly by
 //! Python bindings (`dickmove-py`), a Tauri desktop shell, or standalone CLI tools.
 
+pub mod aggregate;
+pub mod instruments;
+pub mod time_tz;
+
 /// Engine semantics version (kept aligned with `server/app/backtest.py::ENGINE_VERSION`).
 pub const ENGINE_VERSION: &str = "3";
 
@@ -22,7 +26,7 @@ pub struct BuildInfo {
 
 /// Implemented Rust engine modules ready to serve production paths.
 /// Populated progressively across waves 01..05.
-pub const READY_MODULES: &[&str] = &[];
+pub const READY_MODULES: &[&str] = &["aggregate"];
 
 /// Return health and build metadata for the Rust core engine.
 pub fn healthcheck() -> BuildInfo {
@@ -47,6 +51,6 @@ mod tests {
         assert!(!info.core_version.is_empty());
         assert!(!info.arch.is_empty());
         assert!(!info.os.is_empty());
-        assert!(info.modules.is_empty());
+        assert!(info.modules.contains(&"aggregate"));
     }
 }

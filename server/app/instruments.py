@@ -2,6 +2,10 @@
 from dataclasses import dataclass
 from typing import Optional
 
+import numpy as np
+
+from . import rust_bridge
+
 LOT_STEP = 0.01
 FX_CONTRACT_SIZE = 100_000.0
 METALS = {"XAU": {"pip_size": 0.10, "contract_size": 100.0}, "XAG": {"pip_size": 0.01, "contract_size": 5_000.0}}
@@ -25,6 +29,9 @@ class Instrument:
 
 def parse_pair(symbol) -> Optional[tuple]:
     """`(base, quote)` of a six letter pair, or None when the symbol is not a known FX/metal pair."""
+    native = rust_bridge.get_native("aggregate")
+    if native is not None:
+        return native.parse_pair(str(symbol or ""))
     text = str(symbol or "").strip().upper().replace("/", "").replace("_", "")
     if len(text) != 6:
         return None
@@ -60,6 +67,23 @@ def quote_to_account_rate(symbol, account_ccy, price=None, time=None, fx_rate=No
     Same currency -> 1. Account currency is the base (USDJPY on a USD account) -> 1 / price. Otherwise (GBPJPY on a USD
     account) an explicit `fx_rate` or an `fx_series` ({"pair", "time", "close"}) is required: this fails closed
     instead of silently treating JPY as dollars. A symbol that is not a known pair is left unconverted (rate 1)."""
+    native = rust_bridge.get_native("aggregate")
+    if native is not None:
+        fx_pair = fx_times = fx_closes = None
+        if fx_series is not None:
+            fx_pair = str(fx_series["pair"])
+            fx_times = np.ascontiguousarray(fx_series["time"], dtype=np.int64)
+            fx_closes = np.ascontiguousarray(fx_series["close"], dtype=np.float64)
+        try:
+            return float(native.quote_to_account_rate(
+                str(symbol or ""), str(account_ccy),
+                None if price is None else float(price),
+                None if time is None else int(time),
+                None if fx_rate is None else float(fx_rate),
+                fx_pair, fx_times, fx_closes,
+            ))
+        except ValueError as error:
+            raise UnsupportedConversion(str(error)) from error
     pair = parse_pair(symbol)
     if pair is None:
         return 1.0

@@ -5,6 +5,8 @@ from zoneinfo import ZoneInfo
 import numpy as np
 import pandas as pd
 
+from . import rust_bridge
+
 TIMEFRAMES = {"M1": 60, "M5": 300, "M15": 900, "M30": 1800, "H1": 3600, "H4": 14400, "D1": 86400, "W1": 604800}
 FIELDS = ("time", "open", "high", "low", "close", "volume")
 HOUR = 3_600_000
@@ -39,6 +41,32 @@ def _opens(keys, size: int, anchor: int, day_tz: str, day_hour: int):
 def aggregate(base: Bars, timeframe: str, day_tz: str = "America/New_York", day_hour: int = 17) -> Bars:
     """Aggregate base bars. Adds `first` (index of the first base bar of every candle) and `end` (the moment the
     candle's period is over, exclusive; it does not depend on the data). Gaps stay gaps."""
+    native = rust_bridge.get_native("aggregate")
+    if native is not None:
+        if timeframe not in TIMEFRAMES:
+            raise KeyError(timeframe)
+        if not len(base["time"]):
+            empty = {field: base[field][:0] for field in FIELDS}
+            empty["first"] = np.array([], dtype="int64")
+            empty["end"] = np.array([], dtype="int64")
+            return empty
+        try:
+            return native.aggregate_bars(
+                np.ascontiguousarray(base["time"], dtype=np.int64),
+                np.ascontiguousarray(base["open"], dtype=np.float64),
+                np.ascontiguousarray(base["high"], dtype=np.float64),
+                np.ascontiguousarray(base["low"], dtype=np.float64),
+                np.ascontiguousarray(base["close"], dtype=np.float64),
+                np.ascontiguousarray(base["volume"], dtype=np.float64),
+                timeframe, day_tz, int(day_hour),
+            )
+        except ValueError as error:
+            raise BadRequest(str(error)) from error
+    return _py_aggregate(base, timeframe, day_tz, day_hour)
+
+
+def _py_aggregate(base: Bars, timeframe: str, day_tz: str = "America/New_York", day_hour: int = 17) -> Bars:
+    """Python reference implementation of `aggregate`."""
     seconds = TIMEFRAMES[timeframe]
     times = base["time"]
     if not len(times):
@@ -79,6 +107,34 @@ def truncated(base: Bars, full: Bars, until: Optional[int], timeframe: str, day_
     """Candles as they looked when the base bar at `until` was the newest one (replay)."""
     if until is None:
         return full
+    native = rust_bridge.get_native("aggregate")
+    if native is not None:
+        base_time = np.ascontiguousarray(base["time"], dtype=np.int64)
+        count = int(np.searchsorted(base_time, until, side="right"))
+        if count == len(base_time):
+            return full
+        if count == 0:
+            return {key: value[:0] for key, value in full.items()}
+        try:
+            return native.truncated_bars(
+                base_time,
+                np.ascontiguousarray(base["open"], dtype=np.float64),
+                np.ascontiguousarray(base["high"], dtype=np.float64),
+                np.ascontiguousarray(base["low"], dtype=np.float64),
+                np.ascontiguousarray(base["close"], dtype=np.float64),
+                np.ascontiguousarray(base["volume"], dtype=np.float64),
+                np.ascontiguousarray(full["time"], dtype=np.int64),
+                np.ascontiguousarray(full["open"], dtype=np.float64),
+                np.ascontiguousarray(full["high"], dtype=np.float64),
+                np.ascontiguousarray(full["low"], dtype=np.float64),
+                np.ascontiguousarray(full["close"], dtype=np.float64),
+                np.ascontiguousarray(full["volume"], dtype=np.float64),
+                np.ascontiguousarray(full["first"], dtype=np.int64),
+                np.ascontiguousarray(full["end"], dtype=np.int64),
+                int(until), timeframe, day_tz, int(day_hour),
+            )
+        except ValueError as error:
+            raise BadRequest(str(error)) from error
     count = int(np.searchsorted(base["time"], until, side="right"))
     if count == len(base["time"]):
         return full
