@@ -15,7 +15,9 @@ export function snapshot(run: Run, cursor: number, price: number): Snapshot {
   const { capital, contract_size, spread } = run.config
   const done = run.trades.filter((t) => t.exit_time <= cursor)
   const balance = done.reduce((total, t) => total + t.pnl, capital)
-  const position = run.trades.find((t) => t.entry_time <= cursor && cursor < t.exit_time) ?? null
+  const active = run.trades.find((t) => t.entry_time <= cursor && cursor < t.exit_time)
+  // a copy per step: mutating it must never reach the run or another cursor's snapshot
+  const position: Trade | null = active ? { ...active, stops: active.stops?.map((s) => [...s] as [number, number]) } : null
   let floating = 0
   if (position) {
     const long = position.side === 'long'

@@ -5,6 +5,14 @@ export type Candle = { timestamp: number; open: number; high: number; low: numbe
 export interface Report {
   duplicates: number; out_of_order: number; invalid_ohlc: number; gaps: number; base_seconds: number; dense_from: number
   largest_gaps: { from: number; to: number; missing: number }[]
+  /** absent in datasets imported before the quality checks */
+  market_gaps?: {
+    scheduled: { count: number; minutes: number; weekend: number; rollover: number }
+    outages: { count: number; minutes: number; largest: { from: number; to: number; missing: number }[] }
+    minor: { count: number; minutes: number }
+  }
+  anomalies?: { kind: 'bad_tick' | 'offset'; message: string; time?: number }[]
+  bad_ticks?: number
 }
 export interface Dataset { id: string; symbol: string; rows: number; base_seconds: number; start: number; end: number; report: Report }
 export interface Mapping { delimiter: string; has_header: boolean; datetime_format: string | null; columns: Record<string, number | number[] | null> }

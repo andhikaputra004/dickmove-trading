@@ -45,3 +45,24 @@ describe('stop at a moment of the replay', () => {
     expect(stopAt(trade({ sl: 9 }), 150)).toBe(9)
   })
 })
+
+describe('snapshot isolation (audit F13)', () => {
+  it('hands out a copy of the open position so a mutation cannot reach another cursor', () => {
+    const open = run(trade({}))
+    const first = snapshot(open, 150, 11)
+    first.position!.pnl = -20
+    first.position!.stops = [[1, 2]]
+    const second = snapshot(open, 160, 12)
+    expect(second.position).not.toBe(first.position)
+    expect(second.position?.pnl).toBe(60)
+    expect(open.trades[0].pnl).toBe(60)
+    expect(open.trades[0].stops).toBeUndefined()
+  })
+
+  it('gives identical snapshots for the same prefix', () => {
+    const open = run(trade({}))
+    snapshot(open, 150, 11).position!.pnl = 999
+    expect(snapshot(open, 150, 11)).toEqual(snapshot(open, 150, 11))
+    expect(snapshot(open, 150, 11).position?.pnl).toBe(60)
+  })
+})

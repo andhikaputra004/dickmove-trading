@@ -95,7 +95,19 @@ export function ImportDialog({ datasets, onClose, onChanged }: { datasets: Datas
               <li>Duplikat {done.report.duplicates}, urutan salah {done.report.out_of_order}, OHLC tidak masuk akal (dibuang) {done.report.invalid_ohlc}.</li>
               <li>Gap {done.report.gaps.toLocaleString()} (termasuk akhir pekan).{' '}
                 {done.report.largest_gaps.slice(0, 3).map((g) => `${formatTime(g.from)} → ${formatTime(g.to)}`).join('; ')}</li>
+              {done.report.market_gaps && (
+                <li>Terjadwal (akhir pekan/rollover) {done.report.market_gaps.scheduled.count.toLocaleString()}; feed mati ≥60 menit {done.report.market_gaps.outages.count.toLocaleString()}
+                  {' '}({done.report.market_gaps.outages.minutes.toLocaleString()} menit); lubang kecil {done.report.market_gaps.minor.count.toLocaleString()}.</li>
+              )}
             </ul>
+            {!!done.report.anomalies?.length && (
+              <Callout variant="warning" description={
+                <>
+                  {done.report.anomalies.slice(0, 5).map((a, i) => <div key={i}>{a.time ? `${formatTime(a.time)} UTC: ` : ''}{a.message}</div>)}
+                  {(done.report.bad_ticks ?? 0) > 5 && <div>…total bad tick: {done.report.bad_ticks}. Data tidak diubah.</div>}
+                </>
+              } />
+            )}
           </div>
         )}
         <h3>Dataset tersimpan</h3>

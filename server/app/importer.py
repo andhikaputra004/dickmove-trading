@@ -9,6 +9,8 @@ from zoneinfo import ZoneInfo
 import numpy as np
 import pandas as pd
 
+from . import market
+
 PRICE_COLUMNS = ("open", "high", "low", "close")
 HEADER_NAMES = {
     "time": ("time", "timestamp", "datetime", "gmt time", "date time"),
@@ -203,7 +205,21 @@ def _clean(bars: pd.DataFrame):
                          for i in largest],
         "base_seconds": base // 1000,
         "dense_from": _dense_from(times, steps, base),
+        "market_gaps": market.market_gaps(times, base),
     }
+    # Session offset needs intraday bars, bad ticks need M1; nothing is removed, the user decides.
+    anomalies = []
+    if base <= 3_600_000:
+        report["friday_close"] = market.friday_close(times, base)
+        report["rollover"] = market.rollover(times, base)
+        warning = market.offset_warning(report["friday_close"], report["rollover"])
+        if warning:
+            anomalies.append(warning)
+    if base == 60_000:
+        ticks = market.bad_ticks(bars)
+        report["bad_ticks"] = len(ticks)
+        anomalies.extend(ticks[:market.LIMIT])
+    report["anomalies"] = anomalies
     return bars, report
 
 

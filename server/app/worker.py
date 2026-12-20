@@ -33,6 +33,13 @@ def perform(job):
     module = load_script(job["script"])
     params = dict(getattr(module, "PARAMS", {}), **job["params"])
     timeframe, day = job["timeframe"], (job["day_tz"], job["day_hour"])
+    # Cut the base minutes at `end` before aggregating, so minutes after it never reach the last candle.
+    requested_end = job.get("end")
+    if requested_end is not None:
+        keep = int(np.searchsorted(base["time"], requested_end, side="right"))
+        if keep == 0:
+            raise ValueError("Tidak ada candle pada rentang yang dipilih.")
+        base = {field: values[:keep] for field, values in base.items()}
     full = aggregate(base, timeframe, *day)
 
     if job["kind"] == "backtest":
@@ -50,7 +57,8 @@ def perform(job):
         result = run_backtest(sliced, bars, required(module, "on_bar"), params, job["config"],
                               job.get("symbol", ""), timeframe, day)
         result.update(params=params, start=int(bars["time"][0]), end=int(bars["time"][-1]), candles=high - low,
-                      last=int(sliced["time"][-1]), part=job.get("part"))
+                      last=int(sliced["time"][-1]), part=job.get("part"),
+                      requested_end=requested_end, effective_end=int(base["time"][-1]))
         return result
 
     bars = truncated(base, full, job["until"], timeframe, *day)

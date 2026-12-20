@@ -168,4 +168,5 @@ def test_result_names_the_last_base_bar_of_the_range(client, dirs):
     whole = run(client, ds, timeframe="M5")
     assert whole["last"] - whole["start"] == 11 * 60_000
     part = run(client, ds, timeframe="M5", end=whole["start"] + 5 * 60_000)
-    assert part["last"] - part["start"] == 9 * 60_000
+    # `end` cuts the base minutes before aggregation (PR-1B): the last candle stops at the end minute itself
+    assert part["last"] - part["start"] == 5 * 60_000
