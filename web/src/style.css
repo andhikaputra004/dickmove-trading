@@ -92,3 +92,10 @@ tbody tr[title="Lihat di chart"] { cursor: pointer; }
 .job-progress { display: flex; flex-wrap: wrap; gap: 8px; align-items: center; margin: 4px 0; font-size: 12px; }
 .job-progress progress { flex: 1 1 120px; min-width: 120px; }
 .exports { display: flex; flex-wrap: wrap; gap: 4px 14px; }
+.param-row { display: flex; justify-content: space-between; gap: 8px; align-items: center; width: 100%; margin: 3px 0; white-space: nowrap; }
+.param-row > :last-child { width: 210px; flex: none; }
+.mtf-info { margin: 0; }
+.mtf-presets { display: flex; flex-wrap: wrap; gap: 4px; margin: 4px 0; }
+.mtf-grid { display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); gap: 2px 6px; margin: 4px 0; }
+.mtf-view { border-bottom: 1px solid var(--openui-border-default); margin-bottom: 8px; padding-bottom: 8px; }
+td.mtf-error { white-space: normal; min-width: 220px; }

@@ -18,7 +18,11 @@ export interface Dataset { id: string; symbol: string; rows: number; base_second
 export interface Mapping { delimiter: string; has_header: boolean; datetime_format: string | null; columns: Record<string, number | number[] | null> }
 export interface Day { day_tz: string; day_hour: number }
 export interface Page { candles: Candle[]; has_older: boolean; has_newer: boolean }
-export interface ScriptInfo { name: string; params: Record<string, unknown>; pane: string; error: string | null }
+export interface ScriptInfo {
+  name: string; params: Record<string, unknown>; pane: string; error: string | null
+  warnings?: { line: number; code: string; message: string }[]
+  uses_mtf?: boolean; higher_timeframes?: string[]; mtf_params?: string[]
+}
 export interface IndicatorResult { timestamps: number[]; series: Record<string, (number | null)[]>; pane: string }
 export interface Trade {
   side: 'long' | 'short'; lots: number; entry_time: number; entry_price: number; exit_time: number; exit_price: number
@@ -90,7 +94,35 @@ export interface SweepResult {
   study_id: string; strategy: string; research_mode: string; axes: { param: string; values: number[] }[]
   grid_size: number; max_combinations: number; cells: SweepCell[]; failed: number; trials_before: number; n_trials: number
 }
-export type JobKind = 'backtest' | 'walk-forward' | 'sweep' | 'cost-sensitivity'
+export interface MultiTimeframeRow {
+  timeframe: string
+  status: 'ok' | 'error'
+  run_id: string | null
+  higher_timeframes: string[]
+  return_pct: number | null
+  sharpe: number | null
+  max_drawdown: number | null
+  max_drawdown_abs: number | null
+  profit_factor: number | null
+  trades: number | null
+  net_profit: number | null
+  win_rate: number | null
+  error: string | null
+}
+export interface MultiTimeframeResult {
+  strategy: string
+  symbol: string
+  dataset_id: string
+  study_id: string | null
+  research_mode: string
+  timeframes: string[]
+  trials_before: number | null
+  n_trials: number | null
+  succeeded: number
+  failed: number
+  rows: MultiTimeframeRow[]
+}
+export type JobKind = 'backtest' | 'walk-forward' | 'sweep' | 'cost-sensitivity' | 'multi-timeframe'
 export interface Job {
   id: string; kind: JobKind; status: 'queued' | 'running' | 'succeeded' | 'failed' | 'cancelled'
   progress: { done: number; total: number; message: string }; cancel_requested: boolean
@@ -100,7 +132,7 @@ export interface RunSummary {
   kind?: string
   id: string; created: number; strategy: string; symbol: string; dataset_id: string; timeframe: string; day_tz: string; day_hour: number
   params: Record<string, unknown>; config: Record<string, number>; metrics: Metrics; start: number; end: number
-  part?: 'train' | 'test' | null; split?: number
+  part?: 'train' | 'test' | null; split?: number; higher_timeframes?: string[]
 }
 export interface OrderRecord {
   id: number; side: 'long' | 'short'; kind: 'limit' | 'stop'; price: number; sl: number | null; tp: number | null
@@ -155,6 +187,7 @@ export const api = {
   xray: (runIds: string[]) => request<XRay>('/portfolio/xray', json('POST', { run_ids: runIds })),
   walkForward: (body: object) => request<WalkForwardRun>('/backtests/walk-forward', json('POST', body)),
   sweep: (body: object) => request<SweepResult>('/backtests/sweep', json('POST', body)),
+  multiTimeframe: (body: object) => request<MultiTimeframeResult>('/backtests/multi-timeframe', json('POST', body)),
   createJob: (kind: JobKind, body: object) => request<Job>('/jobs', json('POST', { kind, request: body })),
   job: (id: string) => request<Job>(`/jobs/${id}`),
   jobResult: <T>(id: string) => request<T>(`/jobs/${id}/result`),

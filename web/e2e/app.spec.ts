@@ -606,3 +606,40 @@ test('a run offers full CSV, JSON and a self-contained HTML report, and the trad
   expect(report.headers()['content-security-policy']).toContain("default-src 'none'")
   expect(await report.text()).toContain('Sharpe (MTM)')
 })
+
+test('multi-timeframe UI: timeframe param dropdown, HTF badges, batch run with per-row error and open/compare', async ({ page }) => {
+  await open(page, 'M1')
+  await page.getByRole('button', { name: 'Backtest', exact: true }).click()
+  await fitContract(page)
+  await chooseOption(page, 'Strategi', 'mtf_trend_pullback')
+  await page.getByRole('button', { name: 'Semua data' }).click()
+
+  // Strategy HTF badge reflects default htf param, and htf param uses a Dropdown combobox
+  await expect(page.getByTestId('strategy-htf-badge')).toHaveText('MTF · HTF: H4')
+  await chooseOption(page, 'htf', 'H1')
+  await expect(page.getByTestId('strategy-htf-badge')).toHaveText('MTF · HTF: H1')
+
+  // Open Multi-timeframe panel (default selection: M15, H1, H4 -> M15 and H1 succeed, H4 errors because H4 > H1 HTF)
+  await page.getByText('Multi-timeframe', { exact: true }).click()
+  await expect(page.getByTestId('mtf-selected')).toContainText('M15, H1, H4')
+  const answered = page.waitForResponse(jobResult)
+  await page.getByRole('button', { name: 'Jalankan multi-timeframe' }).click()
+  const body = await (await answered).json()
+  expect(body.succeeded).toBe(2)
+  expect(body.failed).toBe(1)
+
+  const table = page.getByRole('table', { name: 'Perbandingan multi-timeframe' })
+  await expect(table.getByTestId('mtf-row')).toHaveCount(3)
+  await expect(table.getByTestId('mtf-htf-M15')).toHaveText('H1')
+  await expect(table.getByTestId('mtf-htf-H1')).toHaveText('H1')
+  await expect(table.getByTestId('mtf-row-error')).toContainText('lebih rendah')
+
+  // Clicking "Lihat" opens that run and displays its recorded HTF badge
+  await table.getByRole('button', { name: 'Lihat' }).first().click()
+  await expect(page.getByTestId('run-htf-badge')).toHaveText('HTF: H1')
+
+  // Clicking "Bandingkan (2)" compares the succeeded runs
+  await page.getByTestId('mtf-result').getByRole('button', { name: 'Bandingkan (2)' }).click()
+  await expect(page.getByRole('table', { name: 'Perbandingan run' })).toBeVisible()
+  await page.screenshot({ path: 'test-results/multi-timeframe.png' })
+})

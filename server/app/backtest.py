@@ -653,8 +653,10 @@ def run_backtest(base, bars, on_bar, params, config, symbol="", timeframe="",
     broker.finish(None, "open_at_end")  # the data ended first: no time of its own
     peaks = np.maximum.accumulate(np.r_[config["capital"], equity])[1:]
     drawdown = peaks - equity
+    higher_timeframes = sorted(context._htf, key=TIMEFRAMES.__getitem__)
     return {
         "engine_version": ENGINE_VERSION,
+        "higher_timeframes": higher_timeframes,
         "trades": broker.trades,
         "skipped_orders": broker.skipped,
         "fixed_lot_orders": broker.fixed,

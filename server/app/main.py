@@ -19,7 +19,7 @@ from starlette.middleware.trustedhost import TrustedHostMiddleware
 
 from . import export, importer, portfolio_xray, scripts, snapshot, validation
 from .jobs import JobManager
-from .aggregate import BadRequest, to_candles, truncated
+from .aggregate import TIMEFRAMES, BadRequest, check_day, to_candles, truncated
 from .backtest import DEFAULT_CONFIG, TEXT_CONFIG
 from .control import NO_CONTROL
 from .storage import NotFound, Store
@@ -137,6 +137,7 @@ class WalkForwardRequest(BaseModel):
 
 
 MAX_SWEEP_COMBINATIONS = 25  # every cell is one full backtest in one HTTP request; a bigger grid is refused up front
+MAX_MTF_TIMEFRAMES = 10  # upper bound on timeframes in one multi-timeframe batch request
 SWEEP_METRICS = ("trades", "net_profit", "win_rate", "profit_factor", "max_drawdown_percent", "total_return_percent",
                  "sharpe", "sortino", "calmar")
 
@@ -168,6 +169,35 @@ class SweepRequest(BaseModel):
     axes: List[SweepAxis] = Field(min_length=1, max_length=2)
 
 
+class MultiTimeframeRequest(BaseModel):
+    dataset_id: str
+    strategy: str
+    timeframes: List[str] = Field(min_length=1, max_length=MAX_MTF_TIMEFRAMES)
+    params: dict = {}
+    config: dict = {}
+    start: Optional[int] = None
+    end: Optional[int] = None
+    day_tz: str = DAY_TZ
+    day_hour: int = DAY_HOUR
+    research_mode: Literal["explore", "strict", "locked"] = "explore"
+    study_id: Optional[str] = Field(None, min_length=1, max_length=64, pattern=r"^[A-Za-z0-9._-]+$")
+
+    @field_validator("timeframes")
+    @classmethod
+    def valid_timeframes(cls, values):
+        cleaned = []
+        for raw in values:
+            if not isinstance(raw, str) or raw not in TIMEFRAMES:
+                raise ValueError("Timeframe tidak dikenal: %r. Pilihan: %s." % (raw, ", ".join(TIMEFRAMES)))
+            if raw not in cleaned:
+                cleaned.append(raw)
+        if not cleaned:
+            raise ValueError("Pilih minimal satu timeframe.")
+        if len(cleaned) > MAX_MTF_TIMEFRAMES:
+            raise ValueError("Maksimal %d timeframe per uji multi-timeframe." % MAX_MTF_TIMEFRAMES)
+        return cleaned
+
+
 WALK_FORWARD_FIELDS = ("trades", "net_profit", "win_rate", "profit_factor", "max_drawdown_percent",
                        "total_return_percent", "sharpe")
 WALK_FORWARD_COLUMNS = (["fold", "train_start", "train_end", "test_start", "test_end"]
@@ -175,13 +205,13 @@ WALK_FORWARD_COLUMNS = (["fold", "train_start", "train_end", "test_start", "test
 
 
 class JobRequest(BaseModel):
-    kind: Literal["backtest", "walk-forward", "sweep", "cost-sensitivity"]
+    kind: Literal["backtest", "walk-forward", "sweep", "cost-sensitivity", "multi-timeframe"]
     request: dict
 
     @model_validator(mode="after")
     def valid_body(self):
         models = {"backtest": BacktestRequest, "walk-forward": WalkForwardRequest, "sweep": SweepRequest,
-                  "cost-sensitivity": CostSensitivityRequest}
+                  "cost-sensitivity": CostSensitivityRequest, "multi-timeframe": MultiTimeframeRequest}
         models[self.kind].model_validate(self.request)  # a malformed body is refused at once, not as a failed job
         return self
 
@@ -359,6 +389,7 @@ def create_app(data_dir, strategies_dir, indicators_dir, script_timeout: float =
                    "part": request.part, "split": request.split}
         for key in ("params", "config", "start", "end", "metrics"):
             summary[key] = result[key]
+        summary["higher_timeframes"] = result.get("higher_timeframes") or []
         run_id = store.add_run(dict(summary, snapshot=shot), result)
         if request.research_mode == "locked" and not store.claim_lock(snapshot.lock_key(shot), run_id):
             store.delete_run(run_id)  # lost a race with an identical locked run
@@ -434,6 +465,76 @@ def create_app(data_dir, strategies_dir, indicators_dir, script_timeout: float =
             "study_id": request.study_id, "strategy": request.strategy, "research_mode": request.research_mode,
             "axes": axes, "grid_size": grid_size, "max_combinations": MAX_SWEEP_COMBINATIONS, "cells": cells,
             "failed": sum(1 for cell in cells if cell["error"]), "trials_before": trials_before, "n_trials": n_trials})
+
+    @app.post("/api/backtests/multi-timeframe")
+    def multi_timeframe(request: MultiTimeframeRequest):
+        return do_multi_timeframe(request, NO_CONTROL)
+
+    def _short_error(error) -> str:
+        text = str(getattr(error, "detail", error)).strip()
+        if "Traceback (most recent call last):" in text:
+            lines = [line.strip() for line in text.splitlines() if line.strip()]
+            if lines:
+                last = lines[-1]
+                for prefix in ("ValueError: ", "RuntimeError: ", "KeyError: ", "TypeError: "):
+                    if last.startswith(prefix):
+                        return last[len(prefix):]
+                return last
+        return text
+
+    def do_multi_timeframe(request, ctl):
+        """Run one strategy across multiple timeframes sequentially; each valid timeframe is saved as a normal run."""
+        path = scripts.find(folders["strategies"], request.strategy)
+        symbol = store.dataset(request.dataset_id)["symbol"]
+        check_day(request.day_tz, request.day_hour)
+        if request.research_mode == "locked":
+            raise HTTPException(409, "Mode locked hanya mengizinkan satu kali jalan; uji multi-timeframe tidak diizinkan.")
+        check_settings(request, path)
+        trials_before = store.trial_count(request.study_id) if request.study_id else None
+        rows = []
+        total = len(request.timeframes)
+        ctl.progress(0, total, "Multi-timeframe")
+        for index, tf in enumerate(request.timeframes):
+            ctl.check()
+            ctl.progress(index, total, "Multi-timeframe (%s)" % tf)
+            body = BacktestRequest(
+                dataset_id=request.dataset_id, strategy=request.strategy, timeframe=tf, params=request.params,
+                config=request.config, start=request.start, end=request.end, day_tz=request.day_tz,
+                day_hour=request.day_hour, research_mode=request.research_mode, study_id=request.study_id,
+            )
+            try:
+                result = run_backtest(body, path, ctl)
+            except (BadRequest, HTTPException) as error:
+                rows.append({
+                    "timeframe": tf, "status": "error", "run_id": None, "higher_timeframes": [],
+                    "return_pct": None, "sharpe": None, "max_drawdown": None, "max_drawdown_abs": None,
+                    "profit_factor": None, "trades": None, "net_profit": None, "win_rate": None,
+                    "error": _short_error(error),
+                })
+            else:
+                m = result["metrics"]
+                rows.append({
+                    "timeframe": tf, "status": "ok", "run_id": result["id"],
+                    "higher_timeframes": result.get("higher_timeframes") or [],
+                    "return_pct": m.get("total_return_percent"),
+                    "sharpe": m.get("sharpe"),
+                    "max_drawdown": m.get("max_drawdown_percent"),
+                    "max_drawdown_abs": m.get("max_drawdown"),
+                    "profit_factor": m.get("profit_factor"),
+                    "trades": m.get("trades"),
+                    "net_profit": m.get("net_profit"),
+                    "win_rate": m.get("win_rate"),
+                    "error": None,
+                })
+            ctl.progress(index + 1, total, "Multi-timeframe (%s)" % tf)
+        n_trials = store.trial_count(request.study_id) if request.study_id else None
+        succeeded = sum(1 for row in rows if row["status"] == "ok")
+        return validation.finite_safe({
+            "strategy": request.strategy, "symbol": symbol, "dataset_id": request.dataset_id,
+            "study_id": request.study_id, "research_mode": request.research_mode,
+            "timeframes": list(request.timeframes), "trials_before": trials_before, "n_trials": n_trials,
+            "succeeded": succeeded, "failed": len(rows) - succeeded, "rows": rows,
+        })
 
     @app.post("/api/research/cost-sensitivity")
     def cost_sensitivity(request: CostSensitivityRequest):
@@ -633,9 +734,9 @@ def create_app(data_dir, strategies_dir, indicators_dir, script_timeout: float =
                         **{"Content-Security-Policy": export.CSP, "X-Content-Type-Options": "nosniff"})
 
     runners.update({"backtest": do_backtest, "walk-forward": do_walk_forward, "sweep": do_sweep,
-                    "cost-sensitivity": do_cost_sensitivity})
+                    "cost-sensitivity": do_cost_sensitivity, "multi-timeframe": do_multi_timeframe})
     job_models = {"backtest": BacktestRequest, "walk-forward": WalkForwardRequest, "sweep": SweepRequest,
-                  "cost-sensitivity": CostSensitivityRequest}
+                  "cost-sensitivity": CostSensitivityRequest, "multi-timeframe": MultiTimeframeRequest}
 
     @app.post("/api/jobs", status_code=202)
     def create_job(request: JobRequest):

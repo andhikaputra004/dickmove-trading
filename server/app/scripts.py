@@ -27,12 +27,118 @@ def _negative(node) -> bool:
         and not isinstance(node.value, bool) and node.value < 0
 
 
-def lookahead_warnings(tree) -> list:
-    """Light static hints (not proof) for code that can peek at the future or at engine internals."""
+def _ctx_names(tree) -> set:
     names = {"ctx"}
     for node in ast.walk(tree):
         if isinstance(node, ast.FunctionDef) and node.name == "on_bar" and node.args.args:
             names.add(node.args.args[0].arg)
+    return names
+
+
+def _unwrap_str(node):
+    if isinstance(node, ast.Call) and isinstance(node.func, ast.Name) and node.func.id == "str" and node.args:
+        return node.args[0]
+    return node
+
+
+def _param_key(node, param_aliases: set):
+    """Extract parameter key + optional fallback literal from `ctx.params["k"]`, `p["k"]`, or `p.get("k", "H4")`."""
+    node = _unwrap_str(node)
+    if isinstance(node, ast.Subscript):
+        is_params = (isinstance(node.value, ast.Attribute) and node.value.attr == "params") \
+            or (isinstance(node.value, ast.Name) and node.value.id in param_aliases)
+        if is_params and isinstance(node.slice, ast.Constant) and isinstance(node.slice.value, str):
+            return node.slice.value, None
+    elif isinstance(node, ast.Call) and isinstance(node.func, ast.Attribute) and node.func.attr == "get":
+        target = node.func.value
+        is_params = (isinstance(target, ast.Attribute) and target.attr == "params") \
+            or (isinstance(target, ast.Name) and target.id in param_aliases)
+        if is_params and node.args and isinstance(node.args[0], ast.Constant) and isinstance(node.args[0].value, str):
+            fallback = None
+            if len(node.args) >= 2 and isinstance(node.args[1], ast.Constant) and isinstance(node.args[1].value, str):
+                fallback = node.args[1].value
+            return node.args[0].value, fallback
+    return None, None
+
+
+def detect_mtf(tree, params: dict = None) -> dict:
+    """Static detection of ctx.tf(...) usage (literal timeframes, PARAMS lookups, or dynamic variables)."""
+    names = _ctx_names(tree)
+    param_aliases = {"params"}
+    var_literals = {}
+    var_params = {}
+    for node in ast.walk(tree):
+        if isinstance(node, ast.Assign) and len(node.targets) == 1 and isinstance(node.targets[0], ast.Name):
+            target = node.targets[0].id
+            value = node.value
+            if isinstance(value, ast.Attribute) and value.attr == "params" \
+                    and isinstance(value.value, ast.Name) and value.value.id in names:
+                param_aliases.add(target)
+    for node in ast.walk(tree):
+        if isinstance(node, ast.Assign) and len(node.targets) == 1 and isinstance(node.targets[0], ast.Name):
+            target = node.targets[0].id
+            value = node.value
+            if isinstance(value, ast.Constant) and isinstance(value.value, str):
+                var_literals[target] = value.value
+            else:
+                key, fallback = _param_key(value, param_aliases)
+                if key is not None:
+                    var_params[target] = (key, fallback)
+    uses_mtf = False
+    found_tfs = set()
+    found_params = set()
+    declared = params if isinstance(params, dict) else {}
+
+    def record_param(key, fallback):
+        found_params.add(key)
+        default = declared.get(key, fallback)
+        if isinstance(default, str) and default in TIMEFRAMES:
+            found_tfs.add(default)
+
+    for node in ast.walk(tree):
+        if not (isinstance(node, ast.Call) and isinstance(node.func, ast.Attribute)
+                and node.func.attr == "tf" and isinstance(node.func.value, ast.Name)
+                and node.func.value.id in names):
+            continue
+        uses_mtf = True
+        arg = node.args[0] if node.args else next((k.value for k in node.keywords if k.arg == "name"), None)
+        if isinstance(arg, ast.Call) and isinstance(arg.func, ast.Name) and arg.func.id == "str" and arg.args:
+            arg = arg.args[0]
+        if isinstance(arg, ast.Constant) and isinstance(arg.value, str):
+            if arg.value in TIMEFRAMES:
+                found_tfs.add(arg.value)
+        elif isinstance(arg, ast.Name):
+            if arg.id in var_literals and var_literals[arg.id] in TIMEFRAMES:
+                found_tfs.add(var_literals[arg.id])
+            elif arg.id in var_params:
+                record_param(*var_params[arg.id])
+        elif arg is not None:
+            key, fallback = _param_key(arg, param_aliases)
+            if key is not None:
+                record_param(key, fallback)
+
+    return {
+        "uses_mtf": uses_mtf,
+        "higher_timeframes": sorted(found_tfs, key=TIMEFRAMES.__getitem__),
+        "mtf_params": sorted(found_params),
+    }
+
+
+def _extract_params(tree) -> dict:
+    for node in tree.body:
+        if isinstance(node, ast.Assign) and len(node.targets) == 1 and isinstance(node.targets[0], ast.Name) \
+                and node.targets[0].id == "PARAMS":
+            try:
+                value = ast.literal_eval(node.value)
+                return value if isinstance(value, dict) else {}
+            except (ValueError, TypeError):
+                return {}
+    return {}
+
+
+def lookahead_warnings(tree) -> list:
+    """Light static hints (not proof) for code that can peek at the future or at engine internals."""
+    names = _ctx_names(tree)
     found = []
     for node in ast.walk(tree):
         if isinstance(node, ast.Attribute) and node.attr.startswith("_") and not node.attr.startswith("__") \
@@ -76,12 +182,15 @@ def check_source(source: str) -> dict:
     try:
         tree = ast.parse(source)
     except SyntaxError as error:
-        return {"ok": False, "error": "Baris %s: %s" % (error.lineno, error.msg), "warnings": []}
-    return {"ok": True, "error": None, "warnings": lookahead_warnings(tree)}
+        return {"ok": False, "error": "Baris %s: %s" % (error.lineno, error.msg), "warnings": [],
+                "uses_mtf": False, "higher_timeframes": [], "mtf_params": []}
+    mtf = detect_mtf(tree, _extract_params(tree))
+    return {"ok": True, "error": None, "warnings": lookahead_warnings(tree), **mtf}
 
 
 def describe(path: Path) -> dict:
-    info = {"name": path.stem, "params": {}, "pane": "main", "error": None, "warnings": []}
+    info = {"name": path.stem, "params": {}, "pane": "main", "error": None, "warnings": [],
+            "uses_mtf": False, "higher_timeframes": [], "mtf_params": []}
     try:
         tree = ast.parse(path.read_text(encoding="utf-8"))
         info["warnings"] = lookahead_warnings(tree)
@@ -91,6 +200,7 @@ def describe(path: Path) -> dict:
                     info["params"] = ast.literal_eval(node.value)
                 elif node.targets[0].id == "PANE":
                     info["pane"] = ast.literal_eval(node.value)
+        info.update(detect_mtf(tree, info["params"] if isinstance(info["params"], dict) else {}))
         json.dumps(info)
     except SyntaxError as error:
         info["error"] = "Baris %s: %s" % (error.lineno, error.msg)

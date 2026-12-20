@@ -160,7 +160,7 @@ def test_check_warns_on_private_context_access_and_negative_shift(client, dirs):
 
 def test_check_is_quiet_for_clean_code_and_reports_syntax_errors(client, dirs):
     assert check(client, "def on_bar(ctx):\n    ctx.buy()\n    s = ctx.close_series.shift(1)\n").json() == \
-        {"ok": True, "error": None, "warnings": []}
+        {"ok": True, "error": None, "warnings": [], "uses_mtf": False, "higher_timeframes": [], "mtf_params": []}
     bad = check(client, "x = = 1\n").json()
     assert bad["ok"] is False and "baris 1" in bad["error"].lower()
 
