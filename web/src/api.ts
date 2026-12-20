@@ -233,12 +233,87 @@ export interface Run extends RunSummary { trades: Trade[]; equity: { timestamp: 
   engine_version?: string; stop_outs?: { time: number; side: string; equity: number }[]; validation?: Validation
   snapshot?: { research_mode?: string; study_id?: string | null; trial_count?: number } }
 
+export type ProjectStatus = 'active' | 'paused' | 'completed' | 'archived'
+export type ProjectItemKind = 'run' | 'experiment' | 'selection_study'
+export interface ProjectCounts {
+  runs: number; experiments: number; selection_studies: number; locks: number; hypotheses: number
+}
+export interface ProjectSummaryCounts extends ProjectCounts {
+  runs_backtest: number; runs_walk_forward: number; runs_deleted: number; runs_sealed: number
+  experiments_by_status: Record<string, number>; experiments_by_verdict: Record<string, number>
+  selection_studies_by_status: Record<string, number>; active_seals: number
+}
+export interface ProjectRunItem {
+  id: string; attached_at: number; deleted: boolean; sealed: boolean; sealed_note?: string | null
+  locked: boolean; legacy: boolean; kind: string | null; strategy: string | null; symbol: string | null
+  dataset_id?: string | null; timeframe: string | null; start: number | null; end: number | null
+  created: number | null; metrics: Metrics | null; research_mode: string | null; study_id: string | null
+  part: 'train' | 'test' | null; higher_timeframes: string[]
+}
+export interface ProjectExperimentItem {
+  id: string; attached_at: number; deleted: boolean; sealed: boolean; sealed_note?: string | null
+  created?: number; status?: string; error?: string | null; baseline_run_id?: string; variant_run_id?: string | null
+  finding_id?: string | null; hypothesis?: string | null; change?: unknown; seed?: number
+  comparison?: ExperimentRecord['comparison']
+}
+export interface ProjectStudyItem {
+  id: string; attached_at: number; deleted: boolean; name?: string | null; status?: SelectionStudy['status']
+  symbol?: string; strategy?: string; timeframe?: string; created?: number; seal_active?: boolean
+  development?: { start: number; end: number }; final_period?: { start: number; end: number; sealed: boolean; fraction: number }
+  locked?: SelectionStudy['locked']; final?: SelectionFinal | null; contamination?: string[]
+}
+export interface ProjectLockItem {
+  run_id: string; strategy_sha256: string; dataset_sha256: string; start: number | null; end: number | null
+  run_deleted: boolean; sealed: boolean; strategy: string | null; symbol: string | null; timeframe: string | null
+}
+export interface ProjectSummary {
+  project_id: string; version: number; counts: ProjectSummaryCounts; symbols: string[]; strategies: string[]
+  date_range: { start: number; end: number } | null; latest_run: ProjectRunItem | null
+  latest_hypothesis: { id: string; title: string; latest_rev: number; updated_at: number } | null
+  items: {
+    runs: ProjectRunItem[]; experiments: ProjectExperimentItem[]
+    selection_studies: ProjectStudyItem[]; locks: ProjectLockItem[]
+  }
+}
+export interface Project {
+  id: string; version?: number; name: string; thesis: string; goal: string; status: ProjectStatus
+  created_at: number; updated_at: number; archived_at: number | null; counts: ProjectCounts
+}
+export interface ProjectDetail extends Omit<Project, 'counts'> {
+  counts: ProjectSummaryCounts; summary: ProjectSummary
+}
+export interface HypothesisRevision {
+  hypothesis_id: string; rev: number; created_at: number; body: string; change_note: string
+  linked_run_id: string | null; linked_experiment_id: string | null
+}
+export interface HypothesisNote {
+  id: string; project_id: string; title: string; created_at: number; updated_at: number
+  latest_rev: number; latest_revision: HypothesisRevision | null
+}
+export interface RevisionDiffLine {
+  kind: 'equal' | 'added' | 'removed'; old_line: number | null; new_line: number | null; text: string
+}
+export interface RevisionDiff {
+  hypothesis_id: string; project_id: string; title: string; from_rev: number; to_rev: number
+  from_created_at: number; to_created_at: number; changed: boolean
+  summary: { added_lines: number; removed_lines: number; unchanged_lines: number }
+  lines: RevisionDiffLine[]; unified_diff: string
+}
+
+export class HttpError extends Error {
+  status: number
+  constructor(status: number, message: string) {
+    super(message)
+    this.status = status
+  }
+}
+
 async function request<T>(path: string, init?: RequestInit): Promise<T> {
   const response = await fetch(`/api${path}`, init)
   const body = await response.json().catch(() => null)
   if (!response.ok) {
     const detail = body?.detail
-    throw new Error(typeof detail === 'string' ? detail : detail ? JSON.stringify(detail) : `Server menjawab ${response.status}. Apakah server berjalan?`)
+    throw new HttpError(response.status, typeof detail === 'string' ? detail : detail ? JSON.stringify(detail) : `Server menjawab ${response.status}. Apakah server berjalan?`)
   }
   return body as T
 }
@@ -269,7 +344,10 @@ export const api = {
   scripts: (kind: 'strategies' | 'indicators') => request<ScriptInfo[]>(`/scripts/${kind}`),
   indicator: (name: string, body: object) => request<IndicatorResult>(`/indicators/${name}`, json('POST', body)),
   backtest: (body: object) => request<Run>('/backtests', json('POST', body)),
-  runs: () => request<RunSummary[]>('/backtests'),
+  runs: (params?: { project_id?: string; unassigned?: boolean }) => {
+    const qs = params ? query(params) : ''
+    return request<RunSummary[]>(qs ? `/backtests?${qs}` : '/backtests')
+  },
   run: (id: string) => request<Run>(`/backtests/${id}`),
   validate: (id: string, body: object = {}) => request<Validation>(`/runs/${id}/validate`, json('POST', body)),
   costSensitivity: (runId: string) => request<CostSensitivity>('/research/cost-sensitivity', json('POST', { run_id: runId })),
@@ -285,8 +363,14 @@ export const api = {
   diagnosis: (id: string, params: { htf?: string; min_sample?: number } = {}) => request<Diagnosis>(`/runs/${id}/diagnosis?${query(params)}`),
   entryExit: (id: string, stress = false) => request<EntryExit>(`/runs/${id}/entry-exit?${query({ stress: stress || undefined })}`),
   findings: (id: string, seed = 42) => request<Findings>(`/runs/${id}/findings?seed=${seed}`),
-  experiments: () => request<ExperimentRecord[]>('/experiments'),
-  studies: () => request<SelectionStudy[]>('/selection'),
+  experiments: (params?: { project_id?: string; unassigned?: boolean }) => {
+    const qs = params ? query(params) : ''
+    return request<ExperimentRecord[]>(qs ? `/experiments?${qs}` : '/experiments')
+  },
+  studies: (params?: { project_id?: string; unassigned?: boolean }) => {
+    const qs = params ? query(params) : ''
+    return request<SelectionStudy[]>(qs ? `/selection?${qs}` : '/selection')
+  },
   createStudy: (body: object) => request<SelectionStudy>('/selection', json('POST', body)),
   lockStudy: (id: string, candidate: number) => request<SelectionStudy>(`/selection/${id}/lock`, json('POST', { candidate })),
   evaluateFinal: (id: string) => request<SelectionStudy>(`/selection/${id}/evaluate-final`, { method: 'POST' }),
@@ -296,4 +380,32 @@ export const api = {
   diagnosisCsvUrl: (id: string) => `/api/runs/${id}/diagnosis.csv`,
   walkForwardCsvUrl: (id: string) => `/api/runs/${id}/walk-forward.csv`,
   deleteRun: (id: string) => request(`/backtests/${id}`, { method: 'DELETE' }),
+  projects: (params?: { status?: string; q?: string }) => {
+    const qs = params ? query(params) : ''
+    return request<Project[]>(qs ? `/projects?${qs}` : '/projects')
+  },
+  project: (id: string) => request<ProjectDetail>(`/projects/${id}`),
+  createProject: (body: { name: string; thesis?: string; goal?: string; status?: ProjectStatus }) =>
+    request<Project>('/projects', json('POST', body)),
+  updateProject: (id: string, body: Partial<{ name: string; thesis: string; goal: string; status: ProjectStatus }>) =>
+    request<Project>(`/projects/${id}`, json('PATCH', body)),
+  deleteProject: (id: string) => request<{ deleted: string }>(`/projects/${id}`, { method: 'DELETE' }),
+  attachProjectItem: (projectId: string, kind: ProjectItemKind, item_id: string) =>
+    request<{ project_id: string; item_kind: ProjectItemKind; item_id: string; attached_at: number; already_attached: boolean }>(
+      `/projects/${projectId}/items`, json('POST', { kind, item_id })),
+  detachProjectItem: (projectId: string, kind: ProjectItemKind, itemId: string) =>
+    request<{ detached: boolean }>(`/projects/${projectId}/items/${kind}/${encodeURIComponent(itemId)}`, { method: 'DELETE' }),
+  hypotheses: (projectId: string) => request<HypothesisNote[]>(`/projects/${projectId}/hypotheses`),
+  createHypothesis: (projectId: string, body: { title: string; body: string; change_note?: string; linked_run_id?: string | null; linked_experiment_id?: string | null }) =>
+    request<HypothesisNote>(`/projects/${projectId}/hypotheses`, json('POST', body)),
+  hypothesisRevisions: (projectId: string, noteId: string) =>
+    request<{ hypothesis: HypothesisNote; revisions: HypothesisRevision[] }>(`/projects/${projectId}/hypotheses/${noteId}/revisions`),
+  createHypothesisRevision: (projectId: string, noteId: string, body: { body: string; change_note?: string; linked_run_id?: string | null; linked_experiment_id?: string | null }) =>
+    request<HypothesisNote>(`/projects/${projectId}/hypotheses/${noteId}/revisions`, json('POST', body)),
+  diffHypothesis: (projectId: string, noteId: string, from_rev: number, to_rev: number) =>
+    request<RevisionDiff>(`/projects/${projectId}/hypotheses/${noteId}/diff?${query({ from_rev, to_rev })}`),
+  projectExportUrl: (projectId: string, kind: 'md' | 'md-diff' | 'json') =>
+    kind === 'json' ? `/api/projects/${projectId}/export.json`
+      : kind === 'md-diff' ? `/api/projects/${projectId}/export.md?include_diff=true`
+        : `/api/projects/${projectId}/export.md`,
 }

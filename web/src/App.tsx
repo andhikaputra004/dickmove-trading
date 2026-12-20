@@ -1,6 +1,7 @@
 import { useEffect, useRef, useState } from 'react'
-import { api, type Dataset, type Day, type Run } from './api'
+import { api, HttpError, type Dataset, type Day, type Project, type ProjectDetail, type Run } from './api'
 import { BacktestPanel } from './BacktestPanel'
+import { ActiveProjectStrip, ProjectsPanel, sanitizeActiveProjectId } from './ProjectsPanel'
 import { BUILTIN_INDICATORS, ChartController, precisionOf, TIMEFRAMES, type Magnet, type View } from './chart'
 import { formatTime, parseUtc } from './format'
 import { restyled, styleFor } from './drawings'
@@ -34,6 +35,11 @@ export function App() {
   const [error, setError] = useState('')
   const [showData, setShowData] = useState(false)
   const [showBacktest, setShowBacktest] = useState(false)
+  const [showProjects, setShowProjects] = useState(false)
+  const [projectsEnabled, setProjectsEnabled] = useState(true)
+  const [projects, setProjects] = useState<Project[]>([])
+  const [activeProjectId, setActiveProjectId] = useState(() => stored('activeProject', ''))
+  const [activeProjectDetail, setActiveProjectDetail] = useState<ProjectDetail | null>(null)
   const [builtins, setBuiltins] = useState<string[]>(() => stored('indicators', ['VOL']))
   const [run, setRun] = useState<Run | null>(null)
   /** the backtest run being played back on the chart */
@@ -120,12 +126,38 @@ export function App() {
     return () => window.removeEventListener('focus', onFocus)
   }, [])
 
+  async function reloadProjects() {
+    try {
+      const list = await api.projects()
+      setProjectsEnabled(true)
+      setProjects(list)
+      setActiveProjectId((prev) => sanitizeActiveProjectId(prev, list))
+    } catch (e) {
+      if (e instanceof HttpError && e.status === 404) {
+        setProjectsEnabled(false)
+        setShowProjects(false)
+        setProjects([])
+        setActiveProjectId('')
+        setActiveProjectDetail(null)
+      }
+    }
+  }
+  useEffect(() => { void reloadProjects() }, [])
+
+  useEffect(() => {
+    if (!projectsEnabled || !activeProjectId) { setActiveProjectDetail(null); return }
+    let live = true
+    api.project(activeProjectId).then((d) => live && setActiveProjectDetail(d)).catch(() => live && setActiveProjectDetail(null))
+    return () => { live = false }
+  }, [projectsEnabled, activeProjectId, projects])
+
   useEffect(() => {
     localStorage.setItem('dataset', JSON.stringify(datasetId))
     localStorage.setItem('timeframe', JSON.stringify(timeframe))
     localStorage.setItem('dayBoundary', JSON.stringify(day))
     localStorage.setItem('indicators', JSON.stringify(builtins))
-  }, [datasetId, timeframe, day, builtins])
+    localStorage.setItem('activeProject', JSON.stringify(activeProjectId))
+  }, [datasetId, timeframe, day, builtins, activeProjectId])
 
   // a different symbol ends the replay; a different timeframe keeps its position
   useEffect(() => { replay.exit(); setPicking(false); setPending(null); setAnchor(null); setSimulation(null) }, [datasetId])
@@ -312,8 +344,22 @@ export function App() {
             </>
           )}
         </span>
+        {projectsEnabled && (
+          <Button size="small" variant={showProjects ? 'primary' : 'secondary'} onClick={() => setShowProjects(!showProjects)}>
+            Proyek{activeProjectId ? ' •' : ''}
+          </Button>
+        )}
         <Button size="small" variant={showBacktest ? 'primary' : 'secondary'} onClick={() => setShowBacktest(!showBacktest)}>Backtest</Button>
       </nav>
+
+      {projectsEnabled && (
+        <ActiveProjectStrip
+          project={projects.find((p) => p.id === activeProjectId) ?? null}
+          detail={activeProjectDetail}
+          onOpen={() => setShowProjects(true)}
+          onClear={() => setActiveProjectId('')}
+        />
+      )}
 
       {(error || scripts.error) && (
         <div className="banner" role="alert">
@@ -386,7 +432,34 @@ export function App() {
         </main>
       </div>
 
-      {showBacktest && dataset && <BacktestPanel dataset={dataset} timeframe={timeframe} day={day} run={run} onRun={showRun} onJump={jumpTo} onSimulate={(target) => void simulate(target)} />}
+      {showProjects && projectsEnabled && (
+        <ProjectsPanel
+          projects={projects}
+          activeProjectId={activeProjectId}
+          onSelectActive={setActiveProjectId}
+          onChanged={() => void reloadProjects()}
+          onOpenRun={(id) => {
+            setShowBacktest(true)
+            void api.run(id).then(showRun).catch(fail)
+          }}
+          onClose={() => setShowProjects(false)}
+        />
+      )}
+      {showBacktest && dataset && (
+        <BacktestPanel
+          dataset={dataset}
+          timeframe={timeframe}
+          day={day}
+          run={run}
+          onRun={showRun}
+          onJump={jumpTo}
+          onSimulate={(target) => void simulate(target)}
+          projectsEnabled={projectsEnabled}
+          projects={projects}
+          activeProjectId={activeProjectId}
+          onProjectsChanged={() => void reloadProjects()}
+        />
+      )}
       {showData && <ImportDialog datasets={datasets} onClose={() => setShowData(false)} onChanged={reloadDatasets} />}
     </div>
   )
