@@ -138,6 +138,15 @@ class Store:
             raise NotFound("Run tidak ditemukan.")
         return dict(json.loads(row[0]), **json.loads(row[1]))
 
+    def set_validation(self, run_id: str, validation: dict):
+        """Keep the validation result in the run's summary, next to its other metadata."""
+        with self._lock, self._db() as db:
+            row = db.execute("SELECT summary FROM runs WHERE id=?", (run_id,)).fetchone()
+            if not row:
+                raise NotFound("Run tidak ditemukan.")
+            summary = dict(json.loads(row[0]), validation=validation)
+            db.execute("UPDATE runs SET summary=? WHERE id=?", (json.dumps(summary), run_id))
+
     def delete_run(self, run_id: str):
         self.run(run_id)
         with self._db() as db:

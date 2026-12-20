@@ -13,6 +13,7 @@ import pandas as pd
 
 from .aggregate import FIELDS
 from .instruments import LOT_STEP, quote_to_account_rate
+from .validation import daily_mtm_metrics
 
 ENGINE_VERSION = "3"
 # leverage 0 = no margin limit; stop_out_level 0 = no forced close; fx_rate 0 = none given (quote -> account currency).
@@ -431,6 +432,7 @@ def metrics(trades, drawdown, peaks, times, equity, capital) -> dict:
         "cagr": cagr(times, final, capital),
         "return_to_drawdown": total_return / drawdown_percent if drawdown_percent else None,
         "yearly": yearly(times, equity, capital),
+        **daily_mtm_metrics(times, equity, capital),  # Sharpe, Sortino, Calmar, VaR/CVaR, drawdown episodes
     }
 
 

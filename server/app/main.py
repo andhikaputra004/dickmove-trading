@@ -1,4 +1,6 @@
 """HTTP API of the local trading research app."""
+import csv
+import io
 import json
 import re
 from pathlib import Path
@@ -7,12 +9,12 @@ from urllib.parse import urlsplit
 
 import numpy as np
 from fastapi import FastAPI, File, Form, HTTPException, UploadFile
-from fastapi.responses import JSONResponse
+from fastapi.responses import JSONResponse, Response
 from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel, Field
 from starlette.middleware.trustedhost import TrustedHostMiddleware
 
-from . import importer, scripts
+from . import importer, scripts, validation
 from .aggregate import BadRequest, to_candles, truncated
 from .backtest import DEFAULT_CONFIG, TEXT_CONFIG
 from .storage import NotFound, Store
@@ -63,6 +65,34 @@ class BacktestRequest(BaseModel):
     day_hour: int = DAY_HOUR
     part: Optional[Literal["train", "test"]] = None  # first or last part of the range, for out of sample checks
     split: float = Field(0.7, ge=0.1, le=0.9)
+
+
+class ValidateRequest(BaseModel):
+    n_trials: int = Field(1, ge=1, le=1_000_000)  # strategies/parameter sets tried before this one (for the DSR)
+    n_simulations: int = Field(1000, ge=1, le=5000)
+    n_bootstrap: int = Field(1000, ge=1, le=5000)
+    seed: int = 42
+
+
+class WalkForwardRequest(BaseModel):
+    dataset_id: str
+    strategy: str
+    timeframe: str
+    params: dict = {}
+    config: dict = {}
+    start: Optional[int] = None
+    end: Optional[int] = None
+    day_tz: str = DAY_TZ
+    day_hour: int = DAY_HOUR
+    n_folds: int = Field(3, ge=1, le=50)
+    train_ratio: float = Field(0.7, gt=0, lt=1)
+    embargo_bars: int = Field(0, ge=0)
+
+
+WALK_FORWARD_FIELDS = ("trades", "net_profit", "win_rate", "profit_factor", "max_drawdown_percent",
+                       "total_return_percent", "sharpe")
+WALK_FORWARD_COLUMNS = (["fold", "train_start", "train_end", "test_start", "test_end"]
+                        + ["%s_%s" % (part, name) for part in ("train", "test") for name in WALK_FORWARD_FIELDS])
 
 
 class Drawing(BaseModel):
@@ -202,6 +232,103 @@ def create_app(data_dir, strategies_dir, indicators_dir, script_timeout: float =
             summary[key] = result[key]
         run_id = store.add_run(summary, result)
         return store.run(run_id)
+
+    @app.post("/api/runs/{run_id}/validate")
+    def validate_run(run_id: str, request: ValidateRequest = ValidateRequest()):
+        """Monte Carlo permutation, bootstrap Sharpe CI, PSR and DSR for a stored run; kept in the run's metadata."""
+        run = store.run(run_id)
+        if "equity" not in run or run.get("kind") == "walk-forward":
+            raise BadRequest("Hanya run backtest biasa yang bisa divalidasi.")
+        capital = float(run["config"]["capital"])
+        times = [point["timestamp"] for point in run["equity"]]
+        equity = [point["equity"] for point in run["equity"]]
+        returns = validation.daily_returns(times, equity, capital)
+
+        def section(compute):
+            try:
+                return compute()
+            except ValueError as error:
+                return {"error": str(error)}
+
+        result = validation.finite_safe({
+            "n_trials": request.n_trials, "seed": request.seed, "daily_observations": len(returns),
+            "monte_carlo": section(lambda: validation.monte_carlo_permutation(
+                [t["pnl"] for t in run["trades"]], capital, request.n_simulations, request.seed)),
+            "bootstrap": section(lambda: validation.bootstrap_sharpe_ci(
+                validation.daily_equity(times, equity, capital), request.n_bootstrap, seed=request.seed)),
+            "psr": validation.probabilistic_sharpe_ratio(returns),
+            "dsr": validation.deflated_sharpe_ratio(returns, request.n_trials),
+        })
+        store.set_validation(run_id, result)
+        return result
+
+    @app.post("/api/backtests/walk-forward")
+    def walk_forward(request: WalkForwardRequest):
+        """Purged walk-forward: every fold runs its train and its test window; one stored run holds all folds."""
+        path = scripts.find(folders["strategies"], request.strategy)
+        bad = [key for key, value in request.config.items() if invalid_setting(key, value)]
+        if bad:
+            raise HTTPException(400, "Pengaturan tidak valid: %s" % ", ".join(bad))
+        full = store.candles(request.dataset_id, request.timeframe, request.day_tz, request.day_hour)
+        base_time = store.base(request.dataset_id)["time"]
+        times = full["time"]
+        low = 0 if request.start is None else int(np.searchsorted(times, request.start, side="left"))
+        high = len(times) if request.end is None else int(np.searchsorted(times, request.end, side="right"))
+        try:
+            splits = validation.purged_walk_forward_splits(high - low, request.n_folds, request.train_ratio,
+                                                           request.embargo_bars)
+        except ValueError as error:
+            raise BadRequest(str(error))
+
+        def window(first, last):
+            """Run bars [first, last) of the range; the cutoff is the last base minute of the last bar."""
+            first, last = low + first, low + last
+            end = int(base_time[int(full["first"][last]) - 1]) if last < len(times) else int(base_time[-1])
+            body = BacktestRequest(dataset_id=request.dataset_id, strategy=request.strategy, timeframe=request.timeframe,
+                                   params=request.params, config=request.config, start=int(times[first]), end=end,
+                                   day_tz=request.day_tz, day_hour=request.day_hour)
+            return scripts.execute(job("backtest", path, body), script_timeout)
+
+        folds, pnl = [], []
+        for split in splits:
+            fold = dict(split)
+            for part in ("train", "test"):
+                result = window(split[part + "_start"], split[part + "_end"])
+                fold[part] = {name: result["metrics"].get(name) for name in WALK_FORWARD_FIELDS}
+                fold[part + "_start_time"] = int(times[low + split[part + "_start"]])
+                fold[part + "_end_time"] = int(times[low + split[part + "_end"] - 1])
+                if part == "test":
+                    pnl.extend(t["pnl"] for t in result["trades"])
+            folds.append(fold)
+        wins, gains, losses = sum(p > 0 for p in pnl), sum(p for p in pnl if p > 0), -sum(p for p in pnl if p < 0)
+        metrics = {"trades": len(pnl), "net_profit": float(sum(pnl)),
+                   "win_rate": 100.0 * wins / len(pnl) if pnl else None,
+                   "profit_factor": float(gains / losses) if losses else None,
+                   "expectancy": float(sum(pnl) / len(pnl)) if pnl else None, "yearly": []}
+        symbol = store.dataset(request.dataset_id)["symbol"]
+        summary = {"kind": "walk-forward", "strategy": request.strategy, "symbol": symbol,
+                   "dataset_id": request.dataset_id, "timeframe": request.timeframe, "day_tz": request.day_tz,
+                   "day_hour": request.day_hour, "params": request.params, "config": request.config,
+                   "start": int(times[low]), "end": int(times[high - 1]), "metrics": metrics,
+                   "n_folds": request.n_folds, "train_ratio": request.train_ratio,
+                   "embargo_bars": request.embargo_bars}
+        run_id = store.add_run(summary, {"folds": folds, "trades": [], "equity": [], "skipped_orders": 0})
+        return store.run(run_id)
+
+    @app.get("/api/runs/{run_id}/walk-forward.csv")
+    def walk_forward_csv(run_id: str):
+        run = store.run(run_id)
+        if run.get("kind") != "walk-forward":
+            raise NotFound("Run ini bukan walk-forward.")
+        out = io.StringIO()
+        writer = csv.writer(out, lineterminator="\n")
+        writer.writerow(WALK_FORWARD_COLUMNS)
+        for fold in run["folds"]:
+            writer.writerow([fold[name] for name in WALK_FORWARD_COLUMNS[:5]]
+                            + ["" if fold[part][name] is None else fold[part][name]
+                               for part in ("train", "test") for name in WALK_FORWARD_FIELDS])
+        return Response(out.getvalue(), media_type="text/csv",
+                        headers={"Content-Disposition": 'attachment; filename="walk-forward-%s.csv"' % run_id})
 
     @app.get("/api/backtests")
     def backtests():
