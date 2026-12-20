@@ -30,6 +30,9 @@ CREATE UNIQUE INDEX IF NOT EXISTS locks_key ON locks (strategy_sha256, dataset_s
 CREATE TABLE IF NOT EXISTS projects (id TEXT PRIMARY KEY, created REAL, updated REAL, status TEXT, data TEXT);
 CREATE TABLE IF NOT EXISTS project_items (project_id TEXT, item_kind TEXT, item_id TEXT, attached REAL, PRIMARY KEY (project_id, item_kind, item_id));
 CREATE INDEX IF NOT EXISTS project_items_by_item ON project_items (item_kind, item_id);
+CREATE TABLE IF NOT EXISTS project_hypotheses (id TEXT PRIMARY KEY, project_id TEXT, created REAL, updated REAL, latest_rev INTEGER, data TEXT);
+CREATE INDEX IF NOT EXISTS project_hypotheses_by_project ON project_hypotheses (project_id);
+CREATE TABLE IF NOT EXISTS project_hypothesis_revisions (hypothesis_id TEXT, rev INTEGER, created REAL, data TEXT, PRIMARY KEY (hypothesis_id, rev));
 """
 CACHE_SIZE = 12
 
@@ -387,8 +390,122 @@ class Store:
     def delete_project(self, project_id: str):
         self.project(project_id)
         with self._lock, self._db() as db:
+            note_ids = [r[0] for r in db.execute(
+                "SELECT id FROM project_hypotheses WHERE project_id=?", (project_id,)).fetchall()]
+            if note_ids:
+                marks = ",".join("?" for _ in note_ids)
+                db.execute("DELETE FROM project_hypothesis_revisions WHERE hypothesis_id IN (%s)" % marks, tuple(note_ids))
+            db.execute("DELETE FROM project_hypotheses WHERE project_id=?", (project_id,))
             db.execute("DELETE FROM project_items WHERE project_id=?", (project_id,))
             db.execute("DELETE FROM projects WHERE id=?", (project_id,))
+
+    # dated hypothesis notes with append-only immutable revisions
+
+    def _touch_project(self, db, project_id: str, now_ms: int):
+        row = db.execute("SELECT data FROM projects WHERE id=?", (project_id,)).fetchone()
+        if row:
+            proj = dict(json.loads(row[0]), updated_at=now_ms)
+            db.execute("UPDATE projects SET updated=?, data=? WHERE id=?", (now_ms, json.dumps(proj), project_id))
+
+    def add_hypothesis(self, project_id: str, note: dict, first_revision: dict) -> dict:
+        self.project(project_id)
+        with self._lock, self._db() as db:
+            db.execute("INSERT INTO project_hypotheses VALUES (?,?,?,?,?,?)",
+                       (note["id"], project_id, note["created_at"], note["updated_at"], 1, json.dumps(note)))
+            db.execute("INSERT INTO project_hypothesis_revisions VALUES (?,?,?,?)",
+                       (note["id"], 1, first_revision["created_at"], json.dumps(first_revision)))
+            self._touch_project(db, project_id, note["updated_at"])
+        return dict(note, latest_revision=first_revision)
+
+    def add_hypothesis_revision(self, project_id: str, note_id: str, body: str, change_note: str = "",
+                                linked_run_id: str = None, linked_experiment_id: str = None,
+                                now_ms: int = None) -> dict:
+        self.project(project_id)
+        now = int(time.time() * 1000) if now_ms is None else int(now_ms)
+        with self._lock, self._db() as db:
+            row = db.execute("SELECT latest_rev, data FROM project_hypotheses WHERE id=? AND project_id=?",
+                             (note_id, project_id)).fetchone()
+            if not row:
+                raise NotFound("Catatan hipotesis tidak ditemukan.")
+            next_rev = int(row[0]) + 1
+            note = json.loads(row[1])
+            note["latest_rev"] = next_rev
+            note["updated_at"] = now
+            revision = {
+                "hypothesis_id": note_id,
+                "rev": next_rev,
+                "created_at": now,
+                "body": body,
+                "change_note": change_note,
+                "linked_run_id": linked_run_id,
+                "linked_experiment_id": linked_experiment_id,
+            }
+            db.execute("INSERT INTO project_hypothesis_revisions VALUES (?,?,?,?)",
+                       (note_id, next_rev, now, json.dumps(revision)))
+            db.execute("UPDATE project_hypotheses SET updated=?, latest_rev=?, data=? WHERE id=?",
+                       (now, next_rev, json.dumps(note), note_id))
+            self._touch_project(db, project_id, now)
+        return dict(note, latest_revision=revision)
+
+    def hypothesis_count(self, project_id: str) -> int:
+        with self._db() as db:
+            return db.execute("SELECT COUNT(*) FROM project_hypotheses WHERE project_id=?", (project_id,)).fetchone()[0]
+
+    def hypotheses(self, project_id: str) -> list:
+        self.project(project_id)
+        with self._db() as db:
+            rows = db.execute(
+                "SELECT id, latest_rev, data FROM project_hypotheses WHERE project_id=? "
+                "ORDER BY updated DESC, created DESC, rowid DESC",
+                (project_id,),
+            ).fetchall()
+            out = []
+            for note_id, latest_rev, raw in rows:
+                note = json.loads(raw)
+                rev_row = db.execute(
+                    "SELECT data FROM project_hypothesis_revisions WHERE hypothesis_id=? AND rev=?",
+                    (note_id, latest_rev),
+                ).fetchone()
+                note["latest_revision"] = json.loads(rev_row[0]) if rev_row else None
+                out.append(note)
+        return out
+
+    def hypothesis(self, project_id: str, note_id: str) -> dict:
+        self.project(project_id)
+        with self._db() as db:
+            row = db.execute("SELECT data FROM project_hypotheses WHERE id=? AND project_id=?",
+                             (note_id, project_id)).fetchone()
+        if not row:
+            raise NotFound("Catatan hipotesis tidak ditemukan.")
+        return json.loads(row[0])
+
+    def hypothesis_revisions(self, project_id: str, note_id: str) -> list:
+        self.hypothesis(project_id, note_id)
+        with self._db() as db:
+            rows = db.execute(
+                "SELECT data FROM project_hypothesis_revisions WHERE hypothesis_id=? ORDER BY rev ASC",
+                (note_id,),
+            ).fetchall()
+        return [json.loads(r[0]) for r in rows]
+
+    def hypothesis_revision(self, project_id: str, note_id: str, rev: int) -> dict:
+        self.hypothesis(project_id, note_id)
+        with self._db() as db:
+            row = db.execute(
+                "SELECT data FROM project_hypothesis_revisions WHERE hypothesis_id=? AND rev=?",
+                (note_id, rev),
+            ).fetchone()
+        if not row:
+            raise NotFound("Revisi %d tidak ditemukan." % rev)
+        return json.loads(row[0])
+
+    def hypotheses_with_revisions(self, project_id: str) -> list:
+        notes = self.hypotheses(project_id)
+        out = []
+        for note in notes:
+            revs = self.hypothesis_revisions(project_id, note["id"])
+            out.append(dict(note, revisions=revs))
+        return out
 
     def attach_project_item(self, project_id: str, item_kind: str, item_id: str) -> dict:
         self.project(project_id)

@@ -114,7 +114,7 @@ def test_k12_project_crud_validation_filter_and_nondestructive_delete(client, di
     # Create minimal (ADHD low friction: name only) and full
     p1 = client.post("/api/projects", json={"name": "Breakout London"}).json()
     assert p1["status"] == "active" and p1["thesis"] == "" and p1["goal"] == "" and p1["archived_at"] is None
-    assert p1["counts"] == {"runs": 0, "experiments": 0, "selection_studies": 0, "locks": 0}
+    assert p1["counts"] == {"runs": 0, "experiments": 0, "selection_studies": 0, "locks": 0, "hypotheses": 0}
 
     p2 = client.post("/api/projects", json={
         "name": "Mean Reversion Asia", "thesis": "Fade ekstrem sesi Tokyo",

@@ -265,6 +265,21 @@ class ProjectAttachRequest(BaseModel):
     item_id: str = Field(min_length=1, max_length=128)
 
 
+class HypothesisCreateRequest(BaseModel):
+    title: str
+    body: str
+    change_note: Optional[str] = ""
+    linked_run_id: Optional[str] = None
+    linked_experiment_id: Optional[str] = None
+
+
+class HypothesisRevisionRequest(BaseModel):
+    body: str
+    change_note: Optional[str] = ""
+    linked_run_id: Optional[str] = None
+    linked_experiment_id: Optional[str] = None
+
+
 class StudyRunRequest(BaseModel):
     study_id: str
 
@@ -1385,6 +1400,76 @@ def create_app(data_dir, strategies_dir, indicators_dir, script_timeout: float =
         clean_kind = projects.validate_kind(kind)
         detached = store.detach_project_item(project_id, clean_kind, item_id)
         return {"detached": detached, "project_id": project_id, "item_kind": clean_kind, "item_id": item_id}
+
+    # ---- dated hypothesis notes, immutable revisions, diff & project exports (RESEARCH-PROJECTS 02)
+
+    @app.get("/api/projects/{project_id}/hypotheses")
+    def list_hypotheses(project_id: str):
+        projects_on()
+        return store.hypotheses(project_id)
+
+    @app.post("/api/projects/{project_id}/hypotheses")
+    def create_hypothesis(project_id: str, request: HypothesisCreateRequest):
+        projects_on()
+        store.project(project_id)
+        note, rev1 = projects.new_hypothesis(
+            project_id, request.title, request.body, request.change_note,
+            request.linked_run_id, request.linked_experiment_id,
+        )
+        return store.add_hypothesis(project_id, note, rev1)
+
+    @app.get("/api/projects/{project_id}/hypotheses/{note_id}/revisions")
+    def list_hypothesis_revisions(project_id: str, note_id: str):
+        projects_on()
+        note = store.hypothesis(project_id, note_id)
+        return {"hypothesis": note, "revisions": store.hypothesis_revisions(project_id, note_id)}
+
+    @app.get("/api/projects/{project_id}/hypotheses/{note_id}/revisions/{rev}")
+    def get_hypothesis_revision(project_id: str, note_id: str, rev: int):
+        projects_on()
+        if rev < 1:
+            raise BadRequest("Nomor revisi minimal 1.")
+        return store.hypothesis_revision(project_id, note_id, rev)
+
+    @app.post("/api/projects/{project_id}/hypotheses/{note_id}/revisions")
+    def create_hypothesis_revision(project_id: str, note_id: str, request: HypothesisRevisionRequest):
+        projects_on()
+        body = projects.clean_hypothesis_body(request.body)
+        change_note = projects.clean_change_note(request.change_note)
+        linked_run = projects.clean_optional_ref(request.linked_run_id, "linked_run_id")
+        linked_exp = projects.clean_optional_ref(request.linked_experiment_id, "linked_experiment_id")
+        return store.add_hypothesis_revision(project_id, note_id, body, change_note, linked_run, linked_exp)
+
+    @app.get("/api/projects/{project_id}/hypotheses/{note_id}/diff")
+    def diff_hypothesis_revisions(project_id: str, note_id: str, from_rev: int, to_rev: int):
+        projects_on()
+        if from_rev < 1 or to_rev < 1:
+            raise BadRequest("Nomor revisi minimal 1.")
+        note = store.hypothesis(project_id, note_id)
+        rev_a = store.hypothesis_revision(project_id, note_id, from_rev)
+        rev_b = store.hypothesis_revision(project_id, note_id, to_rev)
+        return projects.diff_revisions(note, rev_a, rev_b)
+
+    @app.get("/api/projects/{project_id}/export.md")
+    def export_project_markdown(project_id: str, include_diff: bool = False):
+        projects_on()
+        project = store.project(project_id)
+        payload = projects.build_export_payload(project, store)
+        body = export.project_markdown(payload, include_diff=include_diff)
+        return Response(body, media_type="text/markdown; charset=utf-8", headers={
+            "Content-Disposition": 'attachment; filename="project-%s.md"' % project_id,
+            "X-Content-Type-Options": "nosniff",
+        })
+
+    @app.get("/api/projects/{project_id}/export.json")
+    def export_project_json(project_id: str):
+        projects_on()
+        project = store.project(project_id)
+        payload = projects.build_export_payload(project, store)
+        return Response(export.project_json(payload), media_type="application/json", headers={
+            "Content-Disposition": 'attachment; filename="project-%s.json"' % project_id,
+            "X-Content-Type-Options": "nosniff",
+        })
 
     if web_dir and Path(web_dir).is_dir():
         app.mount("/", StaticFiles(directory=str(web_dir), html=True), name="web")

@@ -3,6 +3,7 @@
 100% additive on top of existing tables (`runs`, `experiments`, `selection_studies`, `locks`, `seals`).
 `DICKMOVE_RESEARCH_PROJECTS=0` switches all project endpoints off cleanly without touching stored data.
 """
+import difflib
 import os
 import time
 import uuid
@@ -17,6 +18,10 @@ ITEM_KINDS = ("run", "experiment", "selection_study")
 MAX_NAME = 120
 MAX_THESIS = 2000
 MAX_GOAL = 2000
+MAX_HYPOTHESIS_TITLE = 160
+MAX_HYPOTHESIS_BODY = 20000
+MAX_CHANGE_NOTE = 300
+EXPORT_VERSION = 1
 
 
 def enabled() -> bool:
@@ -112,6 +117,119 @@ def _is_sealed_range(store, symbol: Optional[str], start: Optional[int], end: Op
     return False
 
 
+def clean_hypothesis_title(value) -> str:
+    if not isinstance(value, str):
+        raise BadRequest("Judul catatan hipotesis wajib berupa teks.")
+    text = value.strip()
+    if not text:
+        raise BadRequest("Judul catatan hipotesis wajib diisi.")
+    if len(text) > MAX_HYPOTHESIS_TITLE:
+        raise BadRequest("Judul catatan hipotesis maksimal %d karakter." % MAX_HYPOTHESIS_TITLE)
+    return text
+
+
+def clean_hypothesis_body(value) -> str:
+    if not isinstance(value, str):
+        raise BadRequest("Isi catatan hipotesis wajib berupa teks.")
+    if not value.strip():
+        raise BadRequest("Isi catatan hipotesis wajib diisi.")
+    if len(value) > MAX_HYPOTHESIS_BODY:
+        raise BadRequest("Isi catatan hipotesis maksimal %d karakter." % MAX_HYPOTHESIS_BODY)
+    return value.rstrip("\r\n")
+
+
+def clean_change_note(value) -> str:
+    return clean_text(value, "Catatan perubahan", MAX_CHANGE_NOTE)
+
+
+def clean_optional_ref(value, label: str) -> Optional[str]:
+    if value is None:
+        return None
+    if not isinstance(value, str):
+        raise BadRequest("%s harus berupa teks." % label)
+    text = value.strip()
+    if not text:
+        return None
+    if len(text) > 128:
+        raise BadRequest("%s terlalu panjang." % label)
+    return text
+
+
+def new_hypothesis(project_id: str, title: str, body: str, change_note: Optional[str] = "",
+                   linked_run_id: Optional[str] = None, linked_experiment_id: Optional[str] = None,
+                   now_ms: Optional[int] = None) -> tuple:
+    now = int(time.time() * 1000) if now_ms is None else int(now_ms)
+    note_id = uuid.uuid4().hex[:12]
+    note = {
+        "id": note_id,
+        "project_id": project_id,
+        "title": clean_hypothesis_title(title),
+        "created_at": now,
+        "updated_at": now,
+        "latest_rev": 1,
+    }
+    first_rev = {
+        "hypothesis_id": note_id,
+        "rev": 1,
+        "created_at": now,
+        "body": clean_hypothesis_body(body),
+        "change_note": clean_change_note(change_note),
+        "linked_run_id": clean_optional_ref(linked_run_id, "linked_run_id"),
+        "linked_experiment_id": clean_optional_ref(linked_experiment_id, "linked_experiment_id"),
+    }
+    return note, first_rev
+
+
+def diff_revisions(note: dict, rev_from: dict, rev_to: dict) -> dict:
+    """Deterministic line-by-line diff between two immutable revisions using stdlib difflib."""
+    old_lines = (rev_from.get("body") or "").splitlines()
+    new_lines = (rev_to.get("body") or "").splitlines()
+    matcher = difflib.SequenceMatcher(None, old_lines, new_lines, autojunk=False)
+    lines = []
+    added = removed = unchanged = 0
+    for tag, i1, i2, j1, j2 in matcher.get_opcodes():
+        if tag == "equal":
+            for offset in range(i2 - i1):
+                lines.append({
+                    "kind": "equal",
+                    "old_line": i1 + offset + 1,
+                    "new_line": j1 + offset + 1,
+                    "text": old_lines[i1 + offset],
+                })
+                unchanged += 1
+        elif tag in ("replace", "delete"):
+            for idx in range(i1, i2):
+                lines.append({"kind": "removed", "old_line": idx + 1, "new_line": None, "text": old_lines[idx]})
+                removed += 1
+            if tag == "replace":
+                for idx in range(j1, j2):
+                    lines.append({"kind": "added", "old_line": None, "new_line": idx + 1, "text": new_lines[idx]})
+                    added += 1
+        elif tag == "insert":
+            for idx in range(j1, j2):
+                lines.append({"kind": "added", "old_line": None, "new_line": idx + 1, "text": new_lines[idx]})
+                added += 1
+    unified = "\n".join(difflib.unified_diff(
+        old_lines, new_lines,
+        fromfile="rev %d" % rev_from["rev"],
+        tofile="rev %d" % rev_to["rev"],
+        lineterm="",
+    ))
+    return {
+        "hypothesis_id": note["id"],
+        "project_id": note["project_id"],
+        "title": note["title"],
+        "from_rev": rev_from["rev"],
+        "to_rev": rev_to["rev"],
+        "from_created_at": rev_from["created_at"],
+        "to_created_at": rev_to["created_at"],
+        "changed": (added > 0 or removed > 0),
+        "summary": {"added_lines": added, "removed_lines": removed, "unchanged_lines": unchanged},
+        "lines": lines,
+        "unified_diff": unified,
+    }
+
+
 def compact_counts(store, project_id: str) -> dict:
     """Fast counts for project list view without loading full trade arrays."""
     links = store.project_items(project_id)
@@ -124,6 +242,7 @@ def compact_counts(store, project_id: str) -> dict:
         "experiments": len(exp_ids),
         "selection_studies": len(study_ids),
         "locks": len(locks),
+        "hypotheses": store.hypothesis_count(project_id),
     }
 
 
@@ -319,6 +438,17 @@ def summarize_project(project: dict, store,
             "timeframe": info.get("timeframe") if info else None,
         })
 
+    hypotheses_list = store.hypotheses(project["id"])
+    latest_hypothesis = None
+    if hypotheses_list:
+        h = hypotheses_list[0]
+        latest_hypothesis = {
+            "id": h["id"],
+            "title": h["title"],
+            "latest_rev": h["latest_rev"],
+            "updated_at": h["updated_at"],
+        }
+
     return validation.finite_safe({
         "project_id": project["id"],
         "version": VERSION,
@@ -335,15 +465,30 @@ def summarize_project(project: dict, store,
             "selection_studies_by_status": studies_by_status,
             "active_seals": active_seals,
             "locks": len(locks_out),
+            "hypotheses": len(hypotheses_list),
         },
         "symbols": sorted(symbols),
         "strategies": sorted(strategies),
         "date_range": {"start": min(starts), "end": max(ends)} if starts and ends else None,
         "latest_run": latest_run,
+        "latest_hypothesis": latest_hypothesis,
         "items": {
             "runs": runs_out,
             "experiments": exp_out,
             "selection_studies": studies_out,
             "locks": locks_out,
         },
+    })
+
+
+def build_export_payload(project: dict, store) -> dict:
+    """Guard-safe structured project export payload (summary + metadata + full hypothesis revisions)."""
+    summary = summarize_project(project, store)
+    hypotheses = store.hypotheses_with_revisions(project["id"])
+    return validation.finite_safe({
+        "export_version": EXPORT_VERSION,
+        "exported_at": int(time.time() * 1000),
+        "project": project,
+        "summary": summary,
+        "hypotheses": hypotheses,
     })
