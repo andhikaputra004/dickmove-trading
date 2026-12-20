@@ -17,7 +17,7 @@ from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel, Field, field_validator, model_validator
 from starlette.middleware.trustedhost import TrustedHostMiddleware
 
-from . import capture, diagnosis, export, importer, portfolio_xray, replay_sl, scripts, snapshot, validation
+from . import capture, diagnosis, entry_exit, export, importer, portfolio_xray, replay_sl, scripts, snapshot, validation
 from .jobs import JobManager
 from .aggregate import TIMEFRAMES, BadRequest, check_day, to_candles, truncated
 from .backtest import DEFAULT_CONFIG, TEXT_CONFIG
@@ -204,14 +204,20 @@ WALK_FORWARD_COLUMNS = (["fold", "train_start", "train_end", "test_start", "test
                         + ["%s_%s" % (part, name) for part in ("train", "test") for name in WALK_FORWARD_FIELDS])
 
 
+class EntryVariantsRequest(BaseModel):
+    run_id: str
+    max_trades: int = Field(entry_exit.MAX_TRADES, ge=1, le=2000)
+
+
 class JobRequest(BaseModel):
-    kind: Literal["backtest", "walk-forward", "sweep", "cost-sensitivity", "multi-timeframe"]
+    kind: Literal["backtest", "walk-forward", "sweep", "cost-sensitivity", "multi-timeframe", "entry-variants"]
     request: dict
 
     @model_validator(mode="after")
     def valid_body(self):
         models = {"backtest": BacktestRequest, "walk-forward": WalkForwardRequest, "sweep": SweepRequest,
-                  "cost-sensitivity": CostSensitivityRequest, "multi-timeframe": MultiTimeframeRequest}
+                  "cost-sensitivity": CostSensitivityRequest, "multi-timeframe": MultiTimeframeRequest,
+                  "entry-variants": EntryVariantsRequest}
         models[self.kind].model_validate(self.request)  # a malformed body is refused at once, not as a failed job
         return self
 
@@ -758,6 +764,42 @@ def create_app(data_dir, strategies_dir, indicators_dir, script_timeout: float =
         report = replayed(run_id, n, include_trail)
         return download(export._csv(replay_sl.CSV_COLUMNS, replay_sl.csv_rows(report)), "text/csv", "replay-sl", "csv", run_id)
 
+    def entry_exit_run(run_id: str) -> dict:
+        if not entry_exit.enabled():
+            raise NotFound("Analisis entry/exit dimatikan (DICKMOVE_DIAG_ENTRYEXIT=0).")
+        run = exportable(run_id)
+        if capture.summary(run)["legacy"]:
+            raise HTTPException(409, "Run ini dibuat sebelum data capture ada: jalankan ulang backtest.")
+        return run
+
+    @app.get("/api/runs/{run_id}/entry-exit")
+    def run_entry_exit(run_id: str, stress: bool = False):
+        """Entry timing, SL/TP efficiency and the gross-to-net cost bridge; `stress` also replays the costs (cost-sensitivity)."""
+        run = entry_exit_run(run_id)
+        bridge = entry_exit.cost_bridge(run)
+        report = {"version": entry_exit.VERSION, "run_id": run_id, "definitions": entry_exit.DEFINITIONS,
+                  "timing": entry_exit.entry_timing(run, store.base(run["dataset_id"])),
+                  "efficiency": entry_exit.efficiency(run["trades"]), "cost_bridge": bridge}
+        if stress:
+            replay = do_cost_sensitivity(CostSensitivityRequest(run_id=run_id, multipliers=[0, 1]), NO_CONTROL)
+            report["stress"] = entry_exit.stress_vs_bridge(bridge, replay)
+        return validation.finite_safe(report)
+
+    def do_entry_variants(request, ctl):
+        run = entry_exit_run(request.run_id)
+        try:
+            return entry_exit.entry_variants(run, store.base(run["dataset_id"]), request.max_trades, ctl)
+        except entry_exit.MissingCapture as error:
+            raise HTTPException(409, str(error))
+
+    class VariantsBody(BaseModel):
+        max_trades: int = Field(entry_exit.MAX_TRADES, ge=1, le=2000)
+
+    @app.post("/api/runs/{run_id}/entry-variants")
+    def run_entry_variants(run_id: str, body: VariantsBody = VariantsBody()):
+        """What a later or better-priced entry would have done, simulated by the engine; the run is not changed."""
+        return do_entry_variants(EntryVariantsRequest(run_id=run_id, max_trades=body.max_trades), NO_CONTROL)
+
     @app.get("/api/runs/{run_id}/trades.csv")
     def trades_csv(run_id: str):
         """Every trade of the run (no row cap), with swap, commission and the close reason."""
@@ -779,9 +821,11 @@ def create_app(data_dir, strategies_dir, indicators_dir, script_timeout: float =
                         **{"Content-Security-Policy": export.CSP, "X-Content-Type-Options": "nosniff"})
 
     runners.update({"backtest": do_backtest, "walk-forward": do_walk_forward, "sweep": do_sweep,
-                    "cost-sensitivity": do_cost_sensitivity, "multi-timeframe": do_multi_timeframe})
+                    "cost-sensitivity": do_cost_sensitivity, "multi-timeframe": do_multi_timeframe,
+                    "entry-variants": do_entry_variants})
     job_models = {"backtest": BacktestRequest, "walk-forward": WalkForwardRequest, "sweep": SweepRequest,
-                  "cost-sensitivity": CostSensitivityRequest, "multi-timeframe": MultiTimeframeRequest}
+                  "cost-sensitivity": CostSensitivityRequest, "multi-timeframe": MultiTimeframeRequest,
+                  "entry-variants": EntryVariantsRequest}
 
     @app.post("/api/jobs", status_code=202)
     def create_job(request: JobRequest):

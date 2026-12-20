@@ -124,7 +124,7 @@ export interface MultiTimeframeResult {
   failed: number
   rows: MultiTimeframeRow[]
 }
-export type JobKind = 'backtest' | 'walk-forward' | 'sweep' | 'cost-sensitivity' | 'multi-timeframe'
+export type JobKind = 'backtest' | 'walk-forward' | 'sweep' | 'cost-sensitivity' | 'multi-timeframe' | 'entry-variants'
 export interface Job {
   id: string; kind: JobKind; status: 'queued' | 'running' | 'succeeded' | 'failed' | 'cancelled'
   progress: { done: number; total: number; message: string }; cancel_requested: boolean
@@ -150,6 +150,31 @@ export interface ReplaySl {
   summary: { cases: number; by_status: Record<ReplayStatus, number>; evaluable: number; hit_rate: number | null; median_minutes_to_target: number | null
     p25_minutes_to_target: number | null; p75_minutes_to_target: number | null; avg_max_favorable_r: number | null; small_sample: boolean }
   definitions: Record<string, string>
+}
+export interface EfficiencyStat { n: number; mean: number | null; median: number | null }
+export interface CostBridge {
+  trades: number; gross: number; spread: number; slippage: number; commission: number; swap_cost: number; costs_total: number; net: number
+  cost_share_pct: number | null; reconciliation: number; definition: string
+}
+export interface EntryTiming {
+  trade_id: number; source: 'market' | 'pending'; delay_minutes: number; signal_close: number | null; entry_vs_signal_r: number | null
+}
+export interface EntryExit {
+  version: number; run_id: string; definitions: Record<string, string>; timing: EntryTiming[]
+  efficiency: { trades: number; n_ambiguous: number; small_sample: boolean
+    metrics: Record<string, EfficiencyStat & { denominator: string }>; by_outcome: Record<'win' | 'loss', Record<string, EfficiencyStat>> }
+  cost_bridge: CostBridge
+  stress?: { engine_gross: number | null; bridge_gross: number; difference: number | null; note: string; break_even_multiplier: number | null }
+}
+export interface VariantSummary {
+  trades: number; filled: number; not_filled: number; skipped: number; unresolved: number; matches_original: number
+  variant_total: number; original_total: number; delta_pnl: number; filled_delta: number
+  missed_winners: number; missed_winners_pnl: number; avoided_losers: number; avoided_losers_pnl: number; small_sample: boolean
+}
+export interface EntryVariants {
+  version: number; run_id: string; trades_considered: number; trades_total: number; limited: boolean
+  unsupported: { trade_id: number; reason: string }[]; definition: string
+  variants: { name: string; kind: string; summary: VariantSummary; cases: { trade_id: number; status: string; pnl: number | null; original_pnl: number }[] }[]
 }
 export interface RunSummary {
   kind?: string
@@ -218,6 +243,7 @@ export const api = {
   cancelJob: (id: string) => request<Job>(`/jobs/${id}/cancel`, { method: 'POST' }),
   exportUrl: (id: string, file: 'trades.csv' | 'equity.csv' | 'export.json' | 'report.html') => `/api/runs/${id}/${file}`,
   diagnosis: (id: string, params: { htf?: string; min_sample?: number } = {}) => request<Diagnosis>(`/runs/${id}/diagnosis?${query(params)}`),
+  entryExit: (id: string, stress = false) => request<EntryExit>(`/runs/${id}/entry-exit?${query({ stress: stress || undefined })}`),
   replaySl: (id: string, params: { n?: number; include_trail?: boolean }) => request<ReplaySl>(`/runs/${id}/replay-sl?${query(params)}`),
   replaySlCsvUrl: (id: string, n: number) => `/api/runs/${id}/replay-sl.csv?n=${n}`,
   diagnosisCsvUrl: (id: string) => `/api/runs/${id}/diagnosis.csv`,
