@@ -9,7 +9,7 @@ from zoneinfo import ZoneInfo
 import numpy as np
 import pandas as pd
 
-from . import market
+from . import market, rust_bridge
 
 PRICE_COLUMNS = ("open", "high", "low", "close")
 HEADER_NAMES = {
@@ -42,6 +42,12 @@ def _sample_rows(head: str, delimiter: str, count: int = 20):
 
 def detect(head: str) -> dict:
     """Guess delimiter, header and column mapping from the first lines of a file."""
+    native = rust_bridge.get_native("importer")
+    if native is not None:
+        try:
+            return native.detect_csv(head)
+        except ValueError as error:
+            raise ImportFailed(str(error)) from error
     first_line = next((line for line in head.splitlines() if line.strip()), "")
     delimiter = max((",", ";", "\t"), key=first_line.count)
     rows = _sample_rows(head, delimiter)
@@ -143,6 +149,16 @@ def _to_utc_ms(times: pd.Series, timezone: str) -> np.ndarray:
 
 def read(source, mapping: Optional[dict], timezone: str):
     """Return (bars DataFrame sorted by UTC ms `time`, report dict)."""
+    native = rust_bridge.get_native("importer")
+    if native is not None:
+        raw = source.read()
+        if isinstance(raw, str):
+            raw = raw.encode("utf-8")
+        try:
+            arrays, report = native.read_csv_bytes(raw, mapping, str(timezone))
+        except ValueError as error:
+            raise ImportFailed(str(error)) from error
+        return pd.DataFrame(arrays, copy=False), report
     head = source.read(65536)
     source.seek(0)
     head = head.decode("utf-8-sig", errors="replace") if isinstance(head, bytes) else head

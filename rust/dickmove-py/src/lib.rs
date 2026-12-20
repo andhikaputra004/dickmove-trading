@@ -2,6 +2,7 @@
 
 mod py_aggregate;
 mod py_backtest;
+mod py_importer;
 mod py_validation;
 
 use pyo3::prelude::*;
@@ -44,6 +45,7 @@ fn _dickmove_rs(m: &Bound<'_, PyModule>) -> PyResult<()> {
     m.add_function(wrap_pyfunction!(healthcheck, m)?)?;
     py_aggregate::register(m)?;
     py_backtest::register(m)?;
+    py_importer::register(m)?;
     py_validation::register(m)?;
     Ok(())
 }

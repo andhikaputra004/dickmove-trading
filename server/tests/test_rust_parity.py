@@ -1,11 +1,12 @@
 """Wave 0 parity & scaffold tests (K0.1, K0.2, K0.3) for the Rust engine bridge."""
+import io
 import json
 
 import numpy as np
 import pytest
 
 from app import aggregate as agg_mod
-from app import backtest, instruments, overlay, portfolio_xray, rust_bridge, validation
+from app import backtest, importer, instruments, market, overlay, portfolio_xray, rust_bridge, validation
 from diag_scenarios import COSTS, result_of, scenarios, walk
 from rust_baseline import GOLDEN, STRATEGIES_DIR, _dst_m1_bars, _load_strategy, compute_all
 
@@ -389,6 +390,55 @@ def test_wave3_all_15_strategies_parity(monkeypatch):
         rs_res = validation.finite_safe(backtest.run_backtest(base, bars, mod.on_bar, params, dict(COSTS), "XAUUSD", "H1"))
 
         _assert_close(rs_res, py_res, f"strategy[{path.stem}]")
+
+
+# ---- Wave 4 (K4.1–K4.2): CSV Importer & Market Quality Detectors ----------------------------------------
+
+def test_wave4_importer_and_market_parity(monkeypatch):
+    # 1. MetaTrader no-header + NY+7 across DST + duplicate + bad OHLC + bad tick + outage gap
+    mt_text = (
+        "2024.03.08,09:00,100.0,100.5,99.5,100.1,50\r\n"
+        "2024.03.08,09:01,100.1,100.4,99.9,100.2,50\r\n"
+        "2024.03.08,09:02,100.2,108.0,99.0,100.2,5\r\n"   # bad tick
+        "2024.03.08,09:03,100.2,100.5,99.9,100.3,50\r\n"
+        "2024.03.08,09:03,100.2,100.6,99.9,100.4,60\r\n"   # duplicate, last wins
+        "2024.03.08,09:04,100.0,99.0,101.0,100.0,50\r\n"   # invalid OHLC
+        "2024.03.08,11:10,100.4,100.8,100.1,100.5,50\r\n"  # outage gap > 60m
+        "2024.03.11,09:00,100.5,100.9,100.2,100.6,50\r\n"  # after US DST + weekend
+    )
+    for tz in ("UTC", "NY+7", "America/New_York"):
+        monkeypatch.setenv("DICKMOVE_RUST_ENGINE", "0")
+        py_det = importer.detect(mt_text)
+        py_df, py_rep = importer.read(io.BytesIO(mt_text.encode("utf-8")), None, tz)
+
+        monkeypatch.setenv("DICKMOVE_RUST_ENGINE", "1")
+        monkeypatch.setenv("DICKMOVE_RUST_IMPORTER", "1")
+        rs_det = importer.detect(mt_text)
+        rs_df, rs_rep = importer.read(io.BytesIO(mt_text.encode("utf-8")), None, tz)
+
+        assert rs_det == py_det
+        for col in ("time", "open", "high", "low", "close", "volume"):
+            np.testing.assert_allclose(rs_df[col].to_numpy(), py_df[col].to_numpy(), rtol=1e-12, atol=1e-12)
+        _assert_close(rs_rep, py_rep, f"importer[{tz}]")
+
+    # 2. Direct market.* parity on DST bars
+    base = _dst_m1_bars()
+    times = base["time"]
+    monkeypatch.setenv("DICKMOVE_RUST_ENGINE", "0")
+    py_mg = market.market_gaps(times, 60_000)
+    py_fc = market.friday_close(times, 60_000)
+    py_rl = market.rollover(times, 60_000)
+
+    monkeypatch.setenv("DICKMOVE_RUST_ENGINE", "1")
+    monkeypatch.setenv("DICKMOVE_RUST_IMPORTER", "1")
+    rs_mg = market.market_gaps(times, 60_000)
+    rs_fc = market.friday_close(times, 60_000)
+    rs_rl = market.rollover(times, 60_000)
+
+    _assert_close(rs_mg, py_mg, "market_gaps")
+    _assert_close(rs_fc, py_fc, "friday_close")
+    _assert_close(rs_rl, py_rl, "rollover")
+
 
 
 

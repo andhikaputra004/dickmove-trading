@@ -2,6 +2,8 @@
 import numpy as np
 import pandas as pd
 
+from . import rust_bridge
+
 MINUTE = 60_000
 HOUR = 3_600_000
 NY = "America/New_York"
@@ -32,6 +34,11 @@ def _offset_hours(actual: np.ndarray, expected: np.ndarray) -> int:
 
 def friday_close(times, step=None):
     """Median end of the last bar before each weekend vs 17:00 New York (UTC). None without a full weekend."""
+    native = rust_bridge.get_native("importer")
+    if native is not None:
+        return native.market_friday_close(
+            np.ascontiguousarray(times, dtype=np.int64), None if step is None else int(step)
+        )
     times = np.asarray(times, dtype="int64")
     step = step or _step(times)
     if len(times) < 2:
@@ -52,6 +59,11 @@ def friday_close(times, step=None):
 
 def rollover(times, step=None):
     """Most common daily break (Mon-Thu, 2-120 min) as a UTC hour, with its New York offset. None if the feed has none."""
+    native = rust_bridge.get_native("importer")
+    if native is not None:
+        return native.market_rollover(
+            np.ascontiguousarray(times, dtype=np.int64), None if step is None else int(step)
+        )
     times = np.asarray(times, dtype="int64")
     step = step or _step(times)
     if len(times) < 2:
@@ -77,6 +89,11 @@ def rollover(times, step=None):
 
 def market_gaps(times, step=None) -> dict:
     """Split gaps into scheduled (weekend, daily rollover), feed outages (>= 60 min) and minor holes."""
+    native = rust_bridge.get_native("importer")
+    if native is not None:
+        return native.market_gaps_rs(
+            np.ascontiguousarray(times, dtype=np.int64), None if step is None else int(step)
+        )
     times = np.asarray(times, dtype="int64")
     step = step or _step(times)
     empty = {"count": 0, "minutes": 0}
@@ -111,6 +128,16 @@ def market_gaps(times, step=None) -> dict:
 
 def bad_ticks(bars: pd.DataFrame) -> list:
     """M1 bars with a huge range that closed back at the open on thin volume, between calm neighbours."""
+    native = rust_bridge.get_native("importer")
+    if native is not None:
+        return native.market_bad_ticks(
+            np.ascontiguousarray(bars["time"].to_numpy(), dtype=np.int64),
+            np.ascontiguousarray(bars["open"].to_numpy(), dtype=np.float64),
+            np.ascontiguousarray(bars["high"].to_numpy(), dtype=np.float64),
+            np.ascontiguousarray(bars["low"].to_numpy(), dtype=np.float64),
+            np.ascontiguousarray(bars["close"].to_numpy(), dtype=np.float64),
+            np.ascontiguousarray(bars["volume"].to_numpy(), dtype=np.float64),
+        )
     o = bars["open"].to_numpy()
     h, l, c = bars["high"].to_numpy(), bars["low"].to_numpy(), bars["close"].to_numpy()
     volume = bars["volume"].to_numpy()
