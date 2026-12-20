@@ -17,7 +17,7 @@ from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel, Field, field_validator, model_validator
 from starlette.middleware.trustedhost import TrustedHostMiddleware
 
-from . import capture, diagnosis, entry_exit, export, importer, portfolio_xray, replay_sl, scripts, snapshot, validation
+from . import capture, diagnosis, entry_exit, experiments, export, findings, importer, portfolio_xray, replay_sl, scripts, snapshot, validation
 from .jobs import JobManager
 from .aggregate import TIMEFRAMES, BadRequest, check_day, to_candles, truncated
 from .backtest import DEFAULT_CONFIG, TEXT_CONFIG
@@ -87,6 +87,7 @@ class BacktestRequest(BaseModel):
     split: float = Field(0.7, ge=0.1, le=0.9)
     research_mode: Literal["explore", "strict", "locked"] = "explore"  # strict: study_id needed; locked: run once
     study_id: Optional[str] = Field(None, min_length=1, max_length=64, pattern=r"^[A-Za-z0-9._-]+$")
+    overlay: Optional[dict] = None  # experiments only: {"dimension", "values"} entries to block (see overlay.py)
 
 
 class CostSensitivityRequest(BaseModel):
@@ -209,15 +210,23 @@ class EntryVariantsRequest(BaseModel):
     max_trades: int = Field(entry_exit.MAX_TRADES, ge=1, le=2000)
 
 
+class ExperimentRequest(BaseModel):
+    run_id: str
+    change: Any  # exactly one change; validated (and refused with a reason) by experiments.validate_change
+    seed: int = Field(42, ge=0, le=2 ** 32 - 1)
+    finding_id: Optional[str] = Field(None, max_length=200)
+    hypothesis: Optional[str] = Field(None, max_length=1000)
+
+
 class JobRequest(BaseModel):
-    kind: Literal["backtest", "walk-forward", "sweep", "cost-sensitivity", "multi-timeframe", "entry-variants"]
+    kind: Literal["backtest", "walk-forward", "sweep", "cost-sensitivity", "multi-timeframe", "entry-variants", "experiment"]
     request: dict
 
     @model_validator(mode="after")
     def valid_body(self):
         models = {"backtest": BacktestRequest, "walk-forward": WalkForwardRequest, "sweep": SweepRequest,
                   "cost-sensitivity": CostSensitivityRequest, "multi-timeframe": MultiTimeframeRequest,
-                  "entry-variants": EntryVariantsRequest}
+                  "entry-variants": EntryVariantsRequest, "experiment": ExperimentRequest}
         models[self.kind].model_validate(self.request)  # a malformed body is refused at once, not as a failed job
         return self
 
@@ -800,6 +809,88 @@ def create_app(data_dir, strategies_dir, indicators_dir, script_timeout: float =
         """What a later or better-priced entry would have done, simulated by the engine; the run is not changed."""
         return do_entry_variants(EntryVariantsRequest(run_id=run_id, max_trades=body.max_trades), NO_CONTROL)
 
+    def experimental(run_id: str) -> dict:
+        if not experiments.enabled():
+            raise NotFound("Temuan dan eksperimen dimatikan (DICKMOVE_DIAG_EXPERIMENTS=0).")
+        run = exportable(run_id)
+        if capture.summary(run)["legacy"]:
+            raise HTTPException(409, "Run ini dibuat sebelum data capture ada: jalankan ulang backtest.")
+        return run
+
+    @app.get("/api/runs/{run_id}/findings")
+    def run_findings(run_id: str, seed: int = 42):
+        """Rule based findings with evidence, sample size, uncertainty and a hypothesis; weak evidence gets no recommendation."""
+        run = experimental(run_id)
+        base = store.base(run["dataset_id"])
+        try:
+            report = diagnosis.diagnose(run, base)
+        except diagnosis.DatasetChanged as error:
+            raise HTTPException(409, str(error))
+        return validation.finite_safe(findings.build(
+            run, report, replay_sl.replay(run, base), entry_exit.efficiency(run["trades"]), entry_exit.cost_bridge(run), seed))
+
+    def do_experiment(request, ctl):
+        """One change against the baseline run, same data, range and costs. Every attempt is logged, failed ones included."""
+        base_run = experimental(request.run_id)
+        shot = base_run.get("snapshot")
+        record = {"run_id": request.run_id, "finding_id": request.finding_id, "hypothesis": request.hypothesis,
+                  "seed": request.seed, "change": request.change, "status": None, "error": None, "comparison": None,
+                  "baseline_run_id": request.run_id, "variant_run_id": None, "strategy": None, "dataset": None,
+                  "config": None, "params": None, "request": None, "engine_version": base_run.get("engine_version")}
+        if not shot:
+            raise BadRequest("Run ini tidak punya snapshot yang bisa dipakai sebagai baseline.")
+        record.update(strategy=shot["strategy"], dataset=shot["dataset"], config=shot["config"], request=shot["request"])
+        try:
+            change = experiments.validate_change(request.change, base_run.get("params") or {})
+        except experiments.ChangeRejected as error:
+            store.add_experiment(dict(record, status="rejected", error=str(error)))
+            raise HTTPException(400, str(error))
+        path = scripts.find(folders["strategies"], shot["strategy"]["name"])
+        try:
+            snapshot.verify(shot, path, store.candle_path(shot["dataset"]["id"]))
+        except snapshot.SnapshotMismatch as error:
+            raise HTTPException(409, str(error))
+        ctl.check()
+        asked = dict(shot["request"])
+        asked.pop("overlay", None)
+        params = dict(asked["params"])
+        overlay_spec = None
+        if change["type"] == "param":
+            params[change["name"]] = change["value"]
+        else:
+            overlay_spec = {"dimension": change["dimension"], "values": change["values"]}
+        asked["params"] = params
+        record.update(params=params, change=change)
+        try:
+            variant_request = BacktestRequest(dataset_id=shot["dataset"]["id"], strategy=shot["strategy"]["name"],
+                                              config=shot["config"], overlay=overlay_spec, **asked)
+            variant = run_backtest(variant_request, path, ctl)
+        except (BadRequest, HTTPException) as error:
+            if isinstance(error, HTTPException) and error.status_code == 409:
+                raise
+            message = str(getattr(error, "detail", error))
+            return validation.finite_safe(store.add_experiment(dict(record, status="failed", error=message)))
+        record.update(variant_run_id=variant["id"])
+        comparison = experiments.compare(base_run, variant, request.seed)
+        status = "no_signals" if comparison["no_signals"] else "succeeded"
+        return validation.finite_safe(store.add_experiment(dict(record, status=status, comparison=comparison)))
+
+    @app.post("/api/experiments")
+    def create_experiment(request: ExperimentRequest):
+        return do_experiment(request, NO_CONTROL)
+
+    @app.get("/api/experiments")
+    def list_experiments():
+        if not experiments.enabled():
+            raise NotFound("Temuan dan eksperimen dimatikan (DICKMOVE_DIAG_EXPERIMENTS=0).")
+        return store.experiments()
+
+    @app.get("/api/experiments/{experiment_id}")
+    def get_experiment(experiment_id: str):
+        if not experiments.enabled():
+            raise NotFound("Temuan dan eksperimen dimatikan (DICKMOVE_DIAG_EXPERIMENTS=0).")
+        return store.experiment(experiment_id)
+
     @app.get("/api/runs/{run_id}/trades.csv")
     def trades_csv(run_id: str):
         """Every trade of the run (no row cap), with swap, commission and the close reason."""
@@ -822,10 +913,10 @@ def create_app(data_dir, strategies_dir, indicators_dir, script_timeout: float =
 
     runners.update({"backtest": do_backtest, "walk-forward": do_walk_forward, "sweep": do_sweep,
                     "cost-sensitivity": do_cost_sensitivity, "multi-timeframe": do_multi_timeframe,
-                    "entry-variants": do_entry_variants})
+                    "entry-variants": do_entry_variants, "experiment": do_experiment})
     job_models = {"backtest": BacktestRequest, "walk-forward": WalkForwardRequest, "sweep": SweepRequest,
                   "cost-sensitivity": CostSensitivityRequest, "multi-timeframe": MultiTimeframeRequest,
-                  "entry-variants": EntryVariantsRequest}
+                  "entry-variants": EntryVariantsRequest, "experiment": ExperimentRequest}
 
     @app.post("/api/jobs", status_code=202)
     def create_job(request: JobRequest):

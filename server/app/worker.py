@@ -9,6 +9,7 @@ import pandas as pd
 
 from .aggregate import FIELDS, aggregate, truncated
 from .backtest import run_backtest
+from .overlay import wrap
 
 WARMUP = 1000
 
@@ -54,7 +55,10 @@ def perform(job):
         bars = {key: value[low:high] for key, value in full.items()}
         stop = int(full["first"][high]) if high < len(times) else len(base["time"])
         sliced = {field: base[field][:stop] for field in FIELDS}
-        result = run_backtest(sliced, bars, required(module, "on_bar"), params, job["config"],
+        on_bar = required(module, "on_bar")
+        if job.get("overlay"):
+            on_bar = wrap(on_bar, job["overlay"], day)
+        result = run_backtest(sliced, bars, on_bar, params, job["config"],
                               job.get("symbol", ""), timeframe, day)
         result.update(params=params, start=int(bars["time"][0]), end=int(bars["time"][-1]), candles=high - low,
                       last=int(sliced["time"][-1]), part=job.get("part"),

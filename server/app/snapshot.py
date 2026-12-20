@@ -23,12 +23,15 @@ def file_sha256(path) -> str:
 
 def build(request, strategy_path, dataset_path) -> dict:
     """`request` is a BacktestRequest; the range is the one asked for, not the effective one."""
+    asked = {key: getattr(request, key) for key in REQUEST_FIELDS}
+    if getattr(request, "overlay", None):  # only experiments carry one, so older snapshots (and trial keys) stay as they were
+        asked["overlay"] = request.overlay
     return {
         "research_mode": request.research_mode,
         "study_id": request.study_id,
         "strategy": {"name": request.strategy, "sha256": file_sha256(strategy_path)},
         "dataset": {"id": request.dataset_id, "sha256": file_sha256(dataset_path)},
-        "request": {key: getattr(request, key) for key in REQUEST_FIELDS},
+        "request": asked,
         "config": dict(request.config),
     }
 

@@ -124,7 +124,7 @@ export interface MultiTimeframeResult {
   failed: number
   rows: MultiTimeframeRow[]
 }
-export type JobKind = 'backtest' | 'walk-forward' | 'sweep' | 'cost-sensitivity' | 'multi-timeframe' | 'entry-variants'
+export type JobKind = 'backtest' | 'walk-forward' | 'sweep' | 'cost-sensitivity' | 'multi-timeframe' | 'entry-variants' | 'experiment'
 export interface Job {
   id: string; kind: JobKind; status: 'queued' | 'running' | 'succeeded' | 'failed' | 'cancelled'
   progress: { done: number; total: number; message: string }; cancel_requested: boolean
@@ -175,6 +175,23 @@ export interface EntryVariants {
   version: number; run_id: string; trades_considered: number; trades_total: number; limited: boolean
   unsupported: { trade_id: number; reason: string }[]; definition: string
   variants: { name: string; kind: string; summary: VariantSummary; cases: { trade_id: number; status: string; pnl: number | null; original_pnl: number }[] }[]
+}
+export interface ExperimentChange { type: 'param' | 'exclude'; name?: string; value?: number; dimension?: string; values?: (string | number)[] }
+export interface Finding {
+  id: string; rule: string; title: string; statement: string; sample_size: number; strength: 'strong' | 'weak'
+  evidence: { trade_ids: number[]; trade_count: number; metrics: Record<string, number | null> }
+  uncertainty: { method: string; level: number; low: number | null; high: number | null; note: string | null }
+  hypothesis: { text: string; experiment: ExperimentChange | null; note: string | null }
+  recommendation: string | null; withheld_reason: string | null
+}
+export interface Findings { version: number; run_id: string; seed: number; trades: number; findings: Finding[]; note: string }
+export interface ExperimentRecord {
+  id: string; created: number; run_id: string; finding_id: string | null; hypothesis: string | null; seed: number
+  change: ExperimentChange | unknown; status: 'succeeded' | 'failed' | 'rejected' | 'no_signals'; error: string | null
+  baseline_run_id: string; variant_run_id: string | null; strategy: { name: string; sha256: string } | null; dataset: { id: string; sha256: string } | null
+  comparison: null | { verdict: 'better' | 'worse' | 'inconclusive' | 'insufficient_evidence'; reason: string | null
+    baseline: { trades: number; expectancy: number | null }; variant: { trades: number; expectancy: number | null }
+    delta: Record<string, number | null>; ci_expectancy_delta: { low: number; high: number; level: number } | null }
 }
 export interface RunSummary {
   kind?: string
@@ -244,6 +261,8 @@ export const api = {
   exportUrl: (id: string, file: 'trades.csv' | 'equity.csv' | 'export.json' | 'report.html') => `/api/runs/${id}/${file}`,
   diagnosis: (id: string, params: { htf?: string; min_sample?: number } = {}) => request<Diagnosis>(`/runs/${id}/diagnosis?${query(params)}`),
   entryExit: (id: string, stress = false) => request<EntryExit>(`/runs/${id}/entry-exit?${query({ stress: stress || undefined })}`),
+  findings: (id: string, seed = 42) => request<Findings>(`/runs/${id}/findings?seed=${seed}`),
+  experiments: () => request<ExperimentRecord[]>('/experiments'),
   replaySl: (id: string, params: { n?: number; include_trail?: boolean }) => request<ReplaySl>(`/runs/${id}/replay-sl?${query(params)}`),
   replaySlCsvUrl: (id: string, n: number) => `/api/runs/${id}/replay-sl.csv?n=${n}`,
   diagnosisCsvUrl: (id: string) => `/api/runs/${id}/diagnosis.csv`,
