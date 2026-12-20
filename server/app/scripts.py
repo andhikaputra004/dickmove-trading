@@ -17,10 +17,48 @@ SERVER_DIR = Path(__file__).resolve().parents[1]
 NAME = re.compile(r"^[A-Za-z0-9_]+$")
 
 
+def _negative(node) -> bool:
+    if isinstance(node, ast.UnaryOp) and isinstance(node.op, ast.USub):
+        return isinstance(node.operand, ast.Constant) and isinstance(node.operand.value, (int, float)) \
+            and node.operand.value > 0
+    return isinstance(node, ast.Constant) and isinstance(node.value, (int, float)) \
+        and not isinstance(node.value, bool) and node.value < 0
+
+
+def lookahead_warnings(tree) -> list:
+    """Light static hints (not proof) for code that can peek at the future or at engine internals."""
+    names = {"ctx"}
+    for node in ast.walk(tree):
+        if isinstance(node, ast.FunctionDef) and node.name == "on_bar" and node.args.args:
+            names.add(node.args.args[0].arg)
+    found = []
+    for node in ast.walk(tree):
+        if isinstance(node, ast.Attribute) and node.attr.startswith("_") and not node.attr.startswith("__") \
+                and isinstance(node.value, ast.Name) and node.value.id in names:
+            found.append({"line": node.lineno, "code": "private_ctx",
+                          "message": "Akses atribut privat %s.%s: bukan bagian API strategi dan bisa membocorkan "
+                                     "keadaan engine." % (node.value.id, node.attr)})
+        elif isinstance(node, ast.Call) and isinstance(node.func, ast.Attribute) and node.func.attr == "shift":
+            argument = node.args[0] if node.args else next((k.value for k in node.keywords if k.arg == "periods"), None)
+            if argument is not None and _negative(argument):
+                found.append({"line": node.lineno, "code": "negative_shift",
+                              "message": "shift(-k) membaca bar masa depan (look-ahead); gunakan shift positif."})
+    return sorted(found, key=lambda item: (item["line"], item["code"]))
+
+
+def check_source(source: str) -> dict:
+    try:
+        tree = ast.parse(source)
+    except SyntaxError as error:
+        return {"ok": False, "error": "Baris %s: %s" % (error.lineno, error.msg), "warnings": []}
+    return {"ok": True, "error": None, "warnings": lookahead_warnings(tree)}
+
+
 def describe(path: Path) -> dict:
-    info = {"name": path.stem, "params": {}, "pane": "main", "error": None}
+    info = {"name": path.stem, "params": {}, "pane": "main", "error": None, "warnings": []}
     try:
         tree = ast.parse(path.read_text(encoding="utf-8"))
+        info["warnings"] = lookahead_warnings(tree)
         for node in tree.body:
             if isinstance(node, ast.Assign) and len(node.targets) == 1 and isinstance(node.targets[0], ast.Name):
                 if node.targets[0].id == "PARAMS":

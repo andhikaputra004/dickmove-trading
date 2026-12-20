@@ -16,6 +16,9 @@ SCHEMA = """
 CREATE TABLE IF NOT EXISTS datasets (id TEXT PRIMARY KEY, symbol TEXT, created REAL, info TEXT);
 CREATE TABLE IF NOT EXISTS drawings (symbol TEXT PRIMARY KEY, items TEXT);
 CREATE TABLE IF NOT EXISTS runs (id TEXT PRIMARY KEY, created REAL, summary TEXT, result TEXT);
+CREATE TABLE IF NOT EXISTS trials (study_id TEXT, trial_key TEXT, run_id TEXT, PRIMARY KEY (study_id, trial_key));
+CREATE TABLE IF NOT EXISTS locks (strategy_sha256 TEXT, dataset_sha256 TEXT, start INTEGER, "end" INTEGER, run_id TEXT);
+CREATE UNIQUE INDEX IF NOT EXISTS locks_key ON locks (strategy_sha256, dataset_sha256, IFNULL(start, -1), IFNULL("end", -1));
 """
 CACHE_SIZE = 12
 
@@ -138,6 +141,40 @@ class Store:
             raise NotFound("Run tidak ditemukan.")
         return dict(json.loads(row[0]), **json.loads(row[1]))
 
+    # research governance
+
+    def is_locked(self, key: tuple) -> bool:
+        with self._db() as db:
+            return db.execute('SELECT 1 FROM locks WHERE strategy_sha256=? AND dataset_sha256=? '
+                              'AND IFNULL(start,-1)=IFNULL(?,-1) AND IFNULL("end",-1)=IFNULL(?,-1)',
+                              key).fetchone() is not None
+
+    def claim_lock(self, key: tuple, run_id: str) -> bool:
+        """False when the combination was already executed (also under a race)."""
+        try:
+            with self._db() as db:
+                db.execute('INSERT INTO locks VALUES (?,?,?,?,?)', key + (run_id,))
+        except sqlite3.IntegrityError:
+            return False
+        return True
+
+    def add_trial(self, study_id: str, trial_key: str, run_id: str) -> int:
+        """Record a trial (a repeat of an identical one does not count again); return the study's trial count."""
+        with self._db() as db:
+            db.execute("INSERT OR IGNORE INTO trials VALUES (?,?,?)", (study_id, trial_key, run_id))
+            return db.execute("SELECT COUNT(*) FROM trials WHERE study_id=?", (study_id,)).fetchone()[0]
+
+    def trial_count(self, study_id: str) -> int:
+        with self._db() as db:
+            return db.execute("SELECT COUNT(*) FROM trials WHERE study_id=?", (study_id,)).fetchone()[0]
+
+    def set_snapshot(self, run_id: str, snapshot: dict):
+        with self._lock, self._db() as db:
+            row = db.execute("SELECT summary FROM runs WHERE id=?", (run_id,)).fetchone()
+            if row:
+                db.execute("UPDATE runs SET summary=? WHERE id=?",
+                           (json.dumps(dict(json.loads(row[0]), snapshot=snapshot)), run_id))
+
     def set_validation(self, run_id: str, validation: dict):
         """Keep the validation result in the run's summary, next to its other metadata."""
         with self._lock, self._db() as db:
@@ -149,5 +186,5 @@ class Store:
 
     def delete_run(self, run_id: str):
         self.run(run_id)
-        with self._db() as db:
+        with self._db() as db:  # trials and locks stay: deleting a run must not hide what was tried
             db.execute("DELETE FROM runs WHERE id=?", (run_id,))

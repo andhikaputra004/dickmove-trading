@@ -11,10 +11,10 @@ import numpy as np
 from fastapi import FastAPI, File, Form, HTTPException, UploadFile
 from fastapi.responses import JSONResponse, Response
 from fastapi.staticfiles import StaticFiles
-from pydantic import BaseModel, Field
+from pydantic import BaseModel, Field, field_validator
 from starlette.middleware.trustedhost import TrustedHostMiddleware
 
-from . import importer, scripts, validation
+from . import importer, scripts, snapshot, validation
 from .aggregate import BadRequest, to_candles, truncated
 from .backtest import DEFAULT_CONFIG, TEXT_CONFIG
 from .storage import NotFound, Store
@@ -22,6 +22,21 @@ from .storage import NotFound, Store
 LOOPBACK = ["127.0.0.1", "localhost", "testserver"]
 DAY_TZ = "America/New_York"
 DAY_HOUR = 17
+COST_KEYS = ("spread", "slippage", "commission")
+
+
+def break_even(points):
+    """Cost multiplier where net profit crosses zero: linear between replayed points, extrapolated past the last."""
+    points = sorted(points)
+    if len(points) < 2 or points[0][1] <= 0:
+        return 0.0 if points and points[0][1] <= 0 else None
+    for (x0, y0), (x1, y1) in zip(points, points[1:]):
+        if y1 <= 0 < y0:
+            return float(x0 + (x1 - x0) * y0 / (y0 - y1))
+    (x0, y0), (x1, y1) = points[-2:]
+    return float(x1 + y1 * (x1 - x0) / (y0 - y1)) if y1 > 0 and y0 > y1 else None
+
+
 SIGNED_CONFIG = ("swap_long", "swap_short")  # a swap can be a credit or a cost
 
 
@@ -65,10 +80,31 @@ class BacktestRequest(BaseModel):
     day_hour: int = DAY_HOUR
     part: Optional[Literal["train", "test"]] = None  # first or last part of the range, for out of sample checks
     split: float = Field(0.7, ge=0.1, le=0.9)
+    research_mode: Literal["explore", "strict", "locked"] = "explore"  # strict: study_id needed; locked: run once
+    study_id: Optional[str] = Field(None, min_length=1, max_length=64, pattern=r"^[A-Za-z0-9._-]+$")
+
+
+class CostSensitivityRequest(BaseModel):
+    run_id: str
+    multipliers: List[float] = Field([0, 1, 1.5, 2], min_length=1, max_length=12)
+    swap_toggle: bool = True  # also replay every multiplier with swap switched off
+
+    @field_validator("multipliers")
+    @classmethod
+    def non_negative(cls, values):
+        if any(v < 0 or v > 100 for v in values):
+            raise ValueError("Pengali biaya harus antara 0 dan 100.")
+        return values
+
+
+class CheckRequest(BaseModel):
+    source: Optional[str] = None
+    name: Optional[str] = None
 
 
 class ValidateRequest(BaseModel):
-    n_trials: int = Field(1, ge=1, le=1_000_000)  # strategies/parameter sets tried before this one (for the DSR)
+    # strategies/parameter sets tried before this one (for the DSR); omitted = the run's study trial count, else 1
+    n_trials: Optional[int] = Field(None, ge=1, le=1_000_000)
     n_simulations: int = Field(1000, ge=1, le=5000)
     n_bootstrap: int = Field(1000, ge=1, le=5000)
     seed: int = 42
@@ -217,12 +253,28 @@ def create_app(data_dir, strategies_dir, indicators_dir, script_timeout: float =
         path = scripts.find(folders["indicators"], name)
         return scripts.execute(job("indicator", path, request), script_timeout)
 
+    @app.post("/api/strategies/check")
+    def check_strategy(request: CheckRequest):
+        """Syntax check plus light look-ahead warnings (private ctx access, negative shift)."""
+        if request.source is not None:
+            return scripts.check_source(request.source)
+        if request.name is None:
+            raise HTTPException(400, "Isi source atau name.")
+        path = scripts.find(folders["strategies"], request.name)
+        return scripts.check_source(path.read_text(encoding="utf-8"))
+
     @app.post("/api/backtests")
     def backtest(request: BacktestRequest):
         path = scripts.find(folders["strategies"], request.strategy)
         bad = [key for key, value in request.config.items() if invalid_setting(key, value)]
         if bad:
             raise HTTPException(400, "Pengaturan tidak valid: %s" % ", ".join(bad))
+        if request.research_mode == "strict" and not request.study_id:
+            raise HTTPException(400, "Mode strict wajib memakai study_id.")
+        store.candles(request.dataset_id, request.timeframe, request.day_tz, request.day_hour)  # validates
+        shot = snapshot.build(request, path, store.candle_path(request.dataset_id))
+        if request.research_mode == "locked" and store.is_locked(snapshot.lock_key(shot)):
+            raise HTTPException(409, "Mode locked: kombinasi strategi, dataset dan rentang ini sudah pernah dijalankan.")
         result = scripts.execute(job("backtest", path, request), script_timeout)
         symbol = store.dataset(request.dataset_id)["symbol"]
         summary = {"strategy": request.strategy, "symbol": symbol, "dataset_id": request.dataset_id,
@@ -230,8 +282,47 @@ def create_app(data_dir, strategies_dir, indicators_dir, script_timeout: float =
                    "part": request.part, "split": request.split}
         for key in ("params", "config", "start", "end", "metrics"):
             summary[key] = result[key]
-        run_id = store.add_run(summary, result)
+        run_id = store.add_run(dict(summary, snapshot=shot), result)
+        if request.research_mode == "locked" and not store.claim_lock(snapshot.lock_key(shot), run_id):
+            store.delete_run(run_id)  # lost a race with an identical locked run
+            raise HTTPException(409, "Mode locked: kombinasi strategi, dataset dan rentang ini sudah pernah dijalankan.")
+        if request.study_id:
+            shot["trial_count"] = store.add_trial(request.study_id, snapshot.trial_key(shot), run_id)
+            store.set_snapshot(run_id, shot)
         return store.run(run_id)
+
+    @app.post("/api/research/cost-sensitivity")
+    def cost_sensitivity(request: CostSensitivityRequest):
+        """Replay a stored run with its costs scaled (and swap on/off). Refuses if strategy or dataset changed."""
+        run = store.run(request.run_id)
+        shot = run.get("snapshot")
+        if not shot or run.get("kind") == "walk-forward":
+            raise BadRequest("Run ini tidak punya snapshot yang bisa di-replay (jalankan ulang backtest biasa).")
+        path = scripts.find(folders["strategies"], shot["strategy"]["name"])
+        try:
+            snapshot.verify(shot, path, store.candle_path(shot["dataset"]["id"]))
+        except snapshot.SnapshotMismatch as error:
+            raise HTTPException(409, str(error))
+        base_config = dict(run["config"])
+        has_swap = bool(base_config.get("swap_long") or base_config.get("swap_short"))
+        scenarios = []
+        for swap in ([True, False] if request.swap_toggle and has_swap else [True]):
+            for multiplier in request.multipliers:
+                config = dict(base_config)
+                for key in COST_KEYS:
+                    config[key] = base_config[key] * multiplier
+                if not swap:
+                    config.update(swap_long=0.0, swap_short=0.0)
+                replay = BacktestRequest(dataset_id=shot["dataset"]["id"], strategy=shot["strategy"]["name"],
+                                         config=config, **shot["request"])
+                result = scripts.execute(job("backtest", path, replay), script_timeout)
+                scenarios.append({"multiplier": multiplier, "swap": swap, "metrics": result["metrics"],
+                                  "stop_outs": len(result.get("stop_outs", []))})
+        costs = {key: base_config[key] for key in COST_KEYS}
+        main_line = [(s["multiplier"], s["metrics"]["net_profit"]) for s in scenarios if s["swap"]]
+        return validation.finite_safe({
+            "run_id": request.run_id, "costs": costs, "scenarios": scenarios,
+            "break_even_multiplier": break_even(main_line) if any(costs.values()) else None})
 
     @app.post("/api/runs/{run_id}/validate")
     def validate_run(run_id: str, request: ValidateRequest = ValidateRequest()):
@@ -250,14 +341,21 @@ def create_app(data_dir, strategies_dir, indicators_dir, script_timeout: float =
             except ValueError as error:
                 return {"error": str(error)}
 
+        study = (run.get("snapshot") or {}).get("study_id")
+        if request.n_trials is not None:
+            n_trials, source = request.n_trials, "request"
+        elif study and store.trial_count(study):
+            n_trials, source = store.trial_count(study), "study"
+        else:
+            n_trials, source = 1, "default"
         result = validation.finite_safe({
-            "n_trials": request.n_trials, "seed": request.seed, "daily_observations": len(returns),
+            "n_trials": n_trials, "n_trials_source": source, "seed": request.seed, "daily_observations": len(returns),
             "monte_carlo": section(lambda: validation.monte_carlo_permutation(
                 [t["pnl"] for t in run["trades"]], capital, request.n_simulations, request.seed)),
             "bootstrap": section(lambda: validation.bootstrap_sharpe_ci(
                 validation.daily_equity(times, equity, capital), request.n_bootstrap, seed=request.seed)),
             "psr": validation.probabilistic_sharpe_ratio(returns),
-            "dsr": validation.deflated_sharpe_ratio(returns, request.n_trials),
+            "dsr": validation.deflated_sharpe_ratio(returns, n_trials),
         })
         store.set_validation(run_id, result)
         return result
