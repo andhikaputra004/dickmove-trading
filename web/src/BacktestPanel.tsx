@@ -2,6 +2,7 @@ import { useEffect, useState } from 'react'
 import { api, type Dataset, type Day, type Metrics, type MultiTimeframeResult, type Run, type RunSummary, type ScriptInfo, type SweepResult, type Trade, type WalkForwardRun } from './api'
 import { formatNumber, formatPrice, formatTime, parseUtc } from './format'
 import { CompareRuns } from './CompareRuns'
+import { DiagnosisPanel } from './DiagnosisPanel'
 import { ExportLinks } from './ExportLinks'
 import { MultiTimeframePanel, MultiTimeframeView } from './MultiTimeframe'
 import { OrdersPanel } from './OrdersPanel'
@@ -216,8 +217,14 @@ export function BacktestPanel({ dataset, timeframe, day, run, onRun, onJump, onS
 
 function Result({ run, onJump, onSimulate }: { run: Run } & Pick<Props, 'onJump' | 'onSimulate'>) {
   const stats = figures(run.metrics)
+  const [tab, setTab] = useState<'hasil' | 'diagnosis'>('hasil')
   return (
     <>
+      <div role="tablist" aria-label="Hasil backtest" className="exports">
+        <Button role="tab" aria-selected={tab === 'hasil'} size="extra-small" variant={tab === 'hasil' ? 'primary' : 'secondary'} onClick={() => setTab('hasil')}>Hasil</Button>
+        <Button role="tab" aria-selected={tab === 'diagnosis'} size="extra-small" variant={tab === 'diagnosis' ? 'primary' : 'secondary'} onClick={() => setTab('diagnosis')}>Diagnosis</Button>
+      </div>
+      {tab === 'diagnosis' ? <DiagnosisPanel key={run.id} runId={run.id} trades={run.trades} onJump={(time) => onJump(run, time)} /> : <>
       <Button variant="primary" onClick={() => onSimulate(run)} title="Putar run ini di chart, candle demi candle">Putar simulasi</Button>
       <ExportLinks runId={run.id} />
       <p><b className="badge" data-testid="engine-badge">{engineBadge(run)}</b>
@@ -243,6 +250,7 @@ function Result({ run, onJump, onSimulate }: { run: Run } & Pick<Props, 'onJump'
       <details open><summary>Log {LOG_ROWS} trade pertama</summary><FirstTrades run={run} onJump={onJump} /></details>
       <h4>Semua trade (terbaru dulu)</h4>
       <TradeTable trades={run.trades} onJump={(time) => onJump(run, time)} />
+      </>}
     </>
   )
 }

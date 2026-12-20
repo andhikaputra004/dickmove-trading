@@ -17,7 +17,7 @@ from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel, Field, field_validator, model_validator
 from starlette.middleware.trustedhost import TrustedHostMiddleware
 
-from . import export, importer, portfolio_xray, scripts, snapshot, validation
+from . import capture, diagnosis, export, importer, portfolio_xray, scripts, snapshot, validation
 from .jobs import JobManager
 from .aggregate import TIMEFRAMES, BadRequest, check_day, to_candles, truncated
 from .backtest import DEFAULT_CONFIG, TEXT_CONFIG
@@ -712,6 +712,30 @@ def create_app(data_dir, strategies_dir, indicators_dir, script_timeout: float =
     def download(body: str, media_type: str, name: str, ext: str, run_id: str, **headers):
         return Response(body, media_type=media_type, headers={
             "Content-Disposition": 'attachment; filename="%s-%s.%s"' % (name, run_id, ext), **headers})
+
+    def diagnosable(run_id: str, htf: Optional[str], min_sample: int):
+        if not diagnosis.tab_enabled():
+            raise NotFound("Fitur Diagnosis dimatikan (DICKMOVE_DIAG_TAB=0).")
+        run = exportable(run_id)
+        if capture.summary(run)["legacy"]:
+            raise HTTPException(409, "Run ini dibuat sebelum data capture ada (tanpa ID, risiko awal, MFE/MAE): "
+                                     "jalankan ulang backtest untuk memakai Diagnosis.")
+        if htf is not None and htf not in TIMEFRAMES:
+            raise BadRequest("Timeframe HTF tidak dikenal: %s" % htf)
+        try:
+            return diagnosis.diagnose(run, store.base(run["dataset_id"]), htf, min_sample)
+        except diagnosis.DatasetChanged as error:
+            raise HTTPException(409, str(error))
+
+    @app.get("/api/runs/{run_id}/diagnosis")
+    def run_diagnosis(run_id: str, htf: Optional[str] = None, min_sample: int = diagnosis.MIN_SAMPLE):
+        """Trades of one run grouped by session, weekday, hour, direction, regime, volatility and HTF trend at entry."""
+        return diagnosable(run_id, htf, min_sample)
+
+    @app.get("/api/runs/{run_id}/diagnosis.csv")
+    def run_diagnosis_csv(run_id: str, htf: Optional[str] = None, min_sample: int = diagnosis.MIN_SAMPLE):
+        report = diagnosable(run_id, htf, min_sample)
+        return download(export._csv(diagnosis.CSV_COLUMNS, diagnosis.csv_rows(report)), "text/csv", "diagnosis", "csv", run_id)
 
     @app.get("/api/runs/{run_id}/trades.csv")
     def trades_csv(run_id: str):

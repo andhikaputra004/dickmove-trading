@@ -27,6 +27,8 @@ export interface IndicatorResult { timestamps: number[]; series: Record<string, 
 export interface Trade {
   side: 'long' | 'short'; lots: number; entry_time: number; entry_price: number; exit_time: number; exit_price: number
   reason: string; pnl: number; sl: number | null; tp: number | null
+  /** capture fields (runs made with the DIAGNOSIS capture only) */
+  id?: number; flags?: string[]; risk_money?: number | null; mfe_r?: number | null; mae_r?: number | null; costs_total?: number
   /** swap booked on this trade (account currency); absent in runs made before swap existed */
   swap?: number; commission?: number
   /** absent in runs made before stops could move */
@@ -128,6 +130,16 @@ export interface Job {
   progress: { done: number; total: number; message: string }; cancel_requested: boolean
   error: { status: number; message: string } | null
 }
+export interface DiagnosisGroup {
+  key: string | number; n: number; wins: number; win_rate: number | null; avg_r: number | null; n_r: number; n_without_r: number
+  profit_factor: number | null; net_pnl: number; small_sample: boolean; trade_ids: number[]; overlap?: boolean
+}
+export interface Diagnosis {
+  version: number; run_id: string; trades: number; empty: boolean; min_sample: number; htf: string
+  definitions: Record<string, string>; warnings: string[]
+  dimensions: Record<string, { exclusive: boolean; groups: DiagnosisGroup[]; reconciliation: { n_diff: number; pnl_diff: number } }>
+  reconciliation: { ok: boolean; total_n: number; total_pnl: number }
+}
 export interface RunSummary {
   kind?: string
   id: string; created: number; strategy: string; symbol: string; dataset_id: string; timeframe: string; day_tz: string; day_hour: number
@@ -141,6 +153,7 @@ export interface OrderRecord {
 }
 export interface Run extends RunSummary { trades: Trade[]; equity: { timestamp: number; equity: number; drawdown: number }[]; skipped_orders: number; fixed_lot_orders?: number; last?: number; warnings?: string[]
   orders?: OrderRecord[]
+  capture?: { version: number; legacy: boolean; trades: number; flagged: Record<string, number>; note: string }
   engine_version?: string; stop_outs?: { time: number; side: string; equity: number }[]; validation?: Validation
   snapshot?: { research_mode?: string; study_id?: string | null; trial_count?: number } }
 
@@ -193,6 +206,8 @@ export const api = {
   jobResult: <T>(id: string) => request<T>(`/jobs/${id}/result`),
   cancelJob: (id: string) => request<Job>(`/jobs/${id}/cancel`, { method: 'POST' }),
   exportUrl: (id: string, file: 'trades.csv' | 'equity.csv' | 'export.json' | 'report.html') => `/api/runs/${id}/${file}`,
+  diagnosis: (id: string, params: { htf?: string; min_sample?: number } = {}) => request<Diagnosis>(`/runs/${id}/diagnosis?${query(params)}`),
+  diagnosisCsvUrl: (id: string) => `/api/runs/${id}/diagnosis.csv`,
   walkForwardCsvUrl: (id: string) => `/api/runs/${id}/walk-forward.csv`,
   deleteRun: (id: string) => request(`/backtests/${id}`, { method: 'DELETE' }),
 }
