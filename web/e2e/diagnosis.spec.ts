@@ -98,7 +98,7 @@ test('run baru -> Diagnosis, replay SL, entry/exit, temuan, ekspor; run lama; se
 
   // 7. the old run (no capture data): marked incomplete, nothing crashes
   await page.getByRole('button', { name: /diag_e2e XAUUSD M15/ }).last().click()
-  await expect(page.getByText(/ENGINE/).first()).toBeVisible()
+  await expect(page.getByTestId('capture-badge')).toContainText('tidak lengkap')
   await page.screenshot({ path: SHOT + '09-run-lama-hasil.png', fullPage: true })
   await page.getByRole('tab', { name: 'Diagnosis' }).click()
   await expect(page.getByText(/data capture|dibuat sebelum|tidak lengkap/i).first()).toBeVisible({ timeout: 20_000 })
