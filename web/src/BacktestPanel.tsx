@@ -1,9 +1,10 @@
 import { useEffect, useState } from 'react'
-import { api, type Dataset, type Day, type Metrics, type Run, type RunSummary, type ScriptInfo, type Trade } from './api'
+import { api, type Dataset, type Day, type Metrics, type Run, type RunSummary, type ScriptInfo, type Trade, type WalkForwardRun } from './api'
 import { formatNumber, formatPrice, formatTime, parseUtc } from './format'
 import { CompareRuns } from './CompareRuns'
 import { ParamsForm } from './ParamsForm'
 import { ValidationPanel } from './ValidationPanel'
+import { WalkForwardPanel, WalkForwardView } from './WalkForward'
 import { Button, Callout, CheckBoxItem, Dropdown, Input, Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from './ui'
 
 const CONFIG: [string, string, number][] = [
@@ -67,6 +68,7 @@ export function BacktestPanel({ dataset, timeframe, day, run, onRun, onJump, onS
   const [study, setStudy] = useState('')
   const [chosen, setChosen] = useState<string[]>([])
   const [comparing, setComparing] = useState(false)
+  const [wf, setWf] = useState<WalkForwardRun | null>(null)
 
   const fail = (e: unknown) => setError((e as Error).message)
   const choose = (next: string, list = strategies) => { setName(next); setParams({ ...(list.find((s) => s.name === next)?.params ?? {}) }) }
@@ -136,6 +138,9 @@ export function BacktestPanel({ dataset, timeframe, day, run, onRun, onJump, onS
           <label>Study ID<Input size="small" aria-label="Study ID" placeholder="mis. ma-cross-2024" value={study} onChange={(e) => setStudy(e.target.value)} /></label>
           <small className="note">Study ID menghitung jumlah percobaan untuk DSR.</small>
         </details>
+        <WalkForwardPanel dataset={dataset} timeframe={timeframe} day={day} strategy={name} params={params} start={start} end={end} run={wf}
+          config={{ ...config, ...Object.fromEntries(Object.entries(margin).filter(([k]) => k !== 'stop_out_pct')), stop_out_level: margin.stop_out_pct / 100 }}
+          onRun={(r) => { setWf(r); void api.runs().then(setRuns) }} />
         <CheckBoxItem label={`Latih/uji ${SPLIT * 100}/${Math.round((1 - SPLIT) * 100)}`} checked={split} onChange={setSplit} />
         <Button variant="primary" disabled={busy || !name || (mode === 'strict' && !study.trim())} onClick={execute}>{busy ? 'Berjalan…' : 'Jalankan backtest'}</Button>
         {error && <Callout variant="danger" description={error} />}
@@ -144,6 +149,7 @@ export function BacktestPanel({ dataset, timeframe, day, run, onRun, onJump, onS
       <div className="column grow">
         {comparing && chosen.length >= MIN_COMPARE && <CompareRuns ids={chosen} onClose={() => setComparing(false)} />}
         {pair && run && pair.some((r) => r.id === run.id) && <Compare runs={pair} current={run} onRun={onRun} />}
+        {wf && <WalkForwardView run={wf} />}
         {run ? <Result run={run} onJump={onJump} onSimulate={onSimulate} /> : <p>Belum ada hasil.</p>}
       </div>
 
@@ -158,7 +164,7 @@ export function BacktestPanel({ dataset, timeframe, day, run, onRun, onJump, onS
               <TableRow key={r.id} className={run?.id === r.id ? 'active' : ''} title={`${JSON.stringify(r.params)}\n${JSON.stringify(r.config)}`}>
                 <TableCell><CheckBoxItem label={<span className="sr-only">Pilih {r.strategy} {r.symbol}</span>} checked={chosen.includes(r.id)} disabled={!chosen.includes(r.id) && chosen.length >= MAX_COMPARE}
                   onChange={(on) => setChosen(on ? [...chosen, r.id] : chosen.filter((id) => id !== r.id))} /></TableCell>
-                <TableCell><Button size="extra-small" variant="tertiary" onClick={() => api.run(r.id).then(onRun).catch(fail)}>{r.strategy} {r.symbol} {r.timeframe}{r.part ? ` · ${PARTS[r.part]}` : ''}</Button></TableCell>
+                <TableCell><Button size="extra-small" variant="tertiary" onClick={() => (r.kind === 'walk-forward' ? api.run(r.id).then((x) => setWf(x as unknown as WalkForwardRun)) : api.run(r.id).then(onRun)).catch(fail)}>{r.kind === 'walk-forward' ? 'WF · ' : ''}{r.strategy} {r.symbol} {r.timeframe}{r.part ? ` · ${PARTS[r.part]}` : ''}</Button></TableCell>
                 <TableCell>{formatNumber(r.metrics.net_profit)}</TableCell><TableCell>{formatNumber(r.metrics.profit_factor)}</TableCell><TableCell>{r.metrics.trades}</TableCell>
                 <TableCell><Button size="extra-small" variant="tertiary" aria-label="Hapus run" onClick={() => api.deleteRun(r.id).then(() => { if (run?.id === r.id) onRun(null); setChosen((c) => c.filter((id) => id !== r.id)); return reload() }).catch(fail)}>×</Button></TableCell>
               </TableRow>

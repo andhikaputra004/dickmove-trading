@@ -494,3 +494,33 @@ test('validation, cost sensitivity and run comparison from the history', async (
   await expect(page.getByTestId('overlay')).toBeVisible()
   await page.screenshot({ path: 'test-results/compare.png' })
 })
+
+test('walk-forward runs from the backtest panel, shows folds, warns on a short range and offers the CSV', async ({ page }) => {
+  await open(page, 'M1')
+  await page.getByRole('button', { name: 'Backtest', exact: true }).click()
+  await fitContract(page)
+  await chooseOption(page, 'Strategi', 'donchian')
+  await page.getByRole('button', { name: 'Semua data' }).click()
+  await page.getByText('Walk-forward', { exact: true }).click()
+  await expect(page.getByText('Belum ada hasil walk-forward.')).toBeVisible()
+
+  // error state: far too many folds for 600 bars with a huge embargo
+  await page.getByLabel('Embargo (bar)').fill('900')
+  await page.getByRole('button', { name: 'Jalankan walk-forward' }).click()
+  await expect(page.getByText('Data terlalu pendek')).toBeVisible()
+  expect(errors.splice(0).every((e) => e.includes('400'))).toBe(true) // the browser logs the 400 response
+
+  await page.getByLabel('Embargo (bar)').fill('5')
+  await page.getByLabel('Jumlah fold').fill('3')
+  const answered = page.waitForResponse((r) => r.url().endsWith('/api/backtests/walk-forward') && r.request().method() === 'POST')
+  await page.getByRole('button', { name: 'Jalankan walk-forward' }).click()
+  const body = await (await answered).json()
+  expect(body.folds).toHaveLength(3)
+  await expect(page.getByRole('table', { name: 'Hasil per fold' }).getByTestId('wf-fold-row')).toHaveCount(3)
+  await expect(page.getByTestId('wf-chart').or(page.getByTestId('wf-no-sharpe'))).toBeVisible() // a chart, or a note when no fold has a Sharpe
+  await expect(page.getByText('Kebocoran batas')).toHaveCount(0)
+  const href = await page.getByRole('link', { name: 'Unduh CSV' }).getAttribute('href')
+  const csv = await page.request.get(href!)
+  expect(csv.status()).toBe(200)
+  expect((await csv.text()).split('\n')[0]).toContain('train_sharpe')
+})

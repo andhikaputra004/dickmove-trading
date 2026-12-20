@@ -66,7 +66,22 @@ export interface XRay {
     segments: { start: number; end: number; days: number }[]; crowded_share: number; crowded_now: boolean
   }
 }
+export interface FoldMetrics {
+  trades: number | null; net_profit: number | null; win_rate: number | null; profit_factor: number | null
+  max_drawdown_percent: number | null; total_return_percent: number | null; sharpe: number | null
+}
+/** one purged walk-forward fold; ranges are [start, end) bar indices, the *_time fields are candle times */
+export interface WalkForwardFold {
+  fold: number; train_start: number; train_end: number; test_start: number; test_end: number
+  train_start_time: number; train_end_time: number; test_start_time: number; test_end_time: number
+  train: FoldMetrics; test: FoldMetrics
+}
+export interface WalkForwardRun {
+  id: string; kind: 'walk-forward'; strategy: string; symbol: string; timeframe: string; start: number; end: number
+  n_folds: number; train_ratio: number; embargo_bars: number; folds: WalkForwardFold[]; metrics: Metrics
+}
 export interface RunSummary {
+  kind?: string
   id: string; created: number; strategy: string; symbol: string; dataset_id: string; timeframe: string; day_tz: string; day_hour: number
   params: Record<string, unknown>; config: Record<string, number>; metrics: Metrics; start: number; end: number
   part?: 'train' | 'test' | null; split?: number
@@ -116,5 +131,7 @@ export const api = {
   validate: (id: string, body: object = {}) => request<Validation>(`/runs/${id}/validate`, json('POST', body)),
   costSensitivity: (runId: string) => request<CostSensitivity>('/research/cost-sensitivity', json('POST', { run_id: runId })),
   xray: (runIds: string[]) => request<XRay>('/portfolio/xray', json('POST', { run_ids: runIds })),
+  walkForward: (body: object) => request<WalkForwardRun>('/backtests/walk-forward', json('POST', body)),
+  walkForwardCsvUrl: (id: string) => `/api/runs/${id}/walk-forward.csv`,
   deleteRun: (id: string) => request(`/backtests/${id}`, { method: 'DELETE' }),
 }
