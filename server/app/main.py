@@ -17,7 +17,7 @@ from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel, Field, field_validator, model_validator
 from starlette.middleware.trustedhost import TrustedHostMiddleware
 
-from . import capture, diagnosis, export, importer, portfolio_xray, scripts, snapshot, validation
+from . import capture, diagnosis, export, importer, portfolio_xray, replay_sl, scripts, snapshot, validation
 from .jobs import JobManager
 from .aggregate import TIMEFRAMES, BadRequest, check_day, to_candles, truncated
 from .backtest import DEFAULT_CONFIG, TEXT_CONFIG
@@ -736,6 +736,27 @@ def create_app(data_dir, strategies_dir, indicators_dir, script_timeout: float =
     def run_diagnosis_csv(run_id: str, htf: Optional[str] = None, min_sample: int = diagnosis.MIN_SAMPLE):
         report = diagnosable(run_id, htf, min_sample)
         return download(export._csv(diagnosis.CSV_COLUMNS, diagnosis.csv_rows(report)), "text/csv", "diagnosis", "csv", run_id)
+
+    def replayed(run_id: str, n: int, include_trail: bool):
+        if not replay_sl.enabled():
+            raise NotFound("Replay setelah SL dimatikan (DICKMOVE_DIAG_REPLAY=0).")
+        run = exportable(run_id)
+        if capture.summary(run)["legacy"]:
+            raise HTTPException(409, "Run ini dibuat sebelum data capture ada: jalankan ulang backtest.")
+        try:
+            return replay_sl.replay(run, store.base(run["dataset_id"]), n, include_trail)
+        except ValueError as error:
+            raise BadRequest(str(error))
+
+    @app.get("/api/runs/{run_id}/replay-sl")
+    def run_replay_sl(run_id: str, n: int = replay_sl.DEFAULT_N, include_trail: bool = False):
+        """Did price reach the original target within N candles after each stop-loss? Read-only."""
+        return replayed(run_id, n, include_trail)
+
+    @app.get("/api/runs/{run_id}/replay-sl.csv")
+    def run_replay_sl_csv(run_id: str, n: int = replay_sl.DEFAULT_N, include_trail: bool = False):
+        report = replayed(run_id, n, include_trail)
+        return download(export._csv(replay_sl.CSV_COLUMNS, replay_sl.csv_rows(report)), "text/csv", "replay-sl", "csv", run_id)
 
     @app.get("/api/runs/{run_id}/trades.csv")
     def trades_csv(run_id: str):

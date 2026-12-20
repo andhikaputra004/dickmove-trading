@@ -140,6 +140,17 @@ export interface Diagnosis {
   dimensions: Record<string, { exclusive: boolean; groups: DiagnosisGroup[]; reconciliation: { n_diff: number; pnl_diff: number } }>
   reconciliation: { ok: boolean; total_n: number; total_pnl: number }
 }
+export type ReplayStatus = 'hit' | 'miss' | 'truncated' | 'no_target' | 'ambiguous_order' | 'no_risk'
+export interface ReplayCase {
+  trade_id: number; side: 'long' | 'short'; exit_time: number; status: ReplayStatus; truncated: boolean; window_minutes: number
+  target_r: number | null; minutes_to_target: number | null; max_favorable_r: number | null; max_adverse_r: number | null; final_move_r: number | null
+}
+export interface ReplaySl {
+  version: number; run_id: string; n: number; timeframe: string; include_trail: boolean; cases: ReplayCase[]
+  summary: { cases: number; by_status: Record<ReplayStatus, number>; evaluable: number; hit_rate: number | null; median_minutes_to_target: number | null
+    p25_minutes_to_target: number | null; p75_minutes_to_target: number | null; avg_max_favorable_r: number | null; small_sample: boolean }
+  definitions: Record<string, string>
+}
 export interface RunSummary {
   kind?: string
   id: string; created: number; strategy: string; symbol: string; dataset_id: string; timeframe: string; day_tz: string; day_hour: number
@@ -207,6 +218,8 @@ export const api = {
   cancelJob: (id: string) => request<Job>(`/jobs/${id}/cancel`, { method: 'POST' }),
   exportUrl: (id: string, file: 'trades.csv' | 'equity.csv' | 'export.json' | 'report.html') => `/api/runs/${id}/${file}`,
   diagnosis: (id: string, params: { htf?: string; min_sample?: number } = {}) => request<Diagnosis>(`/runs/${id}/diagnosis?${query(params)}`),
+  replaySl: (id: string, params: { n?: number; include_trail?: boolean }) => request<ReplaySl>(`/runs/${id}/replay-sl?${query(params)}`),
+  replaySlCsvUrl: (id: string, n: number) => `/api/runs/${id}/replay-sl.csv?n=${n}`,
   diagnosisCsvUrl: (id: string) => `/api/runs/${id}/diagnosis.csv`,
   walkForwardCsvUrl: (id: string) => `/api/runs/${id}/walk-forward.csv`,
   deleteRun: (id: string) => request(`/backtests/${id}`, { method: 'DELETE' }),

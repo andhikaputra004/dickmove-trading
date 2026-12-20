@@ -1,6 +1,7 @@
 import { useEffect, useState } from 'react'
 import { api, type Diagnosis, type DiagnosisGroup, type Trade } from './api'
 import { formatNumber } from './format'
+import { ReplaySlPanel } from './ReplaySlPanel'
 import { TradeTable } from './TradeTable'
 import { Button, Callout, Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from './ui'
 
@@ -70,5 +71,5 @@ export function DiagnosisPanel({ runId, trades, onJump }: { runId: string; trade
   }, [runId])
   if (error) return <Callout variant="warning" description={error} />
   if (!report) return <p className="note">Menghitung diagnosis…</p>
-  return <DiagnosisView report={report} trades={trades} onJump={onJump} runId={runId} />
+  return <><DiagnosisView report={report} trades={trades} onJump={onJump} runId={runId} /><ReplaySlPanel runId={runId} /></>
 }
