@@ -10,6 +10,7 @@ Environment variables:
   - `DICKMOVE_RUST_WORKER`
   - `DICKMOVE_RUST_DIAGNOSIS`
   - `DICKMOVE_RUST_REPLAY_SL`
+  - `DICKMOVE_RUST_ENTRY_EXIT`
 
 When `DICKMOVE_RUST_ENGINE=0`, every module is forced to Python regardless of per-module settings.
 When a module (or the global switch) is forced to `1` and `_dickmove_rs` cannot be imported, `RustEngineUnavailable`
@@ -29,6 +30,7 @@ MODULE_ENVS: Dict[str, str] = {
     "worker": "DICKMOVE_RUST_WORKER",
     "diagnosis": "DICKMOVE_RUST_DIAGNOSIS",
     "replay_sl": "DICKMOVE_RUST_REPLAY_SL",
+    "entry_exit": "DICKMOVE_RUST_ENTRY_EXIT",
 }
 
 _TRUE_VALUES = {"1", "true", "on", "yes"}

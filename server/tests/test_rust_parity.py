@@ -11,6 +11,7 @@ from app import aggregate as agg_mod
 from app import (
     backtest,
     diagnosis,
+    entry_exit,
     importer,
     instruments,
     market,
@@ -22,7 +23,7 @@ from app import (
     validation,
     worker,
 )
-from app.control import Cancelled
+from app.control import Cancelled, Control
 from diag_scenarios import COSTS, result_of, scenarios, walk
 from rust_baseline import GOLDEN, STRATEGIES_DIR, _dst_m1_bars, _load_strategy, compute_all
 
@@ -613,6 +614,58 @@ def test_diag_wave1_replay_sl_all_statuses_parity(monkeypatch):
 
     # Verify all 6 statuses were exercised in the parity test
     assert all(rs_rep["summary"]["by_status"][k] > 0 for k in ("hit", "miss", "no_risk", "no_target", "ambiguous_order"))
+
+
+# ---- RUST-DIAGNOSIS Wave 2 (KD2.1–KD2.2): entry_exit.py parity -----------------------------------------
+
+def test_diag_wave2_entry_exit_golden_scenarios_and_synthetic_parity(monkeypatch):
+    from test_diagnosis import synthetic_run
+
+    # 1. All 7 diag_scenarios (same scenarios as golden_k14.json)
+    for name, (base, timeframe, on_bar, config, symbol) in scenarios().items():
+        monkeypatch.setenv("DICKMOVE_DIAG_CAPTURE", "1")
+        res = result_of(name)
+        run = dict(res, id=name, timeframe=timeframe, symbol=symbol,
+                   last=int(base["time"][-1]), day_tz="America/New_York", day_hour=17)
+
+        monkeypatch.setenv("DICKMOVE_RUST_ENGINE", "0")
+        py_eff = entry_exit.efficiency(run["trades"])
+        py_br = entry_exit.cost_bridge(run)
+        py_tim = entry_exit.entry_timing(run, base)
+        py_var = entry_exit.entry_variants(run, base, max_trades=60)
+
+        monkeypatch.setenv("DICKMOVE_RUST_ENGINE", "1")
+        monkeypatch.setenv("DICKMOVE_RUST_ENTRY_EXIT", "1")
+        rs_eff = entry_exit.efficiency(run["trades"])
+        rs_br = entry_exit.cost_bridge(run)
+        rs_tim = entry_exit.entry_timing(run, base)
+        rs_var = entry_exit.entry_variants(run, base, max_trades=60)
+
+        _assert_close(rs_eff, py_eff, f"efficiency[{name}]")
+        _assert_close(rs_br, py_br, f"cost_bridge[{name}]")
+        _assert_close(rs_tim, py_tim, f"entry_timing[{name}]")
+        _assert_close(rs_var, py_var, f"entry_variants[{name}]")
+
+    # 2. Larger synthetic_run parity
+    base, run = synthetic_run(seed=23, count=3 * 24 * 60 * 6, timeframe="M15", tp=1.0)
+    run = dict(run, symbol="XAUUSD", last=int(base["time"][-1]))
+    monkeypatch.setenv("DICKMOVE_RUST_ENGINE", "0")
+    py_var = entry_exit.entry_variants(run, base, max_trades=50)
+    monkeypatch.setenv("DICKMOVE_RUST_ENGINE", "1")
+    monkeypatch.setenv("DICKMOVE_RUST_ENTRY_EXIT", "1")
+    rs_var = entry_exit.entry_variants(run, base, max_trades=50)
+    _assert_close(rs_var, py_var, "entry_variants[synthetic]")
+
+    # 3. MissingCapture preserved on legacy trades
+    with pytest.raises(entry_exit.MissingCapture):
+        entry_exit.cost_bridge({"trades": [{"pnl": 1.0}]})
+
+    # 4. Cooperative cancel works during chunked Rust entry_variants
+    ctl = Control()
+    ctl.event.set()
+    with pytest.raises(Cancelled):
+        entry_exit.entry_variants(run, base, max_trades=50, ctl=ctl)
+
 
 
 

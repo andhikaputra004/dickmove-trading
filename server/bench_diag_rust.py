@@ -95,10 +95,36 @@ def _bench_overlay_session_2k():
     return time.perf_counter() - t0
 
 
+def _bench_entry_variants_300():
+    from app import entry_exit
+
+    base, run = _make_run(100_000, "M15", seed=804)
+    t0 = time.perf_counter()
+    rep = entry_exit.entry_variants(run, base, max_trades=300)
+    elapsed = time.perf_counter() - t0
+    assert rep["trades_considered"] == 300
+    return elapsed
+
+
+def _bench_entry_timing_eff_bridge():
+    from app import entry_exit
+
+    base, run = _make_run(200_000, "M15", seed=805)
+    t0 = time.perf_counter()
+    t = entry_exit.entry_timing(run, base)
+    e = entry_exit.efficiency(run["trades"])
+    b = entry_exit.cost_bridge(run)
+    elapsed = time.perf_counter() - t0
+    assert len(t) == e["trades"] == b["trades"] > 0
+    return elapsed
+
+
 BENCHMARKS = {
     "diagnosis_200k_m15": ("Diagnosis 7-dimensi (200k M1, M15, ~1.4k trade)", _bench_diagnosis_200k),
     "replay_sl_200k_n60": ("Replay SL pasca-stop (200k M1, M15, N=60)", _bench_replay_sl_200k),
     "overlay_session_2k": ("Overlay TZ lookup per-sinyal (2.000 single-call session_labels)", _bench_overlay_session_2k),
+    "entry_variants_300": ("Entry variants 300 trade x 5 (1.500 micro-backtest M15)", _bench_entry_variants_300),
+    "entry_timing_eff_bridge": ("Entry timing + Efficiency + Cost bridge (200k M1, ~1.4k trade)", _bench_entry_timing_eff_bridge),
 }
 
 

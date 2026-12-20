@@ -8,6 +8,7 @@ import os
 
 import numpy as np
 
+from . import rust_bridge
 from .aggregate import TIMEFRAMES, aggregate
 from .backtest import run_backtest
 from .control import NO_CONTROL
@@ -63,6 +64,9 @@ def _stats(values):
 
 
 def efficiency(trades) -> dict:
+    native = rust_bridge.get_native("entry_exit")
+    if native is not None:
+        return native.entry_exit_efficiency(list(trades), DEFINITIONS)
     rows = [(t, trade_efficiency(t)) for t in trades]
     names = ("exit_efficiency", "sl_usage", "tp_reach", "unrealized_r")
     metrics = {name: dict(_stats([m[name] for _, m in rows]), denominator=DEFINITIONS[name]) for name in names}
@@ -76,6 +80,15 @@ def efficiency(trades) -> dict:
 
 def cost_bridge(run) -> dict:
     trades = run.get("trades") or []
+    native = rust_bridge.get_native("entry_exit")
+    if native is not None:
+        try:
+            return native.entry_exit_cost_bridge(list(trades), DEFINITIONS["bridge"])
+        except ValueError as err:
+            msg = str(err)
+            if msg.startswith("MISSING_CAPTURE:"):
+                raise MissingCapture(msg[len("MISSING_CAPTURE:"):]) from None
+            raise
     if any("costs_total" not in t for t in trades):
         raise MissingCapture("Run ini dibuat sebelum data capture ada (tanpa rincian biaya): jalankan ulang backtest.")
     total = lambda key: math.fsum(float(t[key]) for t in trades)  # noqa: E731
@@ -99,21 +112,41 @@ def _tf_context(run, base):
 
 def _pending_orders(run):
     """trade index -> the pending order record that filled it (matched by fill time, side and price)."""
-    orders = [o for o in run.get("orders") or [] if o.get("status") == "filled"]
+    buckets = {}
+    for o in run.get("orders") or []:
+        if o.get("status") == "filled" and o.get("fill_price") is not None:
+            buckets.setdefault((o.get("status_time"), o["side"]), []).append(o)
     found = {}
     for n, t in enumerate(run.get("trades") or []):
-        for o in orders:
-            if (o.get("status_time") == t["entry_time"] and o["side"] == t["side"]
-                    and o.get("fill_price") is not None and abs(o["fill_price"] - t["entry_price"]) < 1e-9):
+        for o in buckets.get((t["entry_time"], t["side"])) or ():
+            if abs(o["fill_price"] - t["entry_price"]) < 1e-9:
                 found[n] = o
                 break
     return found
+
+
+def _base_arrays(base):
+    return (
+        np.ascontiguousarray(base["time"], dtype=np.int64),
+        np.ascontiguousarray(base["open"], dtype=np.float64),
+        np.ascontiguousarray(base["high"], dtype=np.float64),
+        np.ascontiguousarray(base["low"], dtype=np.float64),
+        np.ascontiguousarray(base["close"], dtype=np.float64),
+        np.ascontiguousarray(base["volume"], dtype=np.float64),
+    )
 
 
 def entry_timing(run, base) -> list:
     trades = run.get("trades") or []
     if not trades:
         return []
+    native = rust_bridge.get_native("entry_exit")
+    if native is not None:
+        zone, hour = run.get("day_tz") or "America/New_York", int(run.get("day_hour", 17))
+        bt, bo, bh, bl, bc, bv = _base_arrays(base)
+        return native.entry_exit_timing(
+            list(trades), list(run.get("orders") or []), bt, bo, bh, bl, bc, bv, run["timeframe"], zone, hour
+        )
     times = np.asarray(base["time"])
     bars, last = _tf_context(run, base)
     pending, out = _pending_orders(run), []
@@ -216,16 +249,38 @@ def entry_variants(run, base, max_trades=MAX_TRADES, ctl=NO_CONTROL) -> dict:
             work.append((trade, ci, int(np.searchsorted(first, trade["exit_index"], side="right")) - 1))
     total, done = len(work) * len(VARIANTS), 0
     ctl.progress(0, total, "Variasi entry")
-    for trade, ci, xi in work:
-        for name, kind, delay, fraction in VARIANTS:
+    native = rust_bridge.get_native("entry_exit")
+    if native is not None and work:
+        zone, hour = run.get("day_tz") or "America/New_York", int(run.get("day_hour", 17))
+        bt, bo, bh, bl, bc, bv = _base_arrays(base)
+        first_arr = np.ascontiguousarray(first, dtype=np.int64)
+        variant_names = [name for name, _, _, _ in VARIANTS]
+        chunk_size = 32
+        for pos in range(0, len(work), chunk_size):
             ctl.check()
-            outcome = _simulate(run, base, bars, trade, name, kind, delay, fraction, first, ci, xi, limit_candle, last_base)
-            variants[name]["cases"].append(dict({"trade_id": trade["id"], "original_pnl": trade["pnl"], "pnl": None,
-                                                 "entry_price": None}, **outcome))
-            done += 1
+            chunk = work[pos:pos + chunk_size]
+            by_var = native.entry_exit_variants_chunk(
+                bt, bo, bh, bl, bc, bv, first_arr, run.get("config") or {},
+                run.get("symbol", ""), run["timeframe"], zone, hour,
+                int(limit_candle), int(last_base), chunk,
+            )
+            for name, outcomes in zip(variant_names, by_var):
+                variants[name]["cases"].extend(outcomes)
+            done += len(chunk) * len(VARIANTS)
             ctl.progress(done, total, "Variasi entry")
-    for variant in variants.values():
-        variant["summary"] = _variant_summary(variant["cases"])
+        for variant in variants.values():
+            variant["summary"] = native.entry_exit_variant_summary(variant["cases"])
+    else:
+        for trade, ci, xi in work:
+            for name, kind, delay, fraction in VARIANTS:
+                ctl.check()
+                outcome = _simulate(run, base, bars, trade, name, kind, delay, fraction, first, ci, xi, limit_candle, last_base)
+                variants[name]["cases"].append(dict({"trade_id": trade["id"], "original_pnl": trade["pnl"], "pnl": None,
+                                                     "entry_price": None}, **outcome))
+                done += 1
+                ctl.progress(done, total, "Variasi entry")
+        for variant in variants.values():
+            variant["summary"] = _variant_summary(variant["cases"])
     return finite_safe({"version": VERSION, "run_id": run.get("id"), "trades_considered": len(considered),
                         "trades_total": len(trades), "limited": len(trades) > len(considered), "unsupported": unsupported,
                         "horizon_candles": HORIZON, "expiry_candles": EXPIRY, "definition": DEFINITIONS["variants"],

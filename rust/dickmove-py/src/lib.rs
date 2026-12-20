@@ -3,6 +3,7 @@
 mod py_aggregate;
 mod py_backtest;
 mod py_diagnosis;
+mod py_entry_exit;
 mod py_importer;
 mod py_validation;
 mod py_worker;
@@ -48,6 +49,7 @@ fn _dickmove_rs(m: &Bound<'_, PyModule>) -> PyResult<()> {
     py_aggregate::register(m)?;
     py_backtest::register(m)?;
     py_diagnosis::register(m)?;
+    py_entry_exit::register(m)?;
     py_importer::register(m)?;
     py_validation::register(m)?;
     py_worker::register(m)?;

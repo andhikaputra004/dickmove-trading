@@ -6,6 +6,7 @@
 pub mod aggregate;
 pub mod broker;
 pub mod diagnosis;
+pub mod entry_exit;
 pub mod importer;
 pub mod instruments;
 pub mod market;
@@ -43,6 +44,7 @@ pub const READY_MODULES: &[&str] = &[
     "worker",
     "diagnosis",
     "replay_sl",
+    "entry_exit",
 ];
 
 /// Return health and build metadata for the Rust core engine.
