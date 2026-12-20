@@ -19,7 +19,7 @@ import pandas as pd
 
 from . import capture, rust_bridge
 from .aggregate import FIELDS, TIMEFRAMES, aggregate
-from .instruments import LOT_STEP, quote_to_account_rate
+from .instruments import LOT_STEP, UnsupportedConversion, quote_to_account_rate
 from .validation import daily_mtm_metrics
 
 ENGINE_VERSION = "3"
@@ -675,6 +675,64 @@ def run_backtest(base, bars, on_bar, params, config, symbol="", timeframe="",
     """`bars` are the strategy candles (with `first` indices into `base`)."""
     config = dict(DEFAULT_CONFIG, **{k: (str(v).upper() if k in TEXT_CONFIG else float(v))
                                      for k, v in config.items() if k in DEFAULT_CONFIG})
+    native = rust_bridge.get_native("backtest")
+    if native is not None:
+        return _run_backtest_rust(native, base, bars, on_bar, params, config, symbol, timeframe, day, fx_series)
+    return _run_backtest_python(base, bars, on_bar, params, config, symbol, timeframe, day, fx_series)
+
+
+def _run_backtest_rust(native, base, bars, on_bar, params, config, symbol, timeframe, day, fx_series) -> dict:
+    base_time = np.ascontiguousarray(base["time"], dtype=np.int64)
+    base_open = np.ascontiguousarray(base["open"], dtype=np.float64)
+    base_high = np.ascontiguousarray(base["high"], dtype=np.float64)
+    base_low = np.ascontiguousarray(base["low"], dtype=np.float64)
+    base_close = np.ascontiguousarray(base["close"], dtype=np.float64)
+    base_vol = np.ascontiguousarray(base["volume"], dtype=np.float64)
+    clean_base = {"time": base_time, "open": base_open, "high": base_high,
+                  "low": base_low, "close": base_close, "volume": base_vol}
+
+    bars_time = np.ascontiguousarray(bars["time"], dtype=np.int64)
+    bars_open = np.ascontiguousarray(bars["open"], dtype=np.float64)
+    bars_high = np.ascontiguousarray(bars["high"], dtype=np.float64)
+    bars_low = np.ascontiguousarray(bars["low"], dtype=np.float64)
+    bars_close = np.ascontiguousarray(bars["close"], dtype=np.float64)
+    bars_vol = np.ascontiguousarray(bars["volume"], dtype=np.float64)
+    bars_first = np.ascontiguousarray(bars["first"], dtype=np.int64)
+    bars_end = np.ascontiguousarray(bars["end"], dtype=np.int64) if "end" in bars else None
+    clean_bars = {"time": bars_time, "open": bars_open, "high": bars_high, "low": bars_low,
+                  "close": bars_close, "volume": bars_vol, "first": bars_first}
+    if bars_end is not None:
+        clean_bars["end"] = bars_end
+
+    context = Context(clean_bars, params, symbol, timeframe, clean_base, day)
+    fx_pair = fx_times = fx_closes = None
+    if fx_series is not None:
+        fx_pair = str(fx_series["pair"])
+        fx_times = np.ascontiguousarray(fx_series["time"], dtype=np.int64)
+        fx_closes = np.ascontiguousarray(fx_series["close"], dtype=np.float64)
+    if len(base_time):
+        # Preserve exact UnsupportedConversion exception type on fail-closed FX checks
+        quote_to_account_rate(symbol, config["account_currency"], 1.0, int(base_time[0]),
+                              config["fx_rate"], fx_series)
+
+    bufs = context._buffers
+    result = native.run_backtest_rust(
+        base_time, base_open, base_high, base_low, base_close, base_vol,
+        bars_time, bars_open, bars_high, bars_low, bars_close, bars_vol, bars_first, bars_end,
+        bufs["time"], bufs["open"], bufs["high"], bufs["low"], bufs["close"], bufs["volume"],
+        context, Position, on_bar, config, str(symbol or ""), str(timeframe or ""),
+        str(day[0]), int(day[1]), capture.enabled(),
+        fx_pair, fx_times, fx_closes,
+    )
+    result["higher_timeframes"] = sorted(context._htf, key=TIMEFRAMES.__getitem__)
+    result["warnings"] = context.warnings
+    result["config"] = config
+    return result
+
+
+def _run_backtest_python(base, bars, on_bar, params, config, symbol="", timeframe="",
+                         day=("America/New_York", 17), fx_series=None) -> dict:
+    """Python reference implementation of `run_backtest`."""
     context = Context(bars, params, symbol, timeframe, base, day)
     swaps = bool(config["swap_long"] or config["swap_short"])
     nights = rollover_nights(base["time"], day[0], day[1], int(config["swap_triple_day"])) if swaps else None

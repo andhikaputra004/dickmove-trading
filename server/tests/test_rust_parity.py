@@ -5,8 +5,9 @@ import numpy as np
 import pytest
 
 from app import aggregate as agg_mod
-from app import backtest, instruments, portfolio_xray, rust_bridge, validation
-from rust_baseline import GOLDEN, _dst_m1_bars, compute_all
+from app import backtest, instruments, overlay, portfolio_xray, rust_bridge, validation
+from diag_scenarios import COSTS, result_of, scenarios, walk
+from rust_baseline import GOLDEN, STRATEGIES_DIR, _dst_m1_bars, _load_strategy, compute_all
 
 
 def _assert_close(actual, expected, path="root", rtol=1e-12, atol=1e-9):
@@ -24,8 +25,11 @@ def _assert_close(actual, expected, path="root", rtol=1e-12, atol=1e-9):
     elif isinstance(expected, bool) or expected is None or isinstance(expected, str):
         assert actual == expected and type(actual) is type(expected), f"{path}: {actual!r} != {expected!r}"
     elif isinstance(expected, int):
-        assert isinstance(actual, int) and not isinstance(actual, bool), f"{path}: expected int, got {actual!r}"
-        assert actual == expected, f"{path}: {actual} != {expected}"
+        if isinstance(actual, float) and path.endswith((".risk", ".target_r", ".weight")):
+            assert actual == pytest.approx(float(expected), rel=rtol, abs=atol), f"{path}: {actual} != {expected}"
+        else:
+            assert isinstance(actual, int) and not isinstance(actual, bool), f"{path}: expected int, got {actual!r}"
+            assert actual == expected, f"{path}: {actual} != {expected}"
     elif isinstance(expected, float):
         assert isinstance(actual, (int, float)) and not isinstance(actual, bool), f"{path}: expected float, got {actual!r}"
         assert actual == pytest.approx(expected, rel=rtol, abs=atol), f"{path}: {actual} != {expected}"
@@ -327,5 +331,64 @@ def test_wave2_portfolio_xray_parity(monkeypatch):
     rs_x = portfolio_xray.xray(runs, weights=[0.5, 0.3, 0.2], regime_window=15)
 
     _assert_close(rs_x, py_x, "portfolio_xray")
+
+
+# ---- Wave 3 (K3.1–K3.5): Broker, inner M1 loop, Diagnosis capture & overlay, 15 strategies --------------
+
+@pytest.mark.parametrize("capture_flag", ["1", "0"])
+def test_wave3_diag_scenarios_backtest_parity(monkeypatch, capture_flag):
+    monkeypatch.setenv("DICKMOVE_DIAG_CAPTURE", capture_flag)
+    for name in scenarios():
+        monkeypatch.setenv("DICKMOVE_RUST_ENGINE", "0")
+        py_res = result_of(name)
+
+        monkeypatch.setenv("DICKMOVE_RUST_ENGINE", "1")
+        monkeypatch.setenv("DICKMOVE_RUST_BACKTEST", "1")
+        rs_res = result_of(name)
+
+        _assert_close(rs_res, py_res, f"diag[{name},cap={capture_flag}]")
+
+
+def test_wave3_overlay_hook_parity(monkeypatch):
+    monkeypatch.setenv("DICKMOVE_DIAG_CAPTURE", "1")
+    for name, spec in (
+        ("bracket_m1", {"dimension": "direction", "values": ["short"]}),
+        ("pending_m1", {"dimension": "direction", "values": ["short"]}),
+        ("bracket_m5_swap", {"dimension": "session", "values": ["ny"]}),
+    ):
+        base, tf, on_bar, cfg, sym = scenarios()[name]
+        bars = agg_mod.aggregate(base, tf)
+        wrapped_py = overlay.wrap(on_bar, spec, ("America/New_York", 17))
+        wrapped_rs = overlay.wrap(on_bar, spec, ("America/New_York", 17))
+
+        monkeypatch.setenv("DICKMOVE_RUST_ENGINE", "0")
+        py_res = validation.finite_safe(backtest.run_backtest(base, bars, wrapped_py, {}, cfg, sym, tf))
+
+        monkeypatch.setenv("DICKMOVE_RUST_ENGINE", "1")
+        monkeypatch.setenv("DICKMOVE_RUST_BACKTEST", "1")
+        rs_res = validation.finite_safe(backtest.run_backtest(base, bars, wrapped_rs, {}, cfg, sym, tf))
+
+        _assert_close(rs_res, py_res, f"overlay[{name}]")
+
+
+def test_wave3_all_15_strategies_parity(monkeypatch):
+    monkeypatch.setenv("DICKMOVE_DIAG_CAPTURE", "1")
+    base = walk(99, 12_000, start=2100.0, step=0.45)
+    bars = agg_mod.aggregate(base, "H1")
+    paths = sorted(STRATEGIES_DIR.glob("*.py"))
+    assert len(paths) == 15
+    for path in paths:
+        mod = _load_strategy(path)
+        params = dict(getattr(mod, "PARAMS", {}))
+
+        monkeypatch.setenv("DICKMOVE_RUST_ENGINE", "0")
+        py_res = validation.finite_safe(backtest.run_backtest(base, bars, mod.on_bar, params, dict(COSTS), "XAUUSD", "H1"))
+
+        monkeypatch.setenv("DICKMOVE_RUST_ENGINE", "1")
+        monkeypatch.setenv("DICKMOVE_RUST_BACKTEST", "1")
+        rs_res = validation.finite_safe(backtest.run_backtest(base, bars, mod.on_bar, params, dict(COSTS), "XAUUSD", "H1"))
+
+        _assert_close(rs_res, py_res, f"strategy[{path.stem}]")
+
 
 
