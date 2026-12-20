@@ -2,7 +2,9 @@ import { useEffect, useState } from 'react'
 import { api, type Dataset, type Day, type Metrics, type Run, type RunSummary, type ScriptInfo, type SweepResult, type Trade, type WalkForwardRun } from './api'
 import { formatNumber, formatPrice, formatTime, parseUtc } from './format'
 import { CompareRuns } from './CompareRuns'
+import { ExportLinks } from './ExportLinks'
 import { ParamsForm } from './ParamsForm'
+import { TradeTable } from './TradeTable'
 import { ValidationPanel } from './ValidationPanel'
 import { SweepPanel, SweepView } from './Sweep'
 import type { MetricKey } from './sweepStats'
@@ -21,7 +23,6 @@ const MARGIN: [string, string, number, boolean][] = [
 const MODES = [{ value: 'explore', label: 'Explore' }, { value: 'strict', label: 'Strict (butuh Study ID)' }, { value: 'locked', label: 'Locked (sekali jalan)' }]
 const MIN_COMPARE = 2
 const MAX_COMPARE = 4
-const MAX_ROWS = 500
 const LOG_ROWS = 10
 const SPLIT = 0.7
 const PARTS = { train: 'Latih', test: 'Uji' } as const
@@ -189,6 +190,7 @@ function Result({ run, onJump, onSimulate }: { run: Run } & Pick<Props, 'onJump'
   return (
     <>
       <Button variant="primary" onClick={() => onSimulate(run)} title="Putar run ini di chart, candle demi candle">Putar simulasi</Button>
+      <ExportLinks runId={run.id} />
       <p><b className="badge" data-testid="engine-badge">{engineBadge(run)}</b>
         {!!run.stop_outs?.length && <b className="badge loss" data-testid="stop-outs">{run.stop_outs.length} stop-out</b>}
         {run.snapshot?.research_mode && run.snapshot.research_mode !== 'explore' && <b className="badge">{run.snapshot.research_mode}{run.snapshot.study_id ? ` · ${run.snapshot.study_id}` : ''}</b>}</p>
@@ -209,19 +211,7 @@ function Result({ run, onJump, onSimulate }: { run: Run } & Pick<Props, 'onJump'
       )}
       <details open><summary>Log {LOG_ROWS} trade pertama</summary><FirstTrades run={run} onJump={onJump} /></details>
       <h4>Semua trade (terbaru dulu)</h4>
-      <Table>
-        <TableHeader><TableRow><TableHead>Sisi</TableHead><TableHead>Lot</TableHead><TableHead>Entry (UTC)</TableHead><TableHead>Harga</TableHead><TableHead>Exit</TableHead><TableHead>Harga</TableHead><TableHead>Alasan</TableHead><TableHead>PnL</TableHead></TableRow></TableHeader>
-        <TableBody>
-          {run.trades.slice(-MAX_ROWS).reverse().map((t, i) => (
-            <TableRow key={i} onClick={() => onJump(run, t.entry_time)} title="Lihat di chart">
-              <TableCell>{t.side}</TableCell><TableCell>{t.lots}</TableCell><TableCell>{formatTime(t.entry_time)}</TableCell><TableCell>{t.entry_price.toFixed(5)}</TableCell>
-              <TableCell>{formatTime(t.exit_time)}</TableCell><TableCell>{t.exit_price.toFixed(5)}</TableCell><TableCell>{t.reason}</TableCell>
-              <TableCell className={t.pnl > 0 ? 'win' : 'loss'}>{formatNumber(t.pnl)}</TableCell>
-            </TableRow>
-          ))}
-        </TableBody>
-      </Table>
-      {run.trades.length > MAX_ROWS && <p className="note">Menampilkan {MAX_ROWS} trade terakhir dari {run.trades.length}.</p>}
+      <TradeTable trades={run.trades} onJump={(time) => onJump(run, time)} />
     </>
   )
 }

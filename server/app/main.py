@@ -17,7 +17,7 @@ from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel, Field, field_validator, model_validator
 from starlette.middleware.trustedhost import TrustedHostMiddleware
 
-from . import importer, portfolio_xray, scripts, snapshot, validation
+from . import export, importer, portfolio_xray, scripts, snapshot, validation
 from .jobs import JobManager
 from .aggregate import BadRequest, to_candles, truncated
 from .backtest import DEFAULT_CONFIG, TEXT_CONFIG
@@ -601,6 +601,36 @@ def create_app(data_dir, strategies_dir, indicators_dir, script_timeout: float =
                                for part in ("train", "test") for name in WALK_FORWARD_FIELDS])
         return Response(out.getvalue(), media_type="text/csv",
                         headers={"Content-Disposition": 'attachment; filename="walk-forward-%s.csv"' % run_id})
+
+    def exportable(run_id: str) -> dict:
+        run = store.run(run_id)
+        if "equity" not in run or run.get("kind") == "walk-forward":
+            raise BadRequest("Hanya run backtest biasa yang bisa diekspor; walk-forward punya CSV sendiri.")
+        return run
+
+    def download(body: str, media_type: str, name: str, ext: str, run_id: str, **headers):
+        return Response(body, media_type=media_type, headers={
+            "Content-Disposition": 'attachment; filename="%s-%s.%s"' % (name, run_id, ext), **headers})
+
+    @app.get("/api/runs/{run_id}/trades.csv")
+    def trades_csv(run_id: str):
+        """Every trade of the run (no row cap), with swap, commission and the close reason."""
+        return download(export.trades_csv(exportable(run_id)), "text/csv", "trades", "csv", run_id)
+
+    @app.get("/api/runs/{run_id}/equity.csv")
+    def equity_csv(run_id: str):
+        return download(export.equity_csv(exportable(run_id)), "text/csv", "equity", "csv", run_id)
+
+    @app.get("/api/runs/{run_id}/export.json")
+    def export_json(run_id: str):
+        """The whole stored run as strict JSON (non-finite numbers become null)."""
+        return download(export.run_json(exportable(run_id)), "application/json", "run", "json", run_id)
+
+    @app.get("/api/runs/{run_id}/report.html")
+    def report_html(run_id: str):
+        """One self-contained HTML file: metrics, curves, drawdown episodes, validation and snapshot hashes."""
+        return download(export.report_html(exportable(run_id)), "text/html; charset=utf-8", "report", "html", run_id,
+                        **{"Content-Security-Policy": export.CSP, "X-Content-Type-Options": "nosniff"})
 
     runners.update({"backtest": do_backtest, "walk-forward": do_walk_forward, "sweep": do_sweep,
                     "cost-sensitivity": do_cost_sensitivity})

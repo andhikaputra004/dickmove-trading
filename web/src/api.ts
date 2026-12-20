@@ -23,6 +23,8 @@ export interface IndicatorResult { timestamps: number[]; series: Record<string, 
 export interface Trade {
   side: 'long' | 'short'; lots: number; entry_time: number; entry_price: number; exit_time: number; exit_price: number
   reason: string; pnl: number; sl: number | null; tp: number | null
+  /** swap booked on this trade (account currency); absent in runs made before swap existed */
+  swap?: number; commission?: number
   /** absent in runs made before stops could move */
   initial_sl?: number | null; stops?: [number, number][]; r_multiple?: number | null
 }
@@ -151,6 +153,7 @@ export const api = {
   job: (id: string) => request<Job>(`/jobs/${id}`),
   jobResult: <T>(id: string) => request<T>(`/jobs/${id}/result`),
   cancelJob: (id: string) => request<Job>(`/jobs/${id}/cancel`, { method: 'POST' }),
+  exportUrl: (id: string, file: 'trades.csv' | 'equity.csv' | 'export.json' | 'report.html') => `/api/runs/${id}/${file}`,
   walkForwardCsvUrl: (id: string) => `/api/runs/${id}/walk-forward.csv`,
   deleteRun: (id: string) => request(`/backtests/${id}`, { method: 'DELETE' }),
 }

@@ -91,3 +91,4 @@ tbody tr[title="Lihat di chart"] { cursor: pointer; }
 
 .job-progress { display: flex; flex-wrap: wrap; gap: 8px; align-items: center; margin: 4px 0; font-size: 12px; }
 .job-progress progress { flex: 1 1 120px; min-width: 120px; }
+.exports { display: flex; flex-wrap: wrap; gap: 4px 14px; }

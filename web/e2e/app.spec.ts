@@ -581,3 +581,28 @@ test('parameter sweep: needs a study, refuses a grid that is too big, records ev
   expect((await (await again).json()).n_trials).toBe(6)
   await page.screenshot({ path: 'test-results/sweep.png' })
 })
+
+test('a run offers full CSV, JSON and a self-contained HTML report, and the trade table is paged', async ({ page }) => {
+  await open(page)
+  await page.getByRole('button', { name: 'Backtest', exact: true }).click()
+  await fitContract(page)
+  await chooseOption(page, 'Strategi', 'ma_cross')
+  await page.getByRole('button', { name: 'Semua data' }).click()
+  const answered = page.waitForResponse((r) => r.url().endsWith('/api/backtests') && r.request().method() === 'POST')
+  await page.getByRole('button', { name: 'Jalankan backtest' }).click()
+  const run = await (await answered).json()
+  await expect(page.getByTestId('trade-pager')).toContainText(`${run.trades.length} trade`)
+  const hrefs: Record<string, string> = {}
+  for (const name of ['Unduh trade (CSV)', 'Unduh ekuitas (CSV)', 'Unduh hasil lengkap (JSON)', 'Unduh laporan (HTML)']) {
+    hrefs[name] = (await page.getByRole('link', { name }).getAttribute('href'))!
+    expect(hrefs[name]).toContain(`/api/runs/${run.id}/`)
+  }
+  const csv = await (await page.request.get(hrefs['Unduh trade (CSV)'])).text()
+  expect(csv.trim().split('\n')).toHaveLength(run.trades.length + 1)
+  expect(csv.split('\n')[0]).toContain('swap')
+  const body = await (await page.request.get(hrefs['Unduh hasil lengkap (JSON)'])).json()
+  expect(body.trades).toHaveLength(run.trades.length)
+  const report = await page.request.get(hrefs['Unduh laporan (HTML)'])
+  expect(report.headers()['content-security-policy']).toContain("default-src 'none'")
+  expect(await report.text()).toContain('Sharpe (MTM)')
+})
