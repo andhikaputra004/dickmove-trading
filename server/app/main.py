@@ -1,7 +1,9 @@
 """HTTP API of the local trading research app."""
 import csv
 import io
+import itertools
 import json
+import math
 import re
 from pathlib import Path
 from typing import Any, List, Literal, Optional
@@ -129,6 +131,38 @@ class WalkForwardRequest(BaseModel):
     n_folds: int = Field(3, ge=1, le=50)
     train_ratio: float = Field(0.7, gt=0, lt=1)
     embargo_bars: int = Field(0, ge=0)
+
+
+MAX_SWEEP_COMBINATIONS = 25  # every cell is one full backtest in one HTTP request; a bigger grid is refused up front
+SWEEP_METRICS = ("trades", "net_profit", "win_rate", "profit_factor", "max_drawdown_percent", "total_return_percent",
+                 "sharpe", "sortino", "calmar")
+
+
+class SweepAxis(BaseModel):
+    param: str = Field(min_length=1, max_length=64)
+    values: List[float] = Field(min_length=1, max_length=MAX_SWEEP_COMBINATIONS * 4)
+
+    @field_validator("values")
+    @classmethod
+    def finite(cls, values):
+        if any(not math.isfinite(v) for v in values):
+            raise ValueError("Nilai parameter harus berupa angka terbatas.")
+        return values
+
+
+class SweepRequest(BaseModel):
+    dataset_id: str
+    strategy: str
+    timeframe: str
+    params: dict = {}  # fixed parameters; the axes override them
+    config: dict = {}
+    start: Optional[int] = None
+    end: Optional[int] = None
+    day_tz: str = DAY_TZ
+    day_hour: int = DAY_HOUR
+    research_mode: Literal["explore", "strict", "locked"] = "explore"
+    study_id: Optional[str] = Field(None, min_length=1, max_length=64, pattern=r"^[A-Za-z0-9._-]+$")
+    axes: List[SweepAxis] = Field(min_length=1, max_length=2)
 
 
 WALK_FORWARD_FIELDS = ("trades", "net_profit", "win_rate", "profit_factor", "max_drawdown_percent",
@@ -269,14 +303,20 @@ def create_app(data_dir, strategies_dir, indicators_dir, script_timeout: float =
         path = scripts.find(folders["strategies"], request.name)
         return scripts.check_source(path.read_text(encoding="utf-8"))
 
-    @app.post("/api/backtests")
-    def backtest(request: BacktestRequest):
-        path = scripts.find(folders["strategies"], request.strategy)
+    def check_settings(request, path):
         bad = [key for key, value in request.config.items() if invalid_setting(key, value)]
         if bad:
             raise HTTPException(400, "Pengaturan tidak valid: %s" % ", ".join(bad))
         if request.research_mode == "strict" and not request.study_id:
             raise HTTPException(400, "Mode strict wajib memakai study_id.")
+
+    @app.post("/api/backtests")
+    def backtest(request: BacktestRequest):
+        path = scripts.find(folders["strategies"], request.strategy)
+        check_settings(request, path)
+        return run_backtest(request, path)
+
+    def run_backtest(request, path):
         store.candles(request.dataset_id, request.timeframe, request.day_tz, request.day_hour)  # validates
         shot = snapshot.build(request, path, store.candle_path(request.dataset_id))
         if request.research_mode == "locked" and store.is_locked(snapshot.lock_key(shot)):
@@ -296,6 +336,66 @@ def create_app(data_dir, strategies_dir, indicators_dir, script_timeout: float =
             shot["trial_count"] = store.add_trial(request.study_id, snapshot.trial_key(shot), run_id)
             store.set_snapshot(run_id, shot)
         return store.run(run_id)
+
+    @app.post("/api/backtests/sweep")
+    def sweep(request: SweepRequest):
+        """Grid over one or two numeric parameters. Every cell is a normal backtest recorded as a trial of the study,
+        so the study's trial count (and the DSR) grows by itself. Fails closed before running anything."""
+        path = scripts.find(folders["strategies"], request.strategy)
+        if request.study_id is None:
+            raise HTTPException(400, "Sweep wajib memakai study_id: setiap kombinasi dicatat sebagai percobaan study.")
+        if request.research_mode == "locked":
+            raise HTTPException(409, "Mode locked hanya mengizinkan satu kali jalan; sweep tidak diizinkan.")
+        names = [axis.param for axis in request.axes]
+        if len(set(names)) != len(names):
+            raise BadRequest("Parameter yang sama dipakai di dua sumbu.")
+        declared = scripts.describe(path)["params"]
+        axes = []
+        for axis in request.axes:
+            default = declared.get(axis.param)
+            if isinstance(default, bool) or not isinstance(default, (int, float)):
+                raise BadRequest("%s bukan parameter numerik strategi %s." % (axis.param, request.strategy))
+            values = []
+            for value in dict.fromkeys(axis.values):  # drop repeats, keep the order
+                if isinstance(default, int):
+                    if value != int(value):
+                        raise BadRequest("%s adalah parameter bilangan bulat; %g tidak valid." % (axis.param, value))
+                    value = int(value)
+                values.append(value)
+            axes.append({"param": axis.param, "values": values})
+        grid_size = math.prod(len(axis["values"]) for axis in axes)
+        if grid_size > MAX_SWEEP_COMBINATIONS:
+            raise BadRequest("Grid terlalu besar: %d kombinasi, batas %d. Kecilkan jumlah nilai per sumbu."
+                             % (grid_size, MAX_SWEEP_COMBINATIONS))
+        shared = dict(dataset_id=request.dataset_id, strategy=request.strategy, timeframe=request.timeframe,
+                      config=request.config, start=request.start, end=request.end, day_tz=request.day_tz,
+                      day_hour=request.day_hour, research_mode=request.research_mode, study_id=request.study_id)
+        check_settings(BacktestRequest(params=request.params, **shared), path)
+        trials_before = store.trial_count(request.study_id)
+        cells = []
+        for combo in itertools.product(*(axis["values"] for axis in axes)):
+            cell_params = {axis["param"]: value for axis, value in zip(axes, combo)}
+            try:
+                result = run_backtest(BacktestRequest(params=dict(request.params, **cell_params), **shared), path)
+            except (BadRequest, HTTPException) as error:
+                cells.append({"params": cell_params, "run_id": None, "metrics": None, "dsr": None, "psr": None,
+                              "error": str(getattr(error, "detail", error))})
+                continue
+            times = [point["timestamp"] for point in result["equity"]]
+            equity = [point["equity"] for point in result["equity"]]
+            returns = validation.daily_returns(times, equity, float(result["config"]["capital"]))
+            cells.append({"params": cell_params, "run_id": result["id"], "error": None, "returns": returns,
+                          "metrics": {key: result["metrics"].get(key) for key in SWEEP_METRICS}})
+        n_trials = store.trial_count(request.study_id)
+        for cell in cells:  # the DSR of every cell is judged against the whole study, not the trials so far
+            returns = cell.pop("returns", None)
+            if returns is not None:
+                cell["psr"] = validation.probabilistic_sharpe_ratio(returns)
+                cell["dsr"] = validation.deflated_sharpe_ratio(returns, max(1, n_trials))
+        return validation.finite_safe({
+            "study_id": request.study_id, "strategy": request.strategy, "research_mode": request.research_mode,
+            "axes": axes, "grid_size": grid_size, "max_combinations": MAX_SWEEP_COMBINATIONS, "cells": cells,
+            "failed": sum(1 for cell in cells if cell["error"]), "trials_before": trials_before, "n_trials": n_trials})
 
     @app.post("/api/research/cost-sensitivity")
     def cost_sensitivity(request: CostSensitivityRequest):

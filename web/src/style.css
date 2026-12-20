@@ -80,3 +80,11 @@ tbody tr[title="Lihat di chart"] { cursor: pointer; }
 .sr-only { position: absolute; width: 1px; height: 1px; overflow: hidden; clip: rect(0 0 0 0); white-space: nowrap; }
 .download { display: inline-block; margin: 8px 0; }
 .walk-forward label { display: block; }
+.sweep label { display: block; }
+.sweep .plain { width: 100%; box-sizing: border-box; background: var(--openui-background, transparent); color: inherit; border: 1px solid var(--openui-border-default); border-radius: 4px; padding: 4px 6px; }
+.heatmap { border-collapse: collapse; margin: 4px 0; }
+.heatmap th, .heatmap td { border: 1px solid var(--openui-border-default); padding: 0; text-align: center; min-width: 56px; }
+.heatmap th { padding: 4px 8px; font-weight: 600; }
+.heatmap td.best { outline: 2px solid #f0a030; outline-offset: -2px; }
+.heatmap .cell-button { all: unset; display: block; box-sizing: border-box; width: 100%; padding: 6px 8px; color: #fff; cursor: pointer; }
+.heatmap .cell-button:focus-visible { outline: 2px solid #fff; outline-offset: -4px; }

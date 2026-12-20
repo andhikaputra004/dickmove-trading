@@ -524,3 +524,57 @@ test('walk-forward runs from the backtest panel, shows folds, warns on a short r
   expect(csv.status()).toBe(200)
   expect((await csv.text()).split('\n')[0]).toContain('train_sharpe')
 })
+
+test('parameter sweep: needs a study, refuses a grid that is too big, records every cell as a trial and shows a heatmap', async ({ page }) => {
+  await open(page, 'M1')
+  await page.getByRole('button', { name: 'Backtest', exact: true }).click()
+  await fitContract(page)
+  await chooseOption(page, 'Strategi', 'donchian')
+  await page.getByRole('button', { name: 'Semua data' }).click()
+  await page.getByText('Parameter sweep', { exact: true }).click()
+
+  // no Study ID yet: the button is off and says why
+  await expect(page.getByRole('button', { name: 'Jalankan sweep' })).toBeDisabled()
+  await expect(page.getByTestId('sweep-reason')).toContainText('Study ID')
+  await page.getByText('Mode riset', { exact: true }).click()
+  await page.getByLabel('Study ID').fill('e2e-sweep')
+
+  // 6 x 6 = 36 > 25: refused in the form, and refused by the server too
+  await chooseOption(page, 'Parameter sumbu Y', 'exit')
+  await page.getByLabel('Nilai X').fill('5, 10, 15, 20, 25, 30')
+  await page.getByLabel('Nilai Y').fill('2, 4, 6, 8, 10, 12')
+  await expect(page.getByRole('button', { name: 'Jalankan sweep' })).toBeDisabled()
+  await expect(page.getByTestId('sweep-reason')).toContainText('melebihi batas 25')
+  const refused = await page.request.post('/api/backtests/sweep', {
+    data: { dataset_id: (await (await page.request.get('/api/datasets')).json())[0].id, strategy: 'donchian', timeframe: 'M1', study_id: 'e2e-sweep',
+      axes: [{ param: 'entry', values: [5, 10, 15, 20, 25, 30] }, { param: 'exit', values: [2, 4, 6, 8, 10, 12] }] },
+  })
+  expect(refused.status()).toBe(400)
+  expect((await refused.json()).detail).toContain('terlalu besar')
+
+  // 3 x 2 = 6 trials
+  await page.getByLabel('Nilai X').fill('10, 20, 30')
+  await page.getByLabel('Nilai Y').fill('5, 10')
+  await expect(page.getByTestId('sweep-size')).toContainText('6 kombinasi')
+  const answered = page.waitForResponse((r) => r.url().endsWith('/api/backtests/sweep') && r.request().method() === 'POST')
+  await page.getByRole('button', { name: 'Jalankan sweep' }).click()
+  const body = await (await answered).json()
+  expect(body.cells).toHaveLength(6)
+  expect(body.n_trials).toBe(6)
+  await expect(page.getByRole('table', { name: 'Heatmap sweep' }).getByTestId('sweep-cell')).toHaveCount(6)
+  await expect(page.getByTestId('sweep-trials')).toHaveText('6')
+  await expect(page.getByTestId('sweep-no-best').or(page.locator('[data-testid="sweep-cell"][data-best="true"]'))).toBeVisible() // Sharpe may be absent on one day of data
+  await chooseOption(page, 'Metrik heatmap', 'Net profit')
+  await expect(page.locator('[data-testid="sweep-cell"][data-best="true"]')).toHaveCount(1)
+  await expect(page.getByTestId('sweep-best-dsr')).toBeVisible()
+
+  // opening a cell shows that run
+  await page.getByTestId('sweep-cell').locator('button').first().click()
+  await expect(page.getByTestId('engine-badge')).toBeVisible()
+
+  // the same grid again adds no new trials
+  const again = page.waitForResponse((r) => r.url().endsWith('/api/backtests/sweep') && r.request().method() === 'POST')
+  await page.getByRole('button', { name: 'Jalankan sweep' }).click()
+  expect((await (await again).json()).n_trials).toBe(6)
+  await page.screenshot({ path: 'test-results/sweep.png' })
+})

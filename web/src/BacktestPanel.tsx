@@ -1,9 +1,11 @@
 import { useEffect, useState } from 'react'
-import { api, type Dataset, type Day, type Metrics, type Run, type RunSummary, type ScriptInfo, type Trade, type WalkForwardRun } from './api'
+import { api, type Dataset, type Day, type Metrics, type Run, type RunSummary, type ScriptInfo, type SweepResult, type Trade, type WalkForwardRun } from './api'
 import { formatNumber, formatPrice, formatTime, parseUtc } from './format'
 import { CompareRuns } from './CompareRuns'
 import { ParamsForm } from './ParamsForm'
 import { ValidationPanel } from './ValidationPanel'
+import { SweepPanel, SweepView } from './Sweep'
+import type { MetricKey } from './sweepStats'
 import { WalkForwardPanel, WalkForwardView } from './WalkForward'
 import { Button, Callout, CheckBoxItem, Dropdown, Input, Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from './ui'
 
@@ -69,6 +71,8 @@ export function BacktestPanel({ dataset, timeframe, day, run, onRun, onJump, onS
   const [chosen, setChosen] = useState<string[]>([])
   const [comparing, setComparing] = useState(false)
   const [wf, setWf] = useState<WalkForwardRun | null>(null)
+  const [sw, setSw] = useState<SweepResult | null>(null)
+  const [metric, setMetric] = useState<MetricKey>('sharpe')
 
   const fail = (e: unknown) => setError((e as Error).message)
   const choose = (next: string, list = strategies) => { setName(next); setParams({ ...(list.find((s) => s.name === next)?.params ?? {}) }) }
@@ -141,6 +145,9 @@ export function BacktestPanel({ dataset, timeframe, day, run, onRun, onJump, onS
         <WalkForwardPanel dataset={dataset} timeframe={timeframe} day={day} strategy={name} params={params} start={start} end={end} run={wf}
           config={{ ...config, ...Object.fromEntries(Object.entries(margin).filter(([k]) => k !== 'stop_out_pct')), stop_out_level: margin.stop_out_pct / 100 }}
           onRun={(r) => { setWf(r); void api.runs().then(setRuns) }} />
+        <SweepPanel dataset={dataset} timeframe={timeframe} day={day} strategy={name} declared={selected?.params ?? {}} params={params} start={start} end={end} mode={mode} study={study}
+          config={{ ...config, ...Object.fromEntries(Object.entries(margin).filter(([k]) => k !== 'stop_out_pct')), stop_out_level: margin.stop_out_pct / 100 }}
+          onRun={(r) => { setSw(r); void api.runs().then(setRuns) }} />
         <CheckBoxItem label={`Latih/uji ${SPLIT * 100}/${Math.round((1 - SPLIT) * 100)}`} checked={split} onChange={setSplit} />
         <Button variant="primary" disabled={busy || !name || (mode === 'strict' && !study.trim())} onClick={execute}>{busy ? 'Berjalan…' : 'Jalankan backtest'}</Button>
         {error && <Callout variant="danger" description={error} />}
@@ -149,6 +156,7 @@ export function BacktestPanel({ dataset, timeframe, day, run, onRun, onJump, onS
       <div className="column grow">
         {comparing && chosen.length >= MIN_COMPARE && <CompareRuns ids={chosen} onClose={() => setComparing(false)} />}
         {pair && run && pair.some((r) => r.id === run.id) && <Compare runs={pair} current={run} onRun={onRun} />}
+        {sw && <SweepView result={sw} metric={metric} onMetric={setMetric} onOpen={(id) => api.run(id).then(onRun).catch(fail)} />}
         {wf && <WalkForwardView run={wf} />}
         {run ? <Result run={run} onJump={onJump} onSimulate={onSimulate} /> : <p>Belum ada hasil.</p>}
       </div>

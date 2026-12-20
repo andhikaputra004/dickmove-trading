@@ -80,6 +80,14 @@ export interface WalkForwardRun {
   id: string; kind: 'walk-forward'; strategy: string; symbol: string; timeframe: string; start: number; end: number
   n_folds: number; train_ratio: number; embargo_bars: number; folds: WalkForwardFold[]; metrics: Metrics
 }
+export interface SweepCell {
+  params: Record<string, number>; run_id: string | null; error: string | null; dsr: number | null; psr: number | null
+  metrics: (Partial<Record<'trades' | 'net_profit' | 'win_rate' | 'profit_factor' | 'max_drawdown_percent' | 'total_return_percent' | 'sharpe' | 'sortino' | 'calmar', number | null>>) | null
+}
+export interface SweepResult {
+  study_id: string; strategy: string; research_mode: string; axes: { param: string; values: number[] }[]
+  grid_size: number; max_combinations: number; cells: SweepCell[]; failed: number; trials_before: number; n_trials: number
+}
 export interface RunSummary {
   kind?: string
   id: string; created: number; strategy: string; symbol: string; dataset_id: string; timeframe: string; day_tz: string; day_hour: number
@@ -132,6 +140,7 @@ export const api = {
   costSensitivity: (runId: string) => request<CostSensitivity>('/research/cost-sensitivity', json('POST', { run_id: runId })),
   xray: (runIds: string[]) => request<XRay>('/portfolio/xray', json('POST', { run_ids: runIds })),
   walkForward: (body: object) => request<WalkForwardRun>('/backtests/walk-forward', json('POST', body)),
+  sweep: (body: object) => request<SweepResult>('/backtests/sweep', json('POST', body)),
   walkForwardCsvUrl: (id: string) => `/api/runs/${id}/walk-forward.csv`,
   deleteRun: (id: string) => request(`/backtests/${id}`, { method: 'DELETE' }),
 }
