@@ -10,7 +10,7 @@ import sys
 import tempfile
 from pathlib import Path
 
-from .aggregate import BadRequest
+from .aggregate import TIMEFRAMES, BadRequest
 from .storage import NotFound
 
 SERVER_DIR = Path(__file__).resolve().parents[1]
@@ -43,7 +43,31 @@ def lookahead_warnings(tree) -> list:
             if argument is not None and _negative(argument):
                 found.append({"line": node.lineno, "code": "negative_shift",
                               "message": "shift(-k) membaca bar masa depan (look-ahead); gunakan shift positif."})
+        elif isinstance(node, ast.Call) and isinstance(node.func, ast.Attribute):
+            found.extend(htf_warnings(node, names))
     return sorted(found, key=lambda item: (item["line"], item["code"]))
+
+
+READERS = {"read_parquet", "read_csv", "read_feather", "read_pickle", "read_hdf", "read_json", "read_excel"}
+
+
+def htf_warnings(node, names) -> list:
+    """Higher timeframe data must come from ctx.tf(...): it only returns candles that were already closed."""
+    attribute = node.func.attr
+    if attribute == "tf" and isinstance(node.func.value, ast.Name) and node.func.value.id in names:
+        argument = node.args[0] if node.args else None
+        if isinstance(argument, ast.Constant) and isinstance(argument.value, str) and argument.value not in TIMEFRAMES:
+            return [{"line": node.lineno, "code": "tf_unknown",
+                     "message": "ctx.tf(%r): timeframe tidak dikenal. Pilihan: %s." % (argument.value, ", ".join(TIMEFRAMES))}]
+    elif attribute == "resample":
+        return [{"line": node.lineno, "code": "manual_htf",
+                 "message": "resample() membuat candle timeframe tinggi sendiri, termasuk candle yang belum tutup "
+                            "(look-ahead). Pakai ctx.tf(\"H4\" / \"D1\" / \"W1\")."}]
+    elif attribute in READERS:
+        return [{"line": node.lineno, "code": "external_data",
+                 "message": "%s() membaca data di luar engine; data itu tidak ikut dipotong pada bar aktif "
+                            "(look-ahead). Pakai ctx.tf untuk timeframe lebih tinggi." % attribute}]
+    return []
 
 
 def check_source(source: str) -> dict:

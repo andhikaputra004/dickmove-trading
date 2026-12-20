@@ -11,7 +11,7 @@ import numpy as np
 
 import pandas as pd
 
-from .aggregate import FIELDS
+from .aggregate import FIELDS, TIMEFRAMES, aggregate
 from .instruments import LOT_STEP, quote_to_account_rate
 from .validation import daily_mtm_metrics
 
@@ -45,11 +45,39 @@ class Position:
         return 1 if self.side == "long" else -1
 
 
+class HigherTimeframe:
+    """Candles of a higher timeframe that were fully closed when the active bar closed (read-only series)."""
+
+    def __init__(self, name, data, count):
+        self.name = name
+        self._count = count
+        self._data = data
+
+    def _series(self, field):
+        return self._data[field][: self._count]  # a view of a read-only array: it cannot be made writable
+
+    times = property(lambda self: self._series("time"))
+    opens = property(lambda self: self._series("open"))
+    highs = property(lambda self: self._series("high"))
+    lows = property(lambda self: self._series("low"))
+    closes = property(lambda self: self._series("close"))
+    volumes = property(lambda self: self._series("volume"))
+    ends = property(lambda self: self._series("end"))  # when each candle closed (exclusive)
+
+    def __len__(self):
+        return self._count
+
+
 class Context:
     """Everything a strategy may see. Series only ever contain closed candles."""
 
-    def __init__(self, bars, params, symbol="", timeframe=""):
+    def __init__(self, bars, params, symbol="", timeframe="", base=None, day=("America/New_York", 17)):
         self._source = bars
+        self._base = base
+        self._day = day
+        self._htf = {}
+        self._decision = None  # when the active candle closed (ms)
+        self._end_index = 0  # base bars before this index belong to the closed candles
         # Separate buffers filled one candle at a time: even `series.base` never contains the future.
         self._buffers = {field: np.zeros_like(bars[field]) for field in FIELDS}
         self.params = params
@@ -64,10 +92,39 @@ class Context:
         self._order = None
         self._now = None  # time of the last base bar of the candle that just closed
 
-    def _advance(self, index):
+    def _advance(self, index, end_index=None):
         for field in FIELDS:
             self._buffers[field][index] = self._source[field][index]
         self.index = index
+        self._end_index = end_index
+        if "end" in self._source:
+            self._decision = int(self._source["end"][index])
+        elif self.timeframe in TIMEFRAMES:
+            self._decision = int(self._source["time"][index]) + TIMEFRAMES[self.timeframe] * 1000
+
+    def tf(self, name):
+        """Candles of the higher timeframe `name` ("H4", "D1", "W1", ...), aggregated lazily from the base bars.
+
+        Only candles whose period is over and whose minutes all lie in the data already seen are returned, so a
+        running H4/D1/W1 candle never shows up. Day (and week) boundaries follow the run's day boundary (NY 17:00)."""
+        name = str(name)
+        if name not in TIMEFRAMES:
+            raise ValueError("Timeframe %r tidak dikenal; pilih salah satu dari %s." % (name, ", ".join(TIMEFRAMES)))
+        if self.timeframe in TIMEFRAMES and TIMEFRAMES[name] < TIMEFRAMES[self.timeframe]:
+            raise ValueError("Timeframe %s lebih rendah daripada timeframe strategi (%s); ctx.tf hanya untuk "
+                             "timeframe yang sama atau lebih tinggi." % (name, self.timeframe))
+        if self._base is None or self._decision is None or self._end_index is None:
+            raise ValueError("ctx.tf tidak tersedia pada backtest ini.")
+        data = self._htf.get(name)
+        if data is None:
+            data = aggregate(self._base, name, *self._day)
+            data["last"] = np.r_[data["first"][1:], len(self._base["time"])] - 1
+            for array in data.values():
+                array.flags.writeable = False
+            self._htf[name] = data
+        closed = int(np.searchsorted(data["end"], self._decision, side="right"))
+        seen = int(np.searchsorted(data["last"], self._end_index, side="left"))
+        return HigherTimeframe(name, data, min(closed, seen))
 
     def _series(self, field):
         view = self._buffers[field][: self.index + 1]
@@ -351,7 +408,7 @@ def run_backtest(base, bars, on_bar, params, config, symbol="", timeframe="",
     """`bars` are the strategy candles (with `first` indices into `base`)."""
     config = dict(DEFAULT_CONFIG, **{k: (str(v).upper() if k in TEXT_CONFIG else float(v))
                                      for k, v in config.items() if k in DEFAULT_CONFIG})
-    context = Context(bars, params, symbol, timeframe)
+    context = Context(bars, params, symbol, timeframe, base, day)
     swaps = bool(config["swap_long"] or config["swap_short"])
     nights = rollover_nights(base["time"], day[0], day[1], int(config["swap_triple_day"])) if swaps else None
     broker = Broker(context, config, symbol, fx_series, nights)
@@ -385,7 +442,7 @@ def run_backtest(base, bars, on_bar, params, config, symbol="", timeframe="",
         close = float(bars["close"][index])
         context.balance = broker.balance
         context.equity = broker.balance + broker.unrealized(close)
-        context._advance(index)
+        context._advance(index, end)
         context._now = base_time[end - 1]
         on_bar(context)
         equity[index] = context.equity

@@ -14,6 +14,7 @@ export const TIMEFRAMES: Record<string, { seconds: number; period: Period }> = {
   H1: { seconds: 3600, period: { type: 'hour', span: 1 } },
   H4: { seconds: 14400, period: { type: 'hour', span: 4 } },
   D1: { seconds: 86400, period: { type: 'day', span: 1 } },
+  W1: { seconds: 604800, period: { type: 'week', span: 1 } },
 }
 
 export const BUILTIN_INDICATORS = ['MA', 'EMA', 'VOL', 'RSI', 'MACD']

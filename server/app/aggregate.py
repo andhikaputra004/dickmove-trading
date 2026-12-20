@@ -5,9 +5,13 @@ from zoneinfo import ZoneInfo
 import numpy as np
 import pandas as pd
 
-TIMEFRAMES = {"M1": 60, "M5": 300, "M15": 900, "M30": 1800, "H1": 3600, "H4": 14400, "D1": 86400}
+TIMEFRAMES = {"M1": 60, "M5": 300, "M15": 900, "M30": 1800, "H1": 3600, "H4": 14400, "D1": 86400, "W1": 604800}
 FIELDS = ("time", "open", "high", "low", "close", "volume")
 HOUR = 3_600_000
+DAY = 24 * HOUR
+# W1 opens on Sunday at the day boundary (17:00 New York): the Friday close and the Sunday reopen bracket the trading
+# week. 1970-01-01 was a Thursday, so the first Sunday is day 3 of the epoch.
+WEEK_ANCHOR = 3 * DAY
 
 Bars = Dict[str, np.ndarray]
 
@@ -25,29 +29,39 @@ def check_day(day_tz: str, day_hour: int):
         raise BadRequest("Jam batas hari harus 0-23.")
 
 
+def _opens(keys, size: int, anchor: int, day_tz: str, day_hour: int):
+    """UTC open (ms) of the local-time candle number `keys`, with the offset in force at the boundary itself."""
+    opens = pd.DatetimeIndex((keys * size + anchor + day_hour * HOUR).astype("datetime64[ms]"))
+    opens = opens.tz_localize(day_tz, ambiguous=np.ones(len(opens), dtype=bool), nonexistent="shift_forward")
+    return opens.tz_convert("UTC").tz_localize(None).to_numpy().astype("datetime64[ms]").astype("int64")
+
+
 def aggregate(base: Bars, timeframe: str, day_tz: str = "America/New_York", day_hour: int = 17) -> Bars:
-    """Aggregate base bars. Adds `first`: index of the first base bar of every candle. Gaps stay gaps."""
+    """Aggregate base bars. Adds `first` (index of the first base bar of every candle) and `end` (the moment the
+    candle's period is over, exclusive; it does not depend on the data). Gaps stay gaps."""
     seconds = TIMEFRAMES[timeframe]
     times = base["time"]
     if not len(times):
         empty = {field: base[field][:0] for field in FIELDS}
         empty["first"] = np.array([], dtype="int64")
+        empty["end"] = np.array([], dtype="int64")
         return empty
     size = seconds * 1000
     if seconds <= 3600:
         keys = times // size
         first = np.flatnonzero(np.r_[True, keys[1:] != keys[:-1]])
         starts = keys[first] * size
+        ends = starts + size
     else:
-        # H4 and D1 are anchored to the trading day boundary in local time (follows DST).
+        # H4, D1 and W1 are anchored to the trading day boundary in local time (follows DST).
         local = pd.DatetimeIndex(times.astype("datetime64[ms]")).tz_localize("UTC").tz_convert(day_tz)
         local = local.tz_localize(None).to_numpy().astype("datetime64[ms]").astype("int64")
-        keys = (local - day_hour * HOUR) // size
+        anchor = WEEK_ANCHOR if seconds >= TIMEFRAMES["W1"] else 0
+        keys = (local - day_hour * HOUR - anchor) // size
         first = np.flatnonzero(np.r_[True, keys[1:] != keys[:-1]])
         # The offset in force at the boundary itself, which may differ from the one at the first bar.
-        opens = pd.DatetimeIndex((keys[first] * size + day_hour * HOUR).astype("datetime64[ms]"))
-        opens = opens.tz_localize(day_tz, ambiguous=np.ones(len(opens), dtype=bool), nonexistent="shift_forward")
-        starts = opens.tz_convert("UTC").tz_localize(None).to_numpy().astype("datetime64[ms]").astype("int64")
+        starts = _opens(keys[first], size, anchor, day_tz, day_hour)
+        ends = _opens(keys[first] + 1, size, anchor, day_tz, day_hour)
     last = np.r_[first[1:], len(times)] - 1
     return {
         "time": starts,
@@ -57,6 +71,7 @@ def aggregate(base: Bars, timeframe: str, day_tz: str = "America/New_York", day_
         "close": base["close"][last],
         "volume": np.add.reduceat(base["volume"], first),
         "first": first,
+        "end": ends,
     }
 
 
