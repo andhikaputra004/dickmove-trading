@@ -10,6 +10,7 @@ from pathlib import Path
 
 import pandas as pd
 
+from . import capture
 from .aggregate import FIELDS, TIMEFRAMES, BadRequest, aggregate, check_day
 
 SCHEMA = """
@@ -140,7 +141,10 @@ class Store:
             row = db.execute("SELECT summary, result FROM runs WHERE id=?", (run_id,)).fetchone()
         if not row:
             raise NotFound("Run tidak ditemukan.")
-        return dict(json.loads(row[0]), **json.loads(row[1]))
+        run = dict(json.loads(row[0]), **json.loads(row[1]))
+        if "trades" in run and "equity" in run:  # a plain backtest run: say what was captured (old runs: legacy)
+            run["capture"] = capture.summary(run)
+        return run
 
     # research governance
 

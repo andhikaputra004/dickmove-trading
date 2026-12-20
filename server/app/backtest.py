@@ -17,6 +17,7 @@ import numpy as np
 
 import pandas as pd
 
+from . import capture
 from .aggregate import FIELDS, TIMEFRAMES, aggregate
 from .instruments import LOT_STEP, quote_to_account_rate
 from .validation import daily_mtm_metrics
@@ -54,7 +55,7 @@ class Pending:
 
 class Position:
     __slots__ = ("side", "lots", "entry_time", "entry_price", "sl", "tp", "initial_sl", "stops",
-                 "entry_index", "margin", "swap")
+                 "entry_index", "margin", "swap", "id", "spread_paid", "slip_paid", "resized", "entry_mode")
 
     def __init__(self, side, lots, entry_time, entry_price, sl, tp):
         self.side, self.lots, self.entry_time, self.entry_price, self.sl, self.tp = (
@@ -64,6 +65,10 @@ class Position:
         self.entry_index = -1  # base bar the position was filled on
         self.margin = 0.0  # margin held, in the account currency
         self.swap = 0.0  # swap booked so far, in the account currency
+        self.id = 0  # DIAGNOSIS capture: the position's number
+        self.spread_paid = self.slip_paid = 0.0  # entry-side friction of the lots held, account currency (capture)
+        self.resized = False
+        self.entry_mode = "open"  # "open", or "limit" / "stop" for a pending order filled inside its bar
 
     @property
     def direction(self):
@@ -301,6 +306,9 @@ class Broker:
         self.index = 0  # base bar being processed
         self.orders = []  # one record per pending order, with how it ended
         self.active = None  # the pending order waiting for its price (one at a time)
+        self.capture = capture.enabled()
+        self.positions = 0
+        self.slip = 0.0  # slippage of the order being carried out (capture only)
 
     def skip(self, reason):
         self.skipped += 1
@@ -321,7 +329,7 @@ class Broker:
             return 0.0
         return lots * self.config["contract_size"] * price * self.rate(price, time) / leverage
 
-    def exit(self, time, price, reason, lots=None):
+    def exit(self, time, price, reason, lots=None, friction=None):
         """Close the whole position, or `lots` of it (the rest stays open with its entry and stops)."""
         position = self.context.position
         closed = position.lots if lots is None or lots >= position.lots - 1e-9 else lots
@@ -334,7 +342,7 @@ class Broker:
         r_multiple = (price - position.entry_price) * position.direction / risked if risked and risked > 0 else None
         if reason == "sl" and position.stops:
             reason = "trail"
-        self.trades.append({
+        trade = {
             "side": position.side, "lots": float(closed) if not whole else position.lots,
             "entry_time": int(position.entry_time),
             "entry_price": float(position.entry_price), "exit_time": int(time), "exit_price": float(price),
@@ -342,7 +350,10 @@ class Broker:
             "swap": float(swap), "pnl": float(gross - commission + swap),
             "initial_sl": position.initial_sl, "stops": list(position.stops) if not whole else position.stops,
             "r_multiple": None if r_multiple is None else float(r_multiple),
-        })
+        }
+        if self.capture:
+            trade.update(self.captured(position, trade, closed, whole, friction))
+        self.trades.append(trade)
         if whole:
             self.context.position = None
         else:
@@ -350,13 +361,55 @@ class Broker:
             position.swap -= swap
             position.lots = round(position.lots - closed, 2)
 
+    def captured(self, position, trade, closed, whole, friction):
+        """DIAGNOSIS 01: the extra fields of one trade (cost split, initial risk, MFE/MAE, flags)."""
+        config, time, price = self.config, trade["exit_time"], trade["exit_price"]
+        unit = closed * config["contract_size"]
+        share = 1.0 if whole else closed / position.lots
+        spread_units, slip_units = friction if friction is not None else (0.0, 0.0)
+        exit_rate = self.rate(price, time)
+        spread_cost = position.spread_paid * share + spread_units * unit * exit_rate
+        slippage_cost = position.slip_paid * share + slip_units * unit * exit_rate
+        sl = position.initial_sl
+        risk = None if sl is None else (position.entry_price - sl) * position.direction
+        risk = risk if risk is not None and risk > 0 else None
+        flags = []
+        if risk is None:
+            flags.append("no_risk")
+        base = self.context._base
+        first = position.entry_index
+        last = max(first, int(np.searchsorted(base["time"], time)))
+        window = slice(first, last + 1)
+        mfe, mae, ambiguous = capture.excursions(
+            position.side, position.entry_price, config["spread"],
+            (base["open"][window], base["high"][window], base["low"][window]), price, trade["reason"],
+            position.entry_mode, position.sl, position.tp)
+        if ambiguous:
+            flags.append("intrabar_ambiguous")
+        if position.resized:
+            flags.append("resized")
+        if not whole:
+            flags.append("partial_exit")
+        return {
+            "id": len(self.trades) + 1, "position_id": position.id, "direction": position.direction,
+            "entry_index": int(first), "exit_index": int(last),
+            "risk_price": None if risk is None else float(risk),
+            "risk_money": None if risk is None else float(risk * unit * self.rate(position.entry_price, position.entry_time)),
+            "spread_cost": float(spread_cost), "slippage_cost": float(slippage_cost),
+            "costs_total": float(spread_cost + slippage_cost + trade["commission"] - trade["swap"]),
+            "mfe_price": mfe, "mae_price": mae,
+            "mfe_r": None if risk is None else float(mfe / risk), "mae_r": None if risk is None else float(mae / risk),
+            "flags": flags}
+
     def exit_price(self, bid):
         long = self.context.position.side == "long"
         slip = self.config["slippage"]
         return bid - slip if long else bid + self.config["spread"] + slip
 
     def exit_at_market(self, time, bid, reason, lots=None):
-        self.exit(time, self.exit_price(bid), reason, lots)
+        long = self.context.position.side == "long"
+        self.exit(time, self.exit_price(bid), reason, lots,
+                  (0.0 if long else self.config["spread"], self.config["slippage"]))
 
     def rollover(self, index):
         """Book the swap when the position is held across the rollover that opens base bar `index`."""
@@ -379,6 +432,7 @@ class Broker:
         position = self.context.position
         slip = self.config["slippage"] if slippage is None else slippage
         price = bid + self.config["spread"] + slip if side == "long" else bid - slip
+        self.slip = slip
         if position and position.side != side:
             self.exit_at_market(time, bid, "signal")  # costs are booked before the new size is worked out
             position = None
@@ -413,6 +467,12 @@ class Broker:
             return "insufficient_margin"
         position = Position(side, lots, time, price, sl, tp)
         position.entry_index, position.margin = self.index, margin
+        if self.capture:
+            self.positions += 1
+            position.id = self.positions
+            unit = lots * self.config["contract_size"] * self.rate(price, time)
+            position.spread_paid = (self.config["spread"] if side == "long" else 0.0) * unit
+            position.slip_paid = slip * unit
         self.context.position = position
         return "filled"
 
@@ -421,6 +481,7 @@ class Broker:
         if lots == position.lots:
             return
         self.resizes += 1
+        position.resized = True
         if lots <= 0:
             self.exit_at_market(time, bid, "resize")
             self.skip("zero_size")
@@ -437,6 +498,10 @@ class Broker:
             if margin > equity - position.margin:
                 self.skip("insufficient_margin")
                 return
+            if self.capture:
+                unit = delta * self.config["contract_size"] * self.rate(price, time)
+                position.spread_paid += (self.config["spread"] if position.side == "long" else 0.0) * unit
+                position.slip_paid += self.slip * unit
             position.entry_price = (position.entry_price * position.lots + price * delta) / (position.lots + delta)
             position.lots = round(position.lots + delta, 2)
             position.margin += margin
@@ -476,7 +541,8 @@ class Broker:
             return False
         self.stop_outs.append({"time": int(time), "side": position.side, "equity": float(equity),
                                "margin": float(position.margin), "level": float(level)})
-        self.exit(time, mark - position.direction * config["slippage"], "stop_out")
+        spread = 0.0 if position.side == "long" else config["spread"]
+        self.exit(time, mark - position.direction * config["slippage"], "stop_out", None, (spread, config["slippage"]))
         return True
 
     def check_levels(self, time, open_, high, low, target=True):
@@ -488,8 +554,8 @@ class Broker:
         spread = 0.0 if position.side == "long" else self.config["spread"]
         sign = position.direction
         open_, worst, best = open_ + spread, (low if sign > 0 else high) + spread, (high if sign > 0 else low) + spread
-        stop = lambda price: self.exit(time, price - sign * slip, "sl")
-        target = lambda price: self.exit(time, price, "tp")
+        stop = lambda price: self.exit(time, price - sign * slip, "sl", None, (spread, slip))
+        target = lambda price: self.exit(time, price, "tp", None, (spread, 0.0))
         if sl is not None and (open_ - sl) * sign <= 0:
             stop(open_)
         elif tp is not None and (open_ - tp) * sign >= 0:
@@ -562,6 +628,8 @@ class Broker:
             self.skip(outcome)
         if outcome in ("filled", "resized"):
             self.finish(time, "filled", None, self.context.position.entry_price if outcome == "filled" else fill)
+            if outcome == "filled":
+                self.context.position.entry_mode = "open" if gap else pending.kind
             if self.context.position:
                 # Audit F05: a fill and a stop in the same bar. A gap fill is at the open, so the whole bar counts;
                 # inside the bar the target is left out (the order of high and low is unknown) but the stop is not.
@@ -669,6 +737,7 @@ def run_backtest(base, bars, on_bar, params, config, symbol="", timeframe="",
         "warnings": context.warnings,
         "equity": equity_points(bars["time"], equity, drawdown),
         "config": config,
+        **({"capture": capture.summary({"trades": broker.trades})} if broker.capture else {}),
     }
 
 

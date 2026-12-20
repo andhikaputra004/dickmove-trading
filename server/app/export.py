@@ -14,7 +14,9 @@ from html import escape
 from .validation import finite_safe
 
 TRADE_COLUMNS = ["trade_no", "side", "lots", "entry_time_utc", "entry_time", "entry_price", "exit_time_utc", "exit_time",
-                 "exit_price", "sl", "tp", "initial_sl", "reason", "commission", "swap", "pnl", "r_multiple", "stops"]
+                 "exit_price", "sl", "tp", "initial_sl", "reason", "commission", "swap", "pnl", "r_multiple", "stops",
+                 "trade_id", "position_id", "risk_price", "risk_money", "mfe_price", "mae_price", "mfe_r", "mae_r",
+                 "spread_cost", "slippage_cost", "costs_total", "flags"]
 EQUITY_COLUMNS = ["timestamp", "time_utc", "equity", "drawdown"]
 FORMULA_START = ("=", "+", "-", "@", "\t", "\r")
 CHART_POINTS = 1000
@@ -54,7 +56,9 @@ def trades_csv(run: dict) -> str:
             yield [n, t.get("side"), t.get("lots"), utc(t.get("entry_time")), t.get("entry_time"), t.get("entry_price"),
                    utc(t.get("exit_time")), t.get("exit_time"), t.get("exit_price"), t.get("sl"), t.get("tp"),
                    t.get("initial_sl"), t.get("reason"), t.get("commission"), t.get("swap"), t.get("pnl"),
-                   t.get("r_multiple"), stops]
+                   t.get("r_multiple"), stops, t.get("id"), t.get("position_id"), t.get("risk_price"),
+                   t.get("risk_money"), t.get("mfe_price"), t.get("mae_price"), t.get("mfe_r"), t.get("mae_r"),
+                   t.get("spread_cost"), t.get("slippage_cost"), t.get("costs_total"), ";".join(t.get("flags") or [])]
     return _csv(TRADE_COLUMNS, rows())
 
 
