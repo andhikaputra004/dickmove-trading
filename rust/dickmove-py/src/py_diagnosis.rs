@@ -1,6 +1,10 @@
 //! PyO3 bindings for RUST-DIAGNOSIS Wave 1: `diagnosis.py` and `replay_sl.py`.
 
 use dickmove_core::aggregate::BaseBars;
+use dickmove_core::diag_bootstrap::{
+    bootstrap_difference_ci as core_bootstrap_difference_ci,
+    bootstrap_mean_ci as core_bootstrap_mean_ci,
+};
 use dickmove_core::diagnosis::{
     day_and_hour as core_day_and_hour, diagnose as core_diagnose,
     entry_features as core_entry_features, group_stats as core_group_stats,
@@ -19,6 +23,15 @@ fn extract_i64_slice_or_vec(obj: &Bound<'_, PyAny>) -> PyResult<Vec<i64>> {
         }
     }
     obj.extract::<Vec<i64>>()
+}
+
+fn extract_f64_slice_or_vec(obj: &Bound<'_, PyAny>) -> PyResult<Vec<f64>> {
+    if let Ok(arr) = obj.extract::<PyReadonlyArray1<'_, f64>>() {
+        if let Ok(s) = arr.as_slice() {
+            return Ok(s.to_vec());
+        }
+    }
+    obj.extract::<Vec<f64>>()
 }
 
 fn extract_diag_trades(trades_list: &Bound<'_, PyList>) -> PyResult<Vec<TradeInput>> {
@@ -380,6 +393,34 @@ pub fn replay_sl_rust(
     Ok(out.unbind())
 }
 
+#[pyfunction]
+#[pyo3(signature = (values, seed, level=0.95, resamples=1000))]
+pub fn diag_bootstrap_mean_ci(
+    py: Python<'_>,
+    values: &Bound<'_, PyAny>,
+    seed: u64,
+    level: f64,
+    resamples: usize,
+) -> PyResult<Option<(f64, f64)>> {
+    let vals = extract_f64_slice_or_vec(values)?;
+    Ok(py.detach(|| core_bootstrap_mean_ci(&vals, seed, level, resamples)))
+}
+
+#[pyfunction]
+#[pyo3(signature = (a, b, seed, level=0.95, resamples=1000))]
+pub fn diag_bootstrap_difference_ci(
+    py: Python<'_>,
+    a: &Bound<'_, PyAny>,
+    b: &Bound<'_, PyAny>,
+    seed: u64,
+    level: f64,
+    resamples: usize,
+) -> PyResult<Option<(f64, f64)>> {
+    let va = extract_f64_slice_or_vec(a)?;
+    let vb = extract_f64_slice_or_vec(b)?;
+    Ok(py.detach(|| core_bootstrap_difference_ci(&va, &vb, seed, level, resamples)))
+}
+
 pub fn register(m: &Bound<'_, PyModule>) -> PyResult<()> {
     m.add_function(wrap_pyfunction!(diag_session_labels, m)?)?;
     m.add_function(wrap_pyfunction!(diag_day_and_hour, m)?)?;
@@ -387,5 +428,7 @@ pub fn register(m: &Bound<'_, PyModule>) -> PyResult<()> {
     m.add_function(wrap_pyfunction!(diag_group_stats, m)?)?;
     m.add_function(wrap_pyfunction!(diag_diagnose, m)?)?;
     m.add_function(wrap_pyfunction!(replay_sl_rust, m)?)?;
+    m.add_function(wrap_pyfunction!(diag_bootstrap_mean_ci, m)?)?;
+    m.add_function(wrap_pyfunction!(diag_bootstrap_difference_ci, m)?)?;
     Ok(())
 }

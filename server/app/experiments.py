@@ -4,7 +4,7 @@ import os
 
 import numpy as np
 
-from . import overlay
+from . import overlay, rust_bridge
 
 VERSION = 1
 MIN_TRADES = 30
@@ -49,6 +49,9 @@ def validate_change(change, params) -> dict:
 
 def bootstrap_difference_ci(a, b, seed, level=LEVEL, resamples=RESAMPLES):
     """CI of mean(b) - mean(a) from independent bootstrap resamples (deterministic for a seed)."""
+    native = rust_bridge.get_native("diag_bootstrap")
+    if native is not None:
+        return native.diag_bootstrap_difference_ci(a, b, int(seed) & 0xFFFFFFFFFFFFFFFF, float(level), int(resamples))
     if len(a) < 2 or len(b) < 2:
         return None
     rng = np.random.default_rng(seed)

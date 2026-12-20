@@ -12,6 +12,8 @@ from app import (
     backtest,
     diagnosis,
     entry_exit,
+    experiments,
+    findings,
     importer,
     instruments,
     market,
@@ -665,6 +667,44 @@ def test_diag_wave2_entry_exit_golden_scenarios_and_synthetic_parity(monkeypatch
     ctl.event.set()
     with pytest.raises(Cancelled):
         entry_exit.entry_variants(run, base, max_trades=50, ctl=ctl)
+
+
+# ---- RUST-DIAGNOSIS Wave 3 (KD3.1): streaming bootstrap CI parity & determinism ------------------------
+
+def test_diag_wave3_bootstrap_determinism_and_statistical_parity(monkeypatch):
+    rng = np.random.default_rng(777)
+    vals = rng.normal(-0.45, 0.8, 300).tolist()
+    a = rng.normal(10.0, 25.0, 250).tolist()
+    b = rng.normal(24.0, 25.0, 250).tolist()
+
+    monkeypatch.setenv("DICKMOVE_RUST_ENGINE", "0")
+    py_mean = findings.bootstrap_mean_ci(vals, seed=42, resamples=4000)
+    py_diff = experiments.bootstrap_difference_ci(a, b, seed=42, resamples=4000)
+
+    monkeypatch.setenv("DICKMOVE_RUST_ENGINE", "1")
+    monkeypatch.setenv("DICKMOVE_RUST_DIAG_BOOTSTRAP", "1")
+    rs_mean_1 = findings.bootstrap_mean_ci(vals, seed=42, resamples=4000)
+    rs_mean_2 = findings.bootstrap_mean_ci(vals, seed=42, resamples=4000)
+    rs_mean_other = findings.bootstrap_mean_ci(vals, seed=43, resamples=4000)
+    rs_diff_1 = experiments.bootstrap_difference_ci(a, b, seed=42, resamples=4000)
+    rs_diff_2 = experiments.bootstrap_difference_ci(a, b, seed=42, resamples=4000)
+    rs_diff_other = experiments.bootstrap_difference_ci(a, b, seed=43, resamples=4000)
+
+    assert rs_mean_1 == rs_mean_2 and rs_mean_1 != rs_mean_other
+    assert rs_diff_1 == rs_diff_2 and rs_diff_1 != rs_diff_other
+    # Tight statistical agreement at 4000 resamples + identical sign/side of zero
+    assert abs(rs_mean_1[0] - py_mean[0]) < 0.03 and abs(rs_mean_1[1] - py_mean[1]) < 0.03
+    assert rs_mean_1[1] < 0 and py_mean[1] < 0
+    assert abs(rs_diff_1[0] - py_diff[0]) < 1.2 and abs(rs_diff_1[1] - py_diff[1]) < 1.2
+    assert rs_diff_1[0] > 0 and py_diff[0] > 0
+
+    # Edge cases & kill-switch fallback
+    assert findings.bootstrap_mean_ci([1.0], seed=1) is None
+    assert experiments.bootstrap_difference_ci([1.0], [2.0, 3.0], seed=1) is None
+    monkeypatch.setenv("DICKMOVE_RUST_DIAG_BOOTSTRAP", "0")
+    assert findings.bootstrap_mean_ci(vals, seed=42, resamples=4000) == py_mean
+    assert experiments.bootstrap_difference_ci(a, b, seed=42, resamples=4000) == py_diff
+
 
 
 

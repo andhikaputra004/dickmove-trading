@@ -5,6 +5,7 @@
 
 pub mod aggregate;
 pub mod broker;
+pub mod diag_bootstrap;
 pub mod diagnosis;
 pub mod entry_exit;
 pub mod importer;
@@ -45,6 +46,7 @@ pub const READY_MODULES: &[&str] = &[
     "diagnosis",
     "replay_sl",
     "entry_exit",
+    "diag_bootstrap",
 ];
 
 /// Return health and build metadata for the Rust core engine.

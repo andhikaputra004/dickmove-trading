@@ -112,7 +112,7 @@ pub fn norm_inv_cdf(p: f64) -> f64 {
 }
 
 /// Deterministic Xoshiro256++ PRNG seeded via SplitMix64 from `(seed, stream_index)`.
-struct FastRng {
+pub(crate) struct FastRng {
     s: [u64; 4],
 }
 
@@ -126,7 +126,7 @@ impl FastRng {
         z ^ (z >> 31)
     }
 
-    fn from_seed(seed: u64, stream: u64) -> Self {
+    pub(crate) fn from_seed(seed: u64, stream: u64) -> Self {
         let mut x = seed ^ stream.wrapping_mul(0xD1B5_4A32_D192_ED03);
         let s = [
             Self::splitmix64(&mut x),
@@ -155,7 +155,7 @@ impl FastRng {
 
     /// Unbiased bounded integer in `0..bound` (Lemire's fast range).
     #[inline]
-    fn gen_range(&mut self, bound: usize) -> usize {
+    pub(crate) fn gen_range(&mut self, bound: usize) -> usize {
         let b = bound as u64;
         let mut x = self.next_u64();
         let mut m = (x as u128) * (b as u128);

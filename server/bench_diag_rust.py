@@ -119,12 +119,29 @@ def _bench_entry_timing_eff_bridge():
     return elapsed
 
 
+def _bench_diag_bootstrap_10k():
+    import numpy as np
+    from app import experiments, findings
+
+    rng = np.random.default_rng(806)
+    vals = rng.normal(-0.3, 1.0, 10_000).tolist()
+    a = rng.normal(5.0, 20.0, 10_000).tolist()
+    b = rng.normal(12.0, 20.0, 10_000).tolist()
+    t0 = time.perf_counter()
+    ci1 = findings.bootstrap_mean_ci(vals, seed=42, resamples=1000)
+    ci2 = experiments.bootstrap_difference_ci(a, b, seed=42, resamples=1000)
+    elapsed = time.perf_counter() - t0
+    assert ci1 is not None and ci2 is not None
+    return elapsed
+
+
 BENCHMARKS = {
     "diagnosis_200k_m15": ("Diagnosis 7-dimensi (200k M1, M15, ~1.4k trade)", _bench_diagnosis_200k),
     "replay_sl_200k_n60": ("Replay SL pasca-stop (200k M1, M15, N=60)", _bench_replay_sl_200k),
     "overlay_session_2k": ("Overlay TZ lookup per-sinyal (2.000 single-call session_labels)", _bench_overlay_session_2k),
     "entry_variants_300": ("Entry variants 300 trade x 5 (1.500 micro-backtest M15)", _bench_entry_variants_300),
     "entry_timing_eff_bridge": ("Entry timing + Efficiency + Cost bridge (200k M1, ~1.4k trade)", _bench_entry_timing_eff_bridge),
+    "diag_bootstrap_10k": ("Streaming Bootstrap CI (findings + experiments, N=10k, 1.000 resample)", _bench_diag_bootstrap_10k),
 }
 
 
