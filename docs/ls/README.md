@@ -48,14 +48,15 @@ Di contoh Juni 2017 TTPK tertipis terbentuk setelah ekor 23 Juni menembus Main K
 
 ## Candle panjang
 Kalau satu candle TF asal menembus garis (open dan close di sisi berbeda) dan panjangnya minimal 2x rata-rata 14 candle
-sebelumnya, pengkolan di dalamnya dicari di TF lebih kecil sampai M1. Pengkolan itu didahulukan daripada pengkolan lebih
-besar yang baru terbentuk sesudahnya. Angka 2x dan 14 adalah pilihan kita, bukan dari Daud atau RTM.
+sebelumnya, zona = pengkolan yang **ditembus** candle itu, dicari di TF lebih kecil mulai dari yang terbesar sampai M1.
+Pengkolannya boleh mulai sebelum candle panjang. Ia didahulukan daripada pengkolan yang baru terbentuk sesudahnya.
+Angka 2x dan 14 adalah pilihan kita, bukan dari Daud atau RTM.
 
-Contoh EURUSD D1, garis 1.16692, candle 14 November 2017: zona 1.16614 - 1.16708 (H1). Aturan lama memberi
-1.17177 - 1.19404 (D1), yang tidak menyentuh garis.
+Contoh koreksi pengguna, EURUSD D1, garis 1.16692: zona 1.16376 - 1.16780 (H4, 10-14 November 2017). Tanpa aturan ini
+hasilnya 1.17177 - 1.19404 (D1), yang tidak menyentuh garis.
 
 ![Candle panjang di D1](10-candle-panjang-d1.png)
-![Isi candle yang sama di H1](11-candle-panjang-h1.png)
+![Zona yang sama di H1](11-candle-panjang-h1.png)
 
 ## Backtest (`strategies/ls_entry.py`)
 Aturan entry, SL dan TP adalah asumsi, bukan materi Daud; bahu kiri diganti swing otomatis (5 candle kiri-kanan).

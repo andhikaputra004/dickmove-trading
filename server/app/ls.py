@@ -22,16 +22,16 @@ def _mirror(data):
 def _search(high, low, close, level, params, inside=None, every=None, window=None):
     """Upper LS. Without `inside`: the first box to be confirmed. With `inside` = (from index, last break index,
     upper bound, lower bound): the smallest box that lies inside the previous one, with no tolerance to the line.
-    `window` = (from index, last break index): only look there; the peak still counts from the first candle."""
+    `window` = (first, last index): the break must fall there; the pengkolan itself may start earlier."""
     count, left, max_len = len(high), int(params["left"]), int(params["max_len"])
     if count < 4:
         return None
     peaks = np.maximum.accumulate(high).tolist()
     high, low, close = high.tolist(), low.tolist(), close.tolist()
-    first, last, upper, lower = inside or (*(window or (1, count - 1)), None, None)
+    first, last, upper, lower = inside or (1, window[1] if window else count - 1, None, None)
     tolerance = 0.0 if inside else float(params["tolerance"])
     best = None  # (rank, a, b, i, k)
-    for i in range(max(1, first), min(count - 2, last - 1)):
+    for i in range(max(1, first, window[0] - max_len if window else 1), min(count - 2, last - 1)):
         # "First" means confirmed first: ranking by the A candle instead would let a later break replace a box
         # that was already drawn (repaint).
         if inside is None and best is not None and i + 2 >= best[4]:
@@ -49,7 +49,7 @@ def _search(high, low, close, level, params, inside=None, every=None, window=Non
             b = max(b, high[k])
             if b >= peaks[i]:
                 break
-        if broke is None or broke < i + 2 or b <= high[i]:
+        if broke is None or broke < i + 2 or b <= high[i] or window and broke < window[0]:
             continue
         height = b - a
         if every is not None:  # TTPK: any pengkolan inside the Main Kink that touches the line
@@ -126,7 +126,7 @@ def closed_candles(base, timeframe, day, step):
 
 def long_candles(data, since, level, direction, params):
     """Candles from index `since` that fall right through the line (LS bawah: rise) and are far longer than the
-    ones before them. A pengkolan inside such a candle only shows on a lower timeframe."""
+    ones before them. The pengkolan it breaks may only show on a lower timeframe."""
     if direction == "down":
         data, level = _mirror(data), -level
     size, average = data["high"] - data["low"], int(params["average"])
@@ -141,7 +141,7 @@ def analyze(base, line, day=("America/New_York", 17), params=None, base_seconds=
 
     `ttpk` (RTM Zones view): every pengkolan inside the main box that touches the line, widest first.
     They may nest.
-    A pengkolan hidden inside a long candle of the line's timeframe goes before a bigger one that forms later.
+    The pengkolan broken by a long candle of the line's timeframe goes before a bigger one that forms later.
     `lookback`: do not read further back than this many candles of the line's timeframe."""
     params = dict(DEFAULTS, **(params or {}))
     level, since, direction = float(line["level"]), int(line["time"]), line["direction"]
