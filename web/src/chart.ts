@@ -3,6 +3,7 @@ import { api, type Candle, type Day, type IndicatorResult, type Trade } from './
 import { effectiveMagnet, keepTimes, type Drawing, type Magnet } from './drawings'
 import { stopAt } from './simulation'
 import { registerCustomOverlays } from './overlays'
+import type { LsShape } from './ls'
 
 registerCustomOverlays()
 
@@ -340,6 +341,30 @@ export class ChartController {
     const ids = [...this.chart.getOverlays({ groupId: 'user' }), ...this.chart.getOverlays({ groupId: 'measure' })].map((o) => o.id)
     if (this.pending && !ids.includes(this.pending)) ids.push(this.pending)
     for (const id of ids) this.chart.overrideOverlay({ id, mode })
+  }
+
+  // LS boxes
+
+  private hidden: string[] = []
+
+  /** Hide these drawings on this view without changing what is saved; others get their own visibility back. */
+  hideLines(ids: string[]) {
+    for (const id of new Set([...this.hidden, ...ids])) {
+      const own = this.drawings.find((d) => d.id === id)?.visible ?? true
+      this.chart.overrideOverlay({ id, visible: own && !ids.includes(id) })
+    }
+    this.hidden = ids
+  }
+
+  setLs(shapes: LsShape[]) {
+    this.chart.removeOverlay({ groupId: 'ls' })
+    for (const shape of shapes) {
+      this.chart.createOverlay({
+        name: 'lsBox', groupId: 'ls', lock: true,
+        points: [shape.top, ...(shape.bottom === null ? [] : [shape.bottom])].map((value) => ({ timestamp: shape.time, value })),
+        extendData: { text: shape.text, color: shape.color, ignored: shape.ignored, main: shape.main, thick: shape.thick },
+      })
+    }
   }
 
   // backtest trades

@@ -5,7 +5,9 @@ import { BUILTIN_INDICATORS, ChartController, precisionOf, TIMEFRAMES, type Magn
 import { formatTime, parseUtc } from './format'
 import { restyled, styleFor } from './drawings'
 import { ImportDialog } from './ImportDialog'
-import { FLOATING, TOOLS } from './overlays'
+import { LS_LINES, LS_MODES, LS_STYLES, RTM_MODES, type LsMode, type LsStyle } from './ls'
+import { FLOATING, LS_TOOLS, TOOLS } from './overlays'
+import { useLs } from './useLs'
 import { FloatingToolbar } from './FloatingToolbar'
 import { ParamsForm } from './ParamsForm'
 import { ReplayController } from './replay'
@@ -60,6 +62,9 @@ export function App() {
   const latest = useRef({ interval, dataset, timeframe })
   latest.current = { interval, dataset, timeframe }
 
+  const [lsMode, setLsMode] = useState<LsMode>(() => stored('lsMode', 'all'))
+  const [lsStyle, setLsStyle] = useState<LsStyle>(() => stored('lsStyle', 'zona'))
+  const [lookback, setLookback] = useState<number>(() => stored('lsLookback', 2000))
   const replayRef = useRef<ReplayController | null>(null)
   const scripts = useScriptIndicators(controller, view)
   const refreshScripts = useRef(scripts.refresh)
@@ -125,7 +130,10 @@ export function App() {
     localStorage.setItem('timeframe', JSON.stringify(timeframe))
     localStorage.setItem('dayBoundary', JSON.stringify(day))
     localStorage.setItem('indicators', JSON.stringify(builtins))
-  }, [datasetId, timeframe, day, builtins])
+    localStorage.setItem('lsMode', JSON.stringify(lsMode))
+    localStorage.setItem('lsStyle', JSON.stringify(lsStyle))
+    localStorage.setItem('lsLookback', JSON.stringify(lookback))
+  }, [datasetId, timeframe, day, builtins, lsMode, lsStyle, lookback])
 
   // a different symbol ends the replay; a different timeframe keeps its position
   useEffect(() => { replay.exit(); setPicking(false); setPending(null); setAnchor(null); setSimulation(null) }, [datasetId])
@@ -203,8 +211,9 @@ export function App() {
     controller?.cancelDrawing()
     controller?.clearMeasure()
     if (!name || !drawings.ready) return
-    const styles = styleFor(color, width)
-    controller?.startDrawing(name, name === 'textNote' ? 'Catatan' : null, styles, () => setTool(null))
+    const direction = LS_LINES[name]
+    const styles = styleFor(direction ? (direction === 'up' ? '#ef5350' : '#26a69a') : color, direction ? 2 : width)
+    controller?.startDrawing(name, direction ? { timeframe } : name === 'textNote' ? 'Catatan' : null, styles, () => setTool(null))
   }
 
   /** Sets the style for new drawings and changes only the picked property of the selected one. */
@@ -258,6 +267,7 @@ export function App() {
   }
 
   const replaying = replay.cursor !== null
+  useLs(controller, dataset?.id, drawings.items, day, timeframe, replay.cursor, lsMode, lsStyle, lookback, fail)
   const upcoming = simulation && replaying ? nextEvent(simulation, replay.cursor!) : null
   const selected = drawings.selected
 
@@ -291,6 +301,12 @@ export function App() {
             })}
           </div>
         </details>
+        <span className="group">
+          {LS_TOOLS.map((t) => <Button key={t.name} size="small" variant={tool === t.name ? 'primary' : 'secondary'} disabled={!drawings.ready} title="Klik di level bahu kiri, pada candle bahu kiri" onClick={() => pickTool(tool === t.name ? null : t.name)}>+ {t.label}</Button>)}
+          <Dropdown label="Mode LS" value={lsMode} options={lsStyle === 'rtm' ? RTM_MODES : LS_MODES} onChange={(v) => setLsMode(v as LsMode)} />
+          <Dropdown label="Gaya LS" value={lsStyle} options={LS_STYLES} onChange={(v) => setLsStyle(v as LsStyle)} />
+          {lsStyle === 'rtm' && <label className="inline">Lookback<Input type="number" size="small" min={4} value={lookback} onChange={(e) => setLookback(Number(e.target.value))} /></label>}
+        </span>
         <label className="inline">Ke tanggal<Input type="datetime-local" size="small" disabled={replaying} onChange={(e) => { const time = parseUtc(e.target.value); if (!time || time > 0) setAnchor(time) }} /></label>
         <span className="group replay">
           {!replaying && <Button size="small" variant={picking ? 'primary' : 'secondary'} disabled={!dataset} onClick={() => { setPicking(!picking); setPending(null) }}>{picking ? 'Klik candle awal… (Esc batal)' : 'Replay'}</Button>}
@@ -342,7 +358,7 @@ export function App() {
             <div data-testid="drawing-list">
               {drawings.items.map((d) => (
                 <div key={d.id} className={`row ${selected?.id === d.id ? 'active' : ''}`}>
-                  <Button size="extra-small" variant={selected?.id === d.id ? 'primary' : 'secondary'} onClick={() => drawings.select(d.id)}>{TOOLS.find((t) => t.name === d.name)?.label.split(':')[0] ?? d.name}</Button>
+                  <Button size="extra-small" variant={selected?.id === d.id ? 'primary' : 'secondary'} onClick={() => drawings.select(d.id)}>{[...TOOLS, ...LS_TOOLS].find((t) => t.name === d.name)?.label.split(':')[0] ?? d.name}</Button>
                   <Button size="extra-small" variant="secondary" onClick={() => drawings.update(d.id, { visible: !d.visible })}>{d.visible ? 'Sembunyikan' : 'Tampilkan'}</Button>
                   <Button size="extra-small" variant="secondary" onClick={() => drawings.update(d.id, { lock: !d.lock })}>{d.lock ? 'Buka kunci' : 'Kunci'}</Button>
                   <Button size="extra-small" variant="secondary" buttonType="destructive" disabled={d.lock} onClick={() => drawings.remove(d.id)}>Hapus</Button>
@@ -355,7 +371,7 @@ export function App() {
         <main>
           {selected && (
             <div className="selection">
-              <span>{TOOLS.find((t) => t.name === selected.name)?.label.split(':')[0]}</span>
+              <span>{[...TOOLS, ...LS_TOOLS].find((t) => t.name === selected.name)?.label.split(':')[0]}</span>
               {selected.name === 'textNote' && <Input key={selected.id} size="small" aria-label="Isi teks" defaultValue={String(selected.extendData ?? '')} onKeyDown={(e) => e.key === 'Enter' && e.currentTarget.blur()} onBlur={(e) => drawings.update(selected.id, { extendData: e.target.value })} />}
               <Button size="extra-small" variant="secondary" onClick={() => drawings.update(selected.id, { lock: !selected.lock })}>{selected.lock ? 'Buka kunci' : 'Kunci'}</Button>
               <Button size="extra-small" variant="secondary" onClick={() => drawings.update(selected.id, { visible: false })}>Sembunyikan</Button>

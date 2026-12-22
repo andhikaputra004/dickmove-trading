@@ -21,6 +21,7 @@ from diag_scenarios import COSTS, result_of, scenarios, walk
 
 GOLDEN = Path(__file__).parent / "fixtures" / "golden_rust_baseline.json"
 STRATEGIES_DIR = Path(__file__).resolve().parents[2] / "strategies"
+ADDED_LATER = {"ls_entry"}  # not part of the frozen golden fixture (15 strategies)
 MIN = 60_000
 HOUR = 3_600_000
 
@@ -209,6 +210,8 @@ def backtest_and_diagnosis_baseline() -> dict:
         bars_h1 = aggregate(base_15, "H1")
         strat_out = {}
         for path in sorted(STRATEGIES_DIR.glob("*.py")):
+            if path.stem in ADDED_LATER:
+                continue
             mod = _load_strategy(path)
             params = dict(getattr(mod, "PARAMS", {}))
             res = run_backtest(base_15, bars_h1, mod.on_bar, params, dict(COSTS), "XAUUSD", "H1")

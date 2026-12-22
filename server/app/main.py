@@ -20,7 +20,7 @@ from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel, Field, field_validator, model_validator
 from starlette.middleware.trustedhost import TrustedHostMiddleware
 
-from . import capture, diagnosis, entry_exit, experiments, export, findings, importer, portfolio_xray, replay_sl, scripts, selection, snapshot, validation
+from . import capture, diagnosis, entry_exit, experiments, export, findings, importer, ls, portfolio_xray, replay_sl, scripts, selection, snapshot, validation
 from .jobs import JobManager
 from .aggregate import TIMEFRAMES, BadRequest, check_day, to_candles, truncated
 from .backtest import DEFAULT_CONFIG, TEXT_CONFIG
@@ -273,6 +273,23 @@ class Drawing(BaseModel):
     extendData: Any = None
 
 
+class LsLine(BaseModel):
+    id: str
+    level: float = Field(allow_inf_nan=False)
+    time: int
+    direction: Literal["up", "down"]
+    timeframe: Literal["M1", "M5", "M15", "M30", "H1", "H4", "D1", "W1"]
+
+
+class LsRequest(BaseModel):
+    lines: List[LsLine] = Field(max_length=50)
+    until: Optional[int] = None
+    day_tz: str = DAY_TZ
+    day_hour: int = DAY_HOUR
+    ttpk: bool = False
+    lookback: Optional[int] = Field(None, ge=4)
+
+
 def create_app(data_dir, strategies_dir, indicators_dir, script_timeout: float = 300, web_dir=None) -> FastAPI:
     store = Store(Path(data_dir))
     runners = {}
@@ -375,6 +392,23 @@ def create_app(data_dir, strategies_dir, indicators_dir, script_timeout: float =
         bars = truncated(base, full, new_cursor, timeframe, day_tz, day_hour)
         start = max(0, int(np.searchsorted(bars["first"], max(seen - 1, 0), side="right")) - 1)
         return {"cursor": new_cursor, "candles": to_candles(bars, start, len(bars["time"])), "at_end": now >= total}
+
+    @app.post("/api/datasets/{dataset_id}/ls")
+    def ls_boxes(dataset_id: str, body: LsRequest):
+        """LS boxes of the user's lines. Only what was seen up to `until` (replay) and outside sealed periods."""
+        check_day(body.day_tz, body.day_hour)
+        dataset = store.dataset(dataset_id)
+        base = store.base(dataset_id)
+        keep = len(base["time"])
+        if body.until is not None:
+            keep = int(np.searchsorted(base["time"], body.until, side="right"))
+        for seal in store.seals(dataset["symbol"]):
+            keep = min(keep, int(np.searchsorted(base["time"], seal["final_start"], side="left")))
+        base = {field: values[:keep] for field, values in base.items()}
+        day = (body.day_tz, body.day_hour)
+        return {"lines": [dict(ls.analyze(base, line.model_dump(), day, base_seconds=dataset["base_seconds"],
+                                          ttpk=body.ttpk, lookback=body.lookback),
+                               id=line.id) for line in body.lines]}
 
     @app.get("/api/drawings/{symbol}")
     def drawings(symbol: str):

@@ -1,4 +1,5 @@
 import type { Drawing } from './drawings'
+import type { LsLine, LsResult } from './ls'
 import type { StepResult } from './replay'
 
 export type Candle = { timestamp: number; open: number; high: number; low: number; close: number; volume: number }
@@ -264,6 +265,7 @@ export const api = {
     request<Page>(`/datasets/${id}/candles?${query(params)}`),
   step: (id: string, params: Day & { timeframe: string; interval: string; cursor: number }) =>
     request<StepResult>(`/datasets/${id}/replay/step?${query(params)}`),
+  ls: (id: string, body: Day & { lines: LsLine[]; until: number | null; ttpk?: boolean; lookback?: number }) => request<{ lines: LsResult[] }>(`/datasets/${id}/ls`, json('POST', body)),
   drawings: (symbol: string) => request<Drawing[]>(`/drawings/${encodeURIComponent(symbol)}`),
   saveDrawings: (symbol: string, items: Drawing[]) => request(`/drawings/${encodeURIComponent(symbol)}`, json('PUT', items)),
   scripts: (kind: 'strategies' | 'indicators') => request<ScriptInfo[]>(`/scripts/${kind}`),

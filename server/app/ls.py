@@ -1,0 +1,185 @@
+"""LS 6 Zona: pengkolan di level bahu kiri (handoff bagian 4-7). Alat bantu gambar, bukan sinyal.
+
+Fungsi murni: masuk candle + garis, keluar kotak + status. Hanya candle yang sudah tutup yang dibaca.
+LS bawah dihitung sebagai cerminan LS atas, jadi aturannya hanya ditulis sekali.
+"""
+import numpy as np
+
+from .aggregate import TIMEFRAMES, aggregate
+
+# Pilihan kita, bukan aturan Daud (handoff bagian 9).
+DEFAULTS = {"break_on": "close", "left": 1, "max_len": 50, "tolerance": 0.25, "peak": 0.5, "max_scan": 20000,
+            "wick_cancels": False}  # handoff: True. Once the pullback exists, a wick through A only means "not confirmed"
+ORDER = sorted(TIMEFRAMES, key=TIMEFRAMES.__getitem__, reverse=True)  # W1 ... M1
+EMPTY = "belum ada pengkolan di garis ini"
+
+
+def _mirror(data):
+    return dict(data, high=-data["low"], low=-data["high"], close=-data["close"], open=-data["open"])
+
+
+def _search(high, low, close, level, params, inside=None, every=None):
+    """Upper LS. Without `inside`: the first box to be confirmed. With `inside` = (from index, last break index,
+    upper bound, lower bound): the smallest box that lies inside the previous one, with no tolerance to the line."""
+    count, left, max_len = len(high), int(params["left"]), int(params["max_len"])
+    if count < 4:
+        return None
+    peaks = np.maximum.accumulate(high).tolist()
+    high, low, close = high.tolist(), low.tolist(), close.tolist()
+    first, last, upper, lower = inside or (1, count - 1, None, None)
+    tolerance = 0.0 if inside else float(params["tolerance"])
+    best = None  # (rank, a, b, i, k)
+    for i in range(max(1, first), min(count - 2, last - 1)):
+        # "First" means confirmed first: ranking by the A candle instead would let a later break replace a box
+        # that was already drawn (repaint).
+        if inside is None and best is not None and i + 2 >= best[4]:
+            break
+        a = low[i]
+        if any(i - m < 0 or low[i - m] <= a for m in range(1, left + 1)):
+            continue
+        b, broke = float("-inf"), None
+        for k in range(i + 1, min(last + 1, count, i + max_len + 1)):
+            if (close[k] if params["break_on"] == "close" else low[k]) < a:
+                broke = k
+                break
+            if low[k] < a and (params["wick_cancels"] or b <= high[i]):  # no pullback yet: A is still moving
+                break
+            b = max(b, high[k])
+            if b >= peaks[i]:
+                break
+        if broke is None or broke < i + 2 or b <= high[i]:
+            continue
+        height = b - a
+        if every is not None:  # TTPK: any pengkolan inside the Main Kink, on the line or not
+            if b <= upper and a >= lower and height < upper - lower and peaks[i] >= b + float(params["peak"]) * height:
+                every.append((a, b, i, broke))
+            continue
+        if not a - tolerance * height <= level <= b + tolerance * height:
+            continue
+        if peaks[i] < b + float(params["peak"]) * height:
+            continue
+        if inside:
+            if b > upper or a < lower or height >= upper - lower:
+                continue
+            rank = (height, i)
+        else:
+            rank = (broke, i)
+        if best is None or rank < best[0]:
+            best = (rank, a, b, i, broke)
+    return None if best is None else best[1:]
+
+
+def find(data, level, direction="up", params=None, inside=None):
+    """The LS box of a line at `level` on candles that start at the line's left end, or None.
+
+    `inside` = (from index, last break index, previous top, previous bottom) asks for the smaller pengkolan."""
+    params = dict(DEFAULTS, **(params or {}))
+    if direction == "down":
+        data, level = _mirror(data), -level
+        if inside:
+            inside = (inside[0], inside[1], -inside[3], -inside[2])
+    found = _search(data["high"], data["low"], data["close"], float(level), params, inside)
+    if found is None:
+        return None
+    a, b, i, k = found
+    top, bottom = (b, a) if direction == "up" else (-a, -b)
+    return {"top": float(top), "bottom": float(bottom), "start": int(i), "break": int(k)}
+
+
+def bands(data, direction, inside, params=None):
+    """Every small pengkolan inside a box; `inside` as in `find`."""
+    params = dict(DEFAULTS, **(params or {}))
+    if direction == "down":
+        data, inside = _mirror(data), (inside[0], inside[1], -inside[3], -inside[2])
+    found = []
+    _search(data["high"], data["low"], data["close"], 0.0, params, inside, found)
+    return [{"top": float(b if direction == "up" else -a), "bottom": float(a if direction == "up" else -b),
+             "start": int(i), "break": int(k)} for a, b, i, k in found]
+
+
+def status(data, box, direction="up"):
+    """"ignored": a close beyond the box. "touched": price left the box by a whole candle and came back."""
+    top, bottom = box["top"], box["bottom"]
+    if direction == "down":
+        data, top, bottom = _mirror(data), -bottom, -top
+    after = box["break"] + 1
+    high, close = data["high"][after:], data["close"][after:]
+    if np.any(close > top):
+        return "ignored"
+    gone = np.flatnonzero(high < bottom)
+    if len(gone) and np.any(high[gone[0] + 1:] >= bottom):
+        return "touched"
+    return "untouched"
+
+
+def closed_candles(base, timeframe, day, step):
+    """Candles of `timeframe` whose period is over. `step` is the length (ms) of one base bar."""
+    data = aggregate(base, timeframe, *day)
+    if not len(base["time"]):
+        return data
+    seen = int(base["time"][-1]) + step
+    keep = int(np.searchsorted(data["end"], seen, side="right"))
+    return {key: value[:keep] for key, value in data.items()}
+
+
+def analyze(base, line, day=("America/New_York", 17), params=None, base_seconds=60, ttpk=False, lookback=None):
+    """Boxes of one line {level, time, direction, timeframe}: the main pengkolan (from the line's timeframe down to
+    the data's own) followed by the smaller ones inside it, plus the status of the main one.
+
+    `ttpk` (RTM Zones view): the smaller ones are every non-overlapping band inside the main box, widest first.
+    `lookback`: do not read further back than this many candles of the line's timeframe."""
+    params = dict(DEFAULTS, **(params or {}))
+    level, since, direction = float(line["level"]), int(line["time"]), line["direction"]
+    lower = [name for name in ORDER[ORDER.index(line["timeframe"]):] if TIMEFRAMES[name] >= base_seconds]
+    cache = {}
+    if lookback:
+        times = closed_candles(base, line["timeframe"], day, base_seconds * 1000)["time"]
+        if len(times) > lookback:
+            since = max(since, int(times[-lookback]))
+
+    def scan(name):
+        if name not in cache:
+            data = closed_candles(base, name, day, base_seconds * 1000)
+            start = int(np.searchsorted(data["end"], since, side="right"))  # the candle holding the line's left end
+            stop = start + int(params["max_scan"])
+            cache[name] = {key: value[start:stop] for key, value in data.items()}
+        return cache[name]
+
+    def box_of(data, found, name):
+        return {"timeframe": name, "top": found["top"], "bottom": found["bottom"],
+                "time": int(data["time"][found["start"]]), "break_time": int(data["time"][found["break"]]),
+                "break_end": int(data["end"][found["break"]])}
+
+    for position, name in enumerate(lower):
+        data = scan(name)
+        found = find(data, level, direction, params)
+        if found:
+            break
+    else:
+        return {"boxes": [], "status": None, "message": EMPTY}
+
+    boxes = [box_of(data, found, name)]
+    main = boxes[0]
+    result = {"boxes": boxes, "status": status(data, found, direction), "message": None}
+    if ttpk:
+        small = []
+        for name in lower[position + 1:]:
+            data = scan(name)
+            first = int(np.searchsorted(data["time"], main["time"], side="left"))
+            last = int(np.searchsorted(data["end"], main["break_end"], side="right")) - 1
+            inside = (first, last, main["top"], main["bottom"])
+            small += [box_of(data, found, name) for found in bands(data, direction, inside, params)]
+        kept = []  # the narrowest wins where bands overlap
+        for band in sorted(small, key=lambda b: b["top"] - b["bottom"]):
+            if all(band["top"] <= k["bottom"] or band["bottom"] >= k["top"] for k in kept):
+                kept.append(band)
+        boxes += kept[::-1]
+        return result
+    for name in lower[position + 1:]:
+        data = scan(name)
+        first = int(np.searchsorted(data["time"], main["time"], side="left"))
+        last = int(np.searchsorted(data["end"], main["break_end"], side="right")) - 1
+        smaller = find(data, level, direction, params, (first, last, boxes[-1]["top"], boxes[-1]["bottom"]))
+        if smaller:
+            boxes.append(box_of(data, smaller, name))
+    return result

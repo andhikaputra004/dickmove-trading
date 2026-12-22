@@ -62,6 +62,37 @@ const measure: OverlayTemplate = {
   },
 }
 
+/** The line at the bahu kiri: one point, so it stays flat however it is dragged. */
+function lsLine(side: 'up' | 'down'): OverlayTemplate<{ timeframe: string }> {
+  return {
+    ...base, name: side === 'up' ? 'lsUp' : 'lsDown', totalStep: 2,
+    createPointFigures: ({ coordinates: [a], bounding, overlay }) => a ? [
+      { type: 'line', attrs: { coordinates: [a, { x: bounding.width, y: a.y }] } },
+      { type: 'text', attrs: { x: a.x - 4, y: a.y, align: 'right', baseline: 'middle', text: `bahu kiri ${overlay.extendData?.timeframe ?? ''}` }, styles: { color: '#d1d4dc', backgroundColor: 'transparent' } },
+    ] : [],
+  }
+}
+
+/** A computed LS box (or a note): from its first candle to the right edge, never editable. */
+const lsBox: OverlayTemplate<{ text: string; color: string; ignored: boolean; main: boolean; thick?: boolean }> = {
+  name: 'lsBox', totalStep: 3, needDefaultPointFigure: false,
+  createPointFigures: ({ coordinates: [a, b], bounding, overlay }) => {
+    const { text, color, ignored, main, thick } = overlay.extendData
+    if (!a || a.x > bounding.width) return [] // not on screen yet: no floating label
+    const tone = ignored ? '#868993' : color
+    const tag: OverlayFigure = {
+      type: 'text', ignoreEvent: true,
+      attrs: main ? { x: a.x, y: b ? Math.min(a.y, b.y) - 2 : a.y - 2, text, baseline: 'bottom' } : { x: bounding.width - 4, y: (a.y + (b?.y ?? a.y)) / 2, text, align: 'right', baseline: 'middle' },
+      styles: { color: '#ffffff', backgroundColor: tone, size: main ? 12 : 10 },
+    }
+    if (!b) return [tag]
+    return [{
+      type: 'polygon', ignoreEvent: true, attrs: box(a.x, a.y, Math.max(bounding.width, a.x + 40), b.y),
+      styles: { style: 'stroke_fill', color: `${tone}${main ? '26' : '40'}`, borderColor: tone, borderSize: thick ? 3 : 1, borderStyle: ignored ? 'dashed' : 'solid', borderDashedValue: [6, 4] },
+    }, tag]
+  },
+}
+
 /** Entry and exit of one backtest trade. */
 const tradeMark: OverlayTemplate<{ win: boolean; side: string; text: string }> = {
   name: 'tradeMark', totalStep: 3, needDefaultPointFigure: false,
@@ -99,8 +130,10 @@ const openTrade: OverlayTemplate<{ side: string; labels: string[] }> = {
 }
 
 export function registerCustomOverlays() {
-  for (const template of [rect, rightRay, position('long'), position('short'), textNote, measure, tradeMark, openTrade]) registerOverlay(template as OverlayTemplate)
+  for (const template of [rect, rightRay, position('long'), position('short'), textNote, measure, tradeMark, openTrade, lsLine('up'), lsLine('down'), lsBox]) registerOverlay(template as OverlayTemplate)
 }
+
+export const LS_TOOLS = [{ name: 'lsUp', label: 'LS atas', icon: '' }, { name: 'lsDown', label: 'LS bawah', icon: '' }]
 
 /** Tools shown in the floating toolbar, in order; the side toolbar lists the rest. */
 export const FLOATING = ['longPosition', 'shortPosition', 'segment', 'rightRay', 'verticalRayLine', 'priceChannelLine', 'measure']
