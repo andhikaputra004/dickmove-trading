@@ -25,14 +25,18 @@ Logika: `server/app/ls.py`. Uji: `server/tests/test_ls.py`, `web/e2e/ls.spec.ts`
 3. Harga naik lagi ke garis, berbelok turun, lalu close menembus puncak belokan itu: zona 1.11395 - 1.11779.
 
 ## Gaya RTM Zones
-Pilih `Gaya: RTM Zones`. Main Kink = kotak LS utama; TTPK = semua pengkolan kecil di dalamnya yang tidak tumpang
-tindih (yang lebih tipis menang). Garis dan zona hilang di timeframe di atas TF asal. Lookback dihitung dalam candle TF
+Pilih `Gaya: RTM Zones`. Main Kink = kotak LS utama; TTPK = pengkolan tertipis di dalamnya yang **menyentuh garis bahu
+kiri** (keputusan pengguna), jadi paling banyak satu per garis. Garis dan zona hilang di timeframe di atas TF asal. Lookback dihitung dalam candle TF
 asal, mundur dari candle terbaru, dan tidak pernah lebih awal dari ujung kiri garis.
 
 Dokumen RTM tidak memuat aturan OHLC, jadi aturan Main Kink dan TTPK di sini adalah pilihan kita, bukan salinan produknya.
 Merah = atas, biru = bawah, dan zona yang ditembus jadi abu-abu juga pilihan kita.
 
-![Main Kink D1 dengan TTPK](06-rtm-d1-ttpk.png)
+![TTPK menyentuh garis](08-ttpk-menyentuh-garis.png)
+![TTPK di contoh Juni 2017](09-ttpk-contoh-juni-2017.png)
+
+Di contoh Juni 2017 TTPK terbentuk setelah ekor 23 Juni menembus Main Kink. Apakah itu sah belum diputuskan.
+
 ![Garis H4 dilihat di H1](04-rtm-h1.png)
 ![Garis H4 tersembunyi di D1](05-rtm-d1-tersembunyi.png)
 

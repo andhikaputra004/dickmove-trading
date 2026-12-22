@@ -191,26 +191,26 @@ def test_endpoint_ls(client):
 
 # RTM Zones: Main Kink + pita TTPK
 
-def test_ttpk_semua_pita_di_dalam_main_kink_tanpa_saling_tumpang():
-    many = 0
+def test_ttpk_harus_menyentuh_garis_dan_ada_di_dalam_main_kink():
+    """Keputusan pengguna: TTPK menyentuh garis bahu kiri. Karena yang tertipis menang, paling banyak satu per garis."""
+    seen = 0
     for seed in range(60):
         hourly = random_walk(seed, 150)
         base = m1_from(list(zip(hourly["high"], hourly["low"], hourly["close"])))
         line = {"level": float(hourly["high"][:20].max()), "time": 0, "direction": "up", "timeframe": "H1"}
-        plain, rtm = ls.analyze(base, line), ls.analyze(base, line, ttpk=True)
-        assert bool(plain["boxes"]) == bool(rtm["boxes"])
-        if not rtm["boxes"]:
-            continue
-        main, bands = rtm["boxes"][0], rtm["boxes"][1:]
-        assert main == plain["boxes"][0]
-        many += len(bands) >= 2
-        for i, band in enumerate(bands):
-            assert main["bottom"] <= band["bottom"] < band["top"] <= main["top"]
-            assert band["top"] - band["bottom"] < main["top"] - main["bottom"]
-            assert all(band["top"] <= other["bottom"] or band["bottom"] >= other["top"] for other in bands[i + 1:])
-        heights = [band["top"] - band["bottom"] for band in bands]
-        assert heights == sorted(heights, reverse=True)  # the last one is the lightest
-    assert many > 5
+        for data, one in ((base, line), (mirror(base), dict(line, level=-line["level"], direction="down"))):
+            plain, rtm = ls.analyze(data, one), ls.analyze(data, one, ttpk=True)
+            assert bool(plain["boxes"]) == bool(rtm["boxes"])
+            if not rtm["boxes"]:
+                continue
+            main, bands = rtm["boxes"][0], rtm["boxes"][1:]
+            assert main == plain["boxes"][0]
+            assert len(bands) <= 1
+            for band in bands:
+                assert main["bottom"] <= band["bottom"] <= one["level"] <= band["top"] <= main["top"]
+                assert band["top"] - band["bottom"] < main["top"] - main["bottom"]
+                seen += 1
+    assert seen > 5
 
 
 def test_lookback_memotong_candle_lama():

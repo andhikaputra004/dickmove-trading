@@ -50,8 +50,8 @@ def _search(high, low, close, level, params, inside=None, every=None):
         if broke is None or broke < i + 2 or b <= high[i]:
             continue
         height = b - a
-        if every is not None:  # TTPK: any pengkolan inside the Main Kink, on the line or not
-            if b <= upper and a >= lower and height < upper - lower and peaks[i] >= b + float(params["peak"]) * height:
+        if every is not None:  # TTPK: any pengkolan inside the Main Kink that touches the line
+            if a <= level <= b and b <= upper and a >= lower and height < upper - lower and peaks[i] >= b + float(params["peak"]) * height:
                 every.append((a, b, i, broke))
             continue
         if not a - tolerance * height <= level <= b + tolerance * height:
@@ -86,13 +86,13 @@ def find(data, level, direction="up", params=None, inside=None):
     return {"top": float(top), "bottom": float(bottom), "start": int(i), "break": int(k)}
 
 
-def bands(data, direction, inside, params=None):
-    """Every small pengkolan inside a box; `inside` as in `find`."""
+def bands(data, level, direction, inside, params=None):
+    """Every small pengkolan inside a box that touches the line at `level`; `inside` as in `find`."""
     params = dict(DEFAULTS, **(params or {}))
     if direction == "down":
-        data, inside = _mirror(data), (inside[0], inside[1], -inside[3], -inside[2])
+        data, level, inside = _mirror(data), -level, (inside[0], inside[1], -inside[3], -inside[2])
     found = []
-    _search(data["high"], data["low"], data["close"], 0.0, params, inside, found)
+    _search(data["high"], data["low"], data["close"], float(level), params, inside, found)
     return [{"top": float(b if direction == "up" else -a), "bottom": float(a if direction == "up" else -b),
              "start": int(i), "break": int(k)} for a, b, i, k in found]
 
@@ -126,7 +126,7 @@ def analyze(base, line, day=("America/New_York", 17), params=None, base_seconds=
     """Boxes of one line {level, time, direction, timeframe}: the main pengkolan (from the line's timeframe down to
     the data's own) followed by the smaller ones inside it, plus the status of the main one.
 
-    `ttpk` (RTM Zones view): the smaller ones are every non-overlapping band inside the main box, widest first.
+    `ttpk` (RTM Zones view): only the narrowest pengkolan inside the main box that touches the line.
     `lookback`: do not read further back than this many candles of the line's timeframe."""
     params = dict(DEFAULTS, **(params or {}))
     level, since, direction = float(line["level"]), int(line["time"]), line["direction"]
@@ -168,12 +168,8 @@ def analyze(base, line, day=("America/New_York", 17), params=None, base_seconds=
             first = int(np.searchsorted(data["time"], main["time"], side="left"))
             last = int(np.searchsorted(data["end"], main["break_end"], side="right")) - 1
             inside = (first, last, main["top"], main["bottom"])
-            small += [box_of(data, found, name) for found in bands(data, direction, inside, params)]
-        kept = []  # the narrowest wins where bands overlap
-        for band in sorted(small, key=lambda b: b["top"] - b["bottom"]):
-            if all(band["top"] <= k["bottom"] or band["bottom"] >= k["top"] for k in kept):
-                kept.append(band)
-        boxes += kept[::-1]
+            small += [box_of(data, found, name) for found in bands(data, level, direction, inside, params)]
+        boxes += sorted(small, key=lambda b: b["top"] - b["bottom"])[:1]
         return result
     for name in lower[position + 1:]:
         data = scan(name)
