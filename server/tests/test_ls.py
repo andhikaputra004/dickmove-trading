@@ -221,3 +221,45 @@ def test_lookback_memotong_candle_lama():
     line = {"level": 100, "time": 0, "direction": "up", "timeframe": "H1"}
     assert ls.analyze(base, line, lookback=100)["boxes"]
     assert ls.analyze(base, line, lookback=10)["boxes"] == []
+
+
+# Candle panjang yang menyembunyikan pengkolan di TF kecil
+
+def m1_path(points):
+    """M1 bars along straight lines between (minute, price) points."""
+    minutes, prices = zip(*points)
+    path = np.interp(np.arange(minutes[0], minutes[-1] + 1), minutes, prices)
+    start, end = path[:-1], path[1:]
+    return {"time": np.arange(len(start), dtype=np.int64) * 60_000, "open": start, "close": end,
+            "high": np.maximum(start, end) + 0.02, "low": np.minimum(start, end) - 0.02, "volume": np.ones(len(start))}
+
+
+# bahu kiri 100, puncak 112, satu candle H1 (menit 300-360) jatuh 111 -> 90 dengan pengkolan 99.5 - 100.5 di dalamnya
+LONG = [(0, 98), (30, 100), (60, 96), (180, 97), (240, 108), (290, 112), (300, 111), (325, 99.5), (335, 100.5),
+        (359, 90), (480, 88)]
+LATER = [(660, 104), (720, 98), (840, 103), (960, 92), (1020, 90)]  # pengkolan besar di garis, belakangan
+HIDDEN = {"level": 100.0, "time": 0, "direction": "up", "timeframe": "H1"}
+
+
+@pytest.mark.parametrize("ttpk", [False, True])
+def test_pengkolan_di_dalam_candle_panjang_didahulukan(ttpk):
+    before = ls.analyze(m1_path(LONG), HIDDEN, ttpk=ttpk)
+    after = ls.analyze(m1_path(LONG + LATER), HIDDEN, ttpk=ttpk)
+    assert before["boxes"][0]["timeframe"] == "M1"
+    assert after["boxes"][0] == before["boxes"][0]  # pengkolan besar yang belakangan tidak menggantikannya
+    assert after["status"] == "ignored"
+    down = ls.analyze(mirror(m1_path(LONG + LATER)), dict(HIDDEN, level=-100.0, direction="down"), ttpk=ttpk)
+    assert down["boxes"][0]["top"] == pytest.approx(-after["boxes"][0]["bottom"])
+
+
+def test_candle_biasa_tidak_mengalahkan_pengkolan_tf_besar():
+    result = ls.analyze(m1_path(LONG + LATER), HIDDEN, params={"long": 1000})
+    assert result["boxes"][0]["time"] > 600 * 60_000
+
+
+def test_candle_panjang_jauh_dari_awal_garis_tetap_dicari_di_m1():
+    calm = [(0, 98), (30, 100), (60, 96)] + [(60 + 60 * i, 96 + i % 2) for i in range(1, 500)]
+    shift = calm[-1][0] + 60 - 180
+    base = m1_path(calm + [(m + shift, p) for m, p in LONG[3:] + LATER])
+    assert len(base["time"]) > ls.DEFAULTS["max_scan"]
+    assert ls.analyze(base, HIDDEN, ttpk=True)["boxes"][0]["timeframe"] == "M1"
