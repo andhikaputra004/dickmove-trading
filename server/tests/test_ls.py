@@ -192,8 +192,8 @@ def test_endpoint_ls(client):
 # RTM Zones: Main Kink + pita TTPK
 
 def test_ttpk_harus_menyentuh_garis_dan_ada_di_dalam_main_kink():
-    """Keputusan pengguna: TTPK menyentuh garis bahu kiri. Karena yang tertipis menang, paling banyak satu per garis."""
-    seen = 0
+    """Keputusan pengguna: TTPK menyentuh garis bahu kiri. Semuanya digambar, boleh bersarang (gambar resmi RTM Zones)."""
+    seen = many = 0
     for seed in range(60):
         hourly = random_walk(seed, 150)
         base = m1_from(list(zip(hourly["high"], hourly["low"], hourly["close"])))
@@ -205,12 +205,15 @@ def test_ttpk_harus_menyentuh_garis_dan_ada_di_dalam_main_kink():
                 continue
             main, bands = rtm["boxes"][0], rtm["boxes"][1:]
             assert main == plain["boxes"][0]
-            assert len(bands) <= 1
+            many += len(bands) >= 2
+            heights = [band["top"] - band["bottom"] for band in bands]
+            assert heights == sorted(heights, reverse=True)  # the last one is the lightest
+            assert len({(band["top"], band["bottom"]) for band in bands}) == len(bands)
             for band in bands:
                 assert main["bottom"] <= band["bottom"] <= one["level"] <= band["top"] <= main["top"]
                 assert band["top"] - band["bottom"] < main["top"] - main["bottom"]
                 seen += 1
-    assert seen > 5
+    assert seen > 5 and many > 5
 
 
 def test_lookback_memotong_candle_lama():

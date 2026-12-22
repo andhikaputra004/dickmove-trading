@@ -126,7 +126,8 @@ def analyze(base, line, day=("America/New_York", 17), params=None, base_seconds=
     """Boxes of one line {level, time, direction, timeframe}: the main pengkolan (from the line's timeframe down to
     the data's own) followed by the smaller ones inside it, plus the status of the main one.
 
-    `ttpk` (RTM Zones view): only the narrowest pengkolan inside the main box that touches the line.
+    `ttpk` (RTM Zones view): every pengkolan inside the main box that touches the line, widest first.
+    They may nest.
     `lookback`: do not read further back than this many candles of the line's timeframe."""
     params = dict(DEFAULTS, **(params or {}))
     level, since, direction = float(line["level"]), int(line["time"]), line["direction"]
@@ -169,7 +170,10 @@ def analyze(base, line, day=("America/New_York", 17), params=None, base_seconds=
             last = int(np.searchsorted(data["end"], main["break_end"], side="right")) - 1
             inside = (first, last, main["top"], main["bottom"])
             small += [box_of(data, found, name) for found in bands(data, level, direction, inside, params)]
-        boxes += sorted(small, key=lambda b: b["top"] - b["bottom"])[:1]
+        distinct = {}  # the same prices on two timeframes: keep the higher timeframe
+        for band in small:
+            distinct.setdefault((band["top"], band["bottom"]), band)
+        boxes += sorted(distinct.values(), key=lambda b: b["bottom"] - b["top"])
         return result
     for name in lower[position + 1:]:
         data = scan(name)
