@@ -8,7 +8,7 @@ import numpy as np
 from .aggregate import TIMEFRAMES, aggregate
 
 # Pilihan kita, bukan aturan Daud (handoff bagian 9).
-DEFAULTS = {"break_on": "close", "left": 1, "max_len": 50, "tolerance": 0.25, "peak": 0.5, "max_scan": 20000,
+DEFAULTS = {"break_on": "close", "left": 1, "max_len": 50, "tolerance": 0.25, "peak": 0.25, "max_scan": 20000,
             "long": 2.0, "average": 14,  # a long candle: this many times the average range of the candles before it
             "wick_cancels": False}  # handoff: True. Once the pullback exists, a wick through A only means "not confirmed"
 ORDER = sorted(TIMEFRAMES, key=TIMEFRAMES.__getitem__, reverse=True)  # W1 ... M1

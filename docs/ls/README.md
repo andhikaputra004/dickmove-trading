@@ -58,6 +58,15 @@ hasilnya 1.17177 - 1.19404 (D1), yang tidak menyentuh garis.
 ![Candle panjang di D1](10-candle-panjang-d1.png)
 ![Zona yang sama di H1](11-candle-panjang-h1.png)
 
+## Zona melebar
+Koreksi pengguna, EURUSD D1, garis 1.19108: pengkolan kecil 12-13 September 2017 (1.19264 - 1.19951) ditembus ke atas, lalu
+zona yang dipakai adalah pengkolan besarnya, dari ujung ekor 14 September ke puncak 20 September: 1.18373 - 1.20353.
+Indikator melewatkannya karena jarak zona ke puncak (`peak`) disyaratkan minimal 0.5x tinggi zona; di sini 0.29x. Syaratnya
+sekarang 0.25x (pilihan kita). Dari 112 garis contoh, 21 zonanya berubah.
+
+![Zona melebar di D1](12-zona-melebar-d1.png)
+![Zona yang sama di H4](13-zona-melebar-h4.png)
+
 ## Backtest (`strategies/ls_entry.py`)
 Aturan entry, SL dan TP adalah asumsi, bukan materi Daud; bahu kiri diganti swing otomatis (5 candle kiri-kanan).
 
@@ -65,15 +74,17 @@ EURUSD H1, 2017-04-19 s.d. 2018-02-07 (contoh data paket Python `backtesting`), 
 
 | Target | Arah | Trade | Win | PF | Return | Max DD |
 |---|---|---|---|---|---|---|
-| 1R | dua arah | 114 | 43.9% | 0.78 | -13.4% | 13.9% |
-| 2R | dua arah | 97 | 32.0% | 0.89 | -7.2% | 16.1% |
-| 3R | dua arah | 82 | 20.7% | 0.73 | -16.6% | 18.6% |
-| 2R | sell (LS atas) | 61 | 24.6% | 0.58 | -18.6% | 19.9% |
-| 2R | buy (LS bawah) | 57 | 45.6% | 1.72 | +24.8% | 4.6% |
+| 1R | dua arah | 126 | 49.2% | 0.96 | -2.7% | 14.5% |
+| 2R | dua arah | 102 | 34.3% | 0.98 | -1.3% | 18.5% |
+| 3R | dua arah | 84 | 20.2% | 0.69 | -18.4% | 24.3% |
+| 2R | sell (LS atas) | 73 | 28.8% | 0.71 | -14.6% | 17.7% |
+| 2R | buy (LS bawah) | 61 | 47.5% | 1.89 | +31.1% | 4.3% |
 
-Dua arah digabung rugi di semua target. Dengan aturan ekor lama hasil 2R dua arah +3.6% (88 trade). Baris buy bagus di periode saat EURUSD sedang naik, jadi jangan
+Dua arah digabung rugi di semua target. Dengan `peak` 0.5 hasil 2R dua arah -7.2% (97 trade). Baris buy bagus di periode saat EURUSD sedang naik, jadi jangan
 dianggap bukti. Belum diuji di XAUUSD, dan belum dibandingkan dengan tanda manual (uji nomor 9).
 
 ![Indikator](01-indikator-ls.png)
 ![LS ignored](02-ls-ignored.png)
+Gambar backtest di bawah dibuat dengan aturan yang lebih lama, jadi angkanya berbeda dari tabel.
+
 ![Backtest](03-backtest-ls.png)
