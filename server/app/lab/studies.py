@@ -13,7 +13,6 @@ from zoneinfo import ZoneInfo
 from ..aggregate import BadRequest
 from ..control import Cancelled
 from ..instruments import parse_pair
-from ..sealing import Gate
 from ..snapshot import file_sha256
 from ..storage import NotFound
 from . import spec, stats
@@ -47,6 +46,17 @@ def _session(time_ms: int) -> str:
 
 def evidence_id(source: str, name: str) -> str:
     return "e" + spec.digest([source, name])[:12]
+
+
+def study_is_open(lab, study: dict) -> bool:
+    """Every source of a study may be read today; a source that is gone counts as closed."""
+    try:
+        attempt_id = (study.get("params") or {}).get("attempt_id")
+        if attempt_id and lab.ledger.attempt(attempt_id)["protocol_id"] not in study["protocol_ids"]:
+            return False
+        return bool(study["protocol_ids"]) and all(lab.is_open(p) for p in study["protocol_ids"])
+    except Exception:  # fail closed
+        return False
 
 
 class Studies:
@@ -207,17 +217,8 @@ class Studies:
     def _shown(self, study: dict) -> dict:
         """A study's record as it may be read today: `sources` hashes the series it was computed from, so it (and a
         stored error) goes as soon as one of its partitions is sealed or cannot be checked."""
-        gate = Gate(self.store)
-        try:
-            for protocol_id in study["protocol_ids"]:
-                frozen = self.lab.ledger.protocol(protocol_id)["frozen"]
-                seen = frozen["snapshot"]["partition"]
-                if gate.sealed(frozen["plan"]["symbol"], seen["start"], seen["end"]):
-                    break
-            else:
-                return study
-        except Exception:  # fail closed
-            pass
+        if study_is_open(self.lab, study):
+            return study
         return dict({k: v for k, v in study.items() if k not in ("sources", "error")}, sealed=True)
 
     def view(self, study_id: str) -> dict:

@@ -28,7 +28,7 @@ from .paper import api as paper_api
 from .aggregate import TIMEFRAMES, BadRequest, check_day, to_candles, truncated
 from .backtest import DEFAULT_CONFIG, TEXT_CONFIG
 from .control import NO_CONTROL
-from .storage import NotFound, SealBusy, Store
+from .storage import ANSWER, NotFound, SealBusy, Store
 
 LOOPBACK = ["127.0.0.1", "localhost", "testserver"]
 DAY_TZ = "America/New_York"
@@ -340,6 +340,30 @@ def create_app(data_dir, strategies_dir, indicators_dir, script_timeout: float =
         if request.method not in ("GET", "HEAD") and origin and urlsplit(origin).hostname not in LOOPBACK:
             return JSONResponse({"detail": "Permintaan dari situs lain ditolak."}, status_code=403)
         return await call_next(request)
+
+    @app.middleware("http")
+    async def not_overtaken_by_a_seal(request, call_next):
+        """A route reads the seals when it takes its data; the body is written later (cutting candles into rows, CSV,
+        JSON). A body that was not built under the seal lock is checked again once it is complete: if a seal appeared
+        meanwhile it is thrown away, and asking again gives what may be seen now."""
+        if not request.url.path.startswith("/api/"):
+            return await call_next(request)
+        answer = {"own": set(), "final": False}
+        ANSWER.set(answer)
+        before = store.seal_ids()
+        response = await call_next(request)
+        chunks = [chunk async for chunk in response.body_iterator]
+        # a 403 is already a refusal by the gate itself
+        if not answer["final"] and response.status_code != 403 and store.seal_ids() - before - answer["own"]:
+            return JSONResponse({"detail": "Periode baru disegel saat jawaban dibuat; ulangi permintaan."},
+                                status_code=409)
+
+        async def complete():
+            for chunk in chunks:
+                yield chunk
+
+        response.body_iterator = complete()
+        return response
 
     for error, status in ((NotFound, 404), (BadRequest, 400), (importer.ImportFailed, 400),
                           (SealBusy, 503)):
@@ -1377,15 +1401,19 @@ def create_app(data_dir, strategies_dir, indicators_dir, script_timeout: float =
         body = job_models[request.kind].model_validate(request.request)
         if getattr(body, "decision_log", False):
             check_decision_log(body)
-        return jobs.submit(request.kind, body, job_scope(request.kind, body))
+        sources = app.state.lab_jobs[0](request.kind, body)
+        return shown_job(jobs.submit(request.kind, body, job_scope(request.kind, body), sources))
+
+    def shown_job(view):
+        return app.state.lab_jobs[1](view, jobs.get(view["id"]).get("sources"))
 
     @app.get("/api/jobs")
     def list_jobs():
-        return jobs.list()
+        return [shown_job(view) for view in jobs.list()]
 
     @app.get("/api/jobs/{job_id}")
     def job_status(job_id: str):
-        return jobs.view(jobs.get(job_id))
+        return shown_job(jobs.view(jobs.get(job_id)))
 
     @app.get("/api/jobs/{job_id}/result")
     def job_result(job_id: str):
@@ -1393,7 +1421,7 @@ def create_app(data_dir, strategies_dir, indicators_dir, script_timeout: float =
 
     @app.post("/api/jobs/{job_id}/cancel")
     def cancel_job(job_id: str):
-        return jobs.cancel(job_id)
+        return shown_job(jobs.cancel(job_id))
 
     @app.get("/api/backtests")
     def backtests(project_id: Optional[str] = None, unassigned: bool = False):

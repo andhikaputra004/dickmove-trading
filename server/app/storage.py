@@ -1,4 +1,5 @@
 """Local persistence: candles in Parquet, everything else in SQLite."""
+import contextvars
 import json
 import re
 import sqlite3
@@ -68,6 +69,25 @@ def canonical_symbol(symbol) -> str:
 
 class SealBusy(Exception):
     pass
+
+
+# the HTTP answer being built on this request's behalf: {"own": seals the request made itself, "final": its body was
+# built while the seal lock was held}. None outside a request (jobs, tests of one function)
+ANSWER = contextvars.ContextVar("answer", default=None)
+
+
+def seal_made(seal_id: str):
+    """The request that makes a seal is not overtaken by it."""
+    answer = ANSWER.get()
+    if answer is not None:
+        answer["own"].add(seal_id)
+
+
+def body_is_final():
+    """Called under the seal lock once the body exists: a seal made later is ordered after this answer."""
+    answer = ANSWER.get()
+    if answer is not None:
+        answer["final"] = True
 
 
 class _Turns:
@@ -324,6 +344,7 @@ class Store:
                 db.execute("INSERT INTO selection_studies VALUES (?,?,?)", (study["id"], study["created"], json.dumps(study)))
         except sqlite3.IntegrityError:
             return False
+        seal_made(study["id"])
         return True
 
     def study(self, study_id: str) -> dict:
@@ -358,6 +379,12 @@ class Store:
                               "SELECT 'lab:' || protocol_id, symbol, final_start, final_end FROM lab_seals").fetchall()
         return [{"study_id": r[0], "final_start": r[2], "final_end": r[3]} for r in rows
                 if canonical_symbol(r[1]) == wanted]
+
+    def seal_ids(self) -> set:
+        """Every active seal of every market; used to tell whether one appeared while an answer was being built."""
+        with self._db() as db:
+            return {r[0] for r in db.execute("SELECT study_id FROM seals WHERE released=0 UNION ALL "
+                                             "SELECT 'lab:' || protocol_id FROM lab_seals")}
 
     def release_seal(self, study_id: str):
         with self._db() as db:

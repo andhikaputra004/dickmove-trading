@@ -16,7 +16,7 @@ from ..control import Cancelled, Control
 from ..storage import NotFound
 from . import spec, stats
 from .runner import ARMS, COST_CASES
-from .service import Conflict, code_sha256
+from .service import HIDDEN_ERROR, Conflict, code_sha256
 
 SCHEMA = """
 CREATE TABLE IF NOT EXISTS lab_plans (id TEXT PRIMARY KEY, idempotency_key TEXT UNIQUE, payload_sha256 TEXT,
@@ -399,6 +399,11 @@ class Plans:
             keys = dict(db.execute("SELECT position, trial_key FROM lab_plan_items WHERE plan_id=?", (plan_id,)))
         complete = all(i["status"] == "succeeded"
                        or (i["status"] == "duplicate" and self._succeeded(keys[i["position"]])) for i in items)
+        # the reason of a failure is free text: not repeated once the item's data may not be read
+        closed = {i["position"] for i in items if not self.lab.is_open(i["protocol_id"])}
+        items = [dict(i, reason=HIDDEN_ERROR) if i["position"] in closed and i.get("reason") else i for i in items]
+        events = [dict(e, detail=dict(e["detail"], reason=HIDDEN_ERROR))
+                  if e["position"] in closed and e["detail"].get("reason") else e for e in events]
         return dict(plan, items=items, events=events, counts=counts,
                     reserved_jobs=sum(i["jobs"] for i in items if i["status"] not in ("rejected", "duplicate")),
                     complete=complete, inference=stats.inference(),

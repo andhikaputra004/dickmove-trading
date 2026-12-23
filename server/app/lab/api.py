@@ -6,15 +6,16 @@ import os
 from typing import List, Literal, Optional
 
 from fastapi import Header, HTTPException
-from fastapi.responses import Response
+from fastapi.encoders import jsonable_encoder
+from fastapi.responses import JSONResponse, Response
 from pydantic import BaseModel, ConfigDict, Field, ValidationError, field_validator, model_validator
 
 from ..control import NO_CONTROL
-from ..storage import NotFound
+from ..storage import NotFound, body_is_final
 from . import factors
 from .assistant import Assistant
 from .loop import Plans
-from .service import Conflict, Lab
+from .service import HIDDEN_ERROR, Conflict, Lab
 from .studies import Studies
 
 ENV = "DICKMOVE_LAB"
@@ -164,18 +165,24 @@ def register(app, store, guard):
             raise HTTPException(422, "; ".join("%s: %s" % (".".join(map(str, e["loc"])), e["msg"])
                                                for e in error.errors()))
 
+    def body(value):
+        return value if isinstance(value, Response) else JSONResponse(jsonable_encoder(value))
+
     def ready(function, *args):
-        """An answer with numbers: read under the seal lock, so no freeze can finish between its check of the seals
-        and the moment it is complete."""
+        """An answer with numbers: read and turned into its final body under the seal lock, so no freeze can finish
+        between the check of the seals and the last byte of the body."""
         with lab.store.seal_lock():
-            return call(function, *args)
+            out = body(call(function, *args))
+            body_is_final()
+        return out
 
     def download(text, media, name):
         return Response(text, media_type=media, headers={"Content-Disposition": 'attachment; filename="%s"' % name})
 
     @app.get("/api/lab/protocols")
     def protocols():
-        return call(lambda: [dict(p, attempts=lab.ledger.attempts([p["id"]])) for p in lab.ledger.protocols()])
+        return call(lambda: [dict(p, attempts=[lab.shown_attempt(a) for a in lab.ledger.attempts([p["id"]])])
+                             for p in lab.ledger.protocols()])
 
     @app.post("/api/lab/protocols")
     def create(draft: dict):
@@ -218,16 +225,18 @@ def register(app, store, guard):
 
     @app.get("/api/lab/attempts/{attempt_id}/manifest.json")
     def manifest(attempt_id: str):
-        body = ready(lab.manifest, attempt_id)
-        return download(json.dumps(body, indent=1, allow_nan=False), "application/json", "lab-%s.json" % attempt_id)
+        return ready(lambda: download(json.dumps(lab.manifest(attempt_id), indent=1, allow_nan=False),
+                                      "application/json", "lab-%s.json" % attempt_id))
 
     @app.get("/api/lab/attempts/{attempt_id}/events.csv")
     def events_csv(attempt_id: str):
-        return download(_table(ready(lab.events, attempt_id), EVENT_COLUMNS), "text/csv", "events-%s.csv" % attempt_id)
+        return ready(lambda: download(_table(lab.events(attempt_id), EVENT_COLUMNS), "text/csv",
+                                      "events-%s.csv" % attempt_id))
 
     @app.get("/api/lab/attempts/{attempt_id}/daily.csv")
     def daily_csv(attempt_id: str):
-        return download(_table(ready(lab.daily, attempt_id), DAILY_COLUMNS), "text/csv", "daily-%s.csv" % attempt_id)
+        return ready(lambda: download(_table(lab.daily(attempt_id), DAILY_COLUMNS), "text/csv",
+                                      "daily-%s.csv" % attempt_id))
 
     studies = Studies(lab)
 
@@ -274,23 +283,23 @@ def register(app, store, guard):
 
     @app.get("/api/lab/protocols/{protocol_id}/audit")
     def audit(protocol_id: str):
-        return call(lambda: (lab.ledger.protocol(protocol_id), assistant.audit_rows(protocol_id))[1])
+        return call(lambda: (lab.ledger.protocol(protocol_id), assistant.audit_rows(protocol_id, body))[1])
 
     @app.get("/api/lab/evidence")
     def evidence_catalog(protocol_id: str):
-        return call(assistant.evidence, protocol_id)
+        return call(assistant.evidence, protocol_id, body)
 
     @app.post("/api/lab/drafts")
     def assist(request: DraftRequest):
-        return call(assistant.draft, request.parent_id, request.intent, request.evidence_ids, request.engine)
+        return call(assistant.draft, request.parent_id, request.intent, request.evidence_ids, request.engine, body)
 
     @app.get("/api/lab/drafts")
     def assist_log():
-        return call(assistant.log)
+        return call(assistant.log, body)
 
     @app.post("/api/lab/drafts/{draft_id}/save")
     def assist_save(draft_id: str):
-        return call(assistant.save, draft_id)
+        return call(assistant.save, draft_id, body)
 
     plans = Plans(lab)
     app.state.plans = plans
@@ -319,6 +328,29 @@ def register(app, store, guard):
     @app.post("/api/lab/plans/{plan_id}/cancel")
     def plan_cancel(plan_id: str):
         return call(plans.cancel, plan_id)
+
+    def job_sources(kind, request):
+        """The protocols a lab job computes from, kept with the job so that its error text can be judged later."""
+        try:
+            if kind == "lab":
+                return [request.protocol_id]
+            if kind == "lab-plan":
+                return [item["protocol_id"] for item in plans.view(request.plan_id)["items"]]
+            if kind == "lab-study":
+                study = STUDY_MODELS[request.study].model_validate(request.body)
+                if request.study == "robustness":
+                    return [lab.ledger.attempt(study.attempt_id)["protocol_id"]]
+                return [study.protocol_id] if request.study == "factors" else list(study.protocol_ids)
+        except Exception:  # the job will fail for the same reason; an unknown source hides its message
+            return []
+        return None
+
+    def shown_job(view, sources):
+        if not view["error"] or not view["kind"].startswith("lab") or (sources and all(map(lab.is_open, sources))):
+            return view
+        return dict(view, error=dict(view["error"], message=HIDDEN_ERROR))
+
+    app.state.lab_jobs = (job_sources, shown_job)
 
     # a job keeps its result in memory and serves it without asking the seals, so it only names what it made
     return {

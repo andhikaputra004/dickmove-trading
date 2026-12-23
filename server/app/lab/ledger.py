@@ -5,7 +5,7 @@ import time
 import uuid
 import zlib
 
-from ..storage import NotFound
+from ..storage import NotFound, seal_made
 
 SCHEMA = """
 CREATE TABLE IF NOT EXISTS lab_protocols (id TEXT PRIMARY KEY, family_id TEXT, created REAL, status TEXT, data TEXT);
@@ -37,11 +37,15 @@ class Ledger:
 
     # protocols
 
-    def add_protocol(self, draft: dict, parent: dict = None) -> dict:
+    def new_record(self, draft: dict, parent: dict = None) -> dict:
         protocol_id = uuid.uuid4().hex[:12]
-        record = {"id": protocol_id, "family_id": parent["family_id"] if parent else protocol_id,
-                  "parent_id": parent["id"] if parent else None, "status": "draft",
-                  "created": int(time.time() * 1000), "draft": draft}
+        return {"id": protocol_id, "family_id": parent["family_id"] if parent else protocol_id,
+                "parent_id": parent["id"] if parent else None, "status": "draft",
+                "created": int(time.time() * 1000), "draft": draft}
+
+    def add_protocol(self, draft: dict, parent: dict = None) -> dict:
+        record = self.new_record(draft, parent)
+        protocol_id = record["id"]
         with self.store._db() as db:
             db.execute("INSERT INTO lab_protocols VALUES (?,?,?,?,?)",
                        (protocol_id, record["family_id"], time.time(), "draft", json.dumps(record)))
@@ -76,9 +80,24 @@ class Ledger:
             changed = db.execute("UPDATE lab_protocols SET status='frozen', data=? WHERE id=? AND status='draft'",
                                  (json.dumps(protocol), protocol["id"])).rowcount
             if changed:
-                db.execute("INSERT INTO lab_seals VALUES (?,?,?,?)",
-                           (protocol["id"], seal["symbol"], seal["final_start"], seal["final_end"]))
+                self._seal(db, protocol["id"], seal)
+        if changed:
+            seal_made("lab:" + protocol["id"])
         return bool(changed)
+
+    def add_frozen(self, protocol: dict, seal: dict):
+        """A protocol that is born frozen: the record and its seal in one transaction, never one without the other.
+        The caller holds the seal lock."""
+        with self.store._db() as db:
+            db.execute("INSERT INTO lab_protocols VALUES (?,?,?,?,?)", (protocol["id"], protocol["family_id"],
+                       time.time(), "frozen", json.dumps(protocol)))
+            self._seal(db, protocol["id"], seal)
+        seal_made("lab:" + protocol["id"])
+        self.audit(protocol["id"], "created", {"parent_id": protocol["parent_id"]})
+
+    def _seal(self, db, protocol_id: str, seal: dict):
+        db.execute("INSERT INTO lab_seals VALUES (?,?,?,?)",
+                   (protocol_id, seal["symbol"], seal["final_start"], seal["final_end"]))
 
     def set_status(self, protocol_id: str, expected: tuple, status: str) -> bool:
         marks = ",".join("?" * len(expected))

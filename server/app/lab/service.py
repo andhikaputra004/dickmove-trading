@@ -30,6 +30,10 @@ class Conflict(Exception):
     pass
 
 
+# stands in for free error text (it may carry a child's stderr) once its source may not be read
+HIDDEN_ERROR = "disembunyikan: periode disegel atau sumber tidak bisa diperiksa"
+
+
 # the lab files that decide what an attempt computes; research modules (Q6-Q10) are deliberately not among them,
 # so that adding one does not block every frozen protocol
 RESULT_FILES = ("data.py", "detector.py", "runner.py", "spec.py", "stats.py")
@@ -183,6 +187,14 @@ class Lab:
         engine, current = code_sha256(), deps()
         if engine == kept["engine_sha256"] and current == kept["deps"]:
             raise Conflict("Mesin dan dependensi sama dengan saat dibekukan; jalankan protokol ini langsung.")
+        # looked up, written and sealed as one: a timeout of the lock comes before anything exists, and two requests
+        # at once make one child
+        with self.store.seal_lock():
+            return self._migrated(parent, engine, current)
+
+    def _migrated(self, parent: dict, engine: str, current: dict) -> dict:
+        protocol_id, frozen = parent["id"], parent["frozen"]
+        kept, plan = frozen["snapshot"], frozen["plan"]
         for other in self.ledger.family(parent["family_id"]):
             if (other.get("lineage") or {}).get("migrated_from") == protocol_id and other["status"] != "draft" \
                     and other["frozen"]["snapshot"]["engine_sha256"] == engine \
@@ -196,8 +208,19 @@ class Lab:
             unchanged = False
         if not unchanged:
             raise Conflict("Dataset induk hilang atau berubah; migrasi butuh data yang sama persis.")
-        child = self.ledger.add_protocol(parent["draft"], parent)
+        child = self.ledger.new_record(parent["draft"], parent)
         target = self.partition_path(child["id"])
+        try:
+            self._store_migrated(child, parent, source, target, engine, current)
+        except BaseException:
+            for path in (target, target.with_suffix(".tmp")):
+                path.unlink(missing_ok=True)
+            raise
+        return child
+
+    def _store_migrated(self, child: dict, parent: dict, source: Path, target: Path, engine: str, current: dict):
+        protocol_id, frozen = parent["id"], parent["frozen"]
+        kept, plan = frozen["snapshot"], frozen["plan"]
         written = data.write_partition(source, target, plan["holdout_start"])
         snapshot = dict(kept, partition_sha256=file_sha256(target), partition=written, engine_sha256=engine,
                         deps=current)
@@ -208,11 +231,9 @@ class Lab:
             frozen, plan=dict(plan, changed=[]), snapshot=snapshot, frozen_at=int(time.time() * 1000),
             digest=spec.digest([frozen["digest"], engine, current])))
         seal = {"symbol": plan["symbol"], "final_start": plan["holdout_start"], "final_end": plan["holdout_end"]}
-        if not self.ledger.freeze(child, seal):
-            raise Conflict("Protokol sudah beku.")
+        self.ledger.add_frozen(child, seal)
         self.ledger.audit(protocol_id, "migrated", {"to": child["id"]})
         self.ledger.audit(child["id"], "migrated_from", lineage)
-        return child
 
     # ---- attempts
 
@@ -326,10 +347,27 @@ class Lab:
         self.guard(protocol["frozen"]["plan"]["symbol"], seen["start"], seen["end"], what)
         return attempt, protocol, result
 
+    def is_open(self, protocol_id: str) -> bool:
+        """Whether the data a protocol computes from may be read today; False when that cannot be checked. A draft
+        has computed nothing yet."""
+        try:
+            protocol = self.ledger.protocol(protocol_id)
+            if protocol["status"] == "draft":
+                return True
+            seen = protocol["frozen"]["snapshot"]["partition"]
+            return not Gate(self.store).sealed(protocol["frozen"]["plan"]["symbol"], seen["start"], seen["end"])
+        except Exception:  # fail closed
+            return False
+
+    def shown_attempt(self, attempt: dict) -> dict:
+        if not attempt.get("error") or self.is_open(attempt["protocol_id"]):
+            return attempt
+        return dict(attempt, error=HIDDEN_ERROR)
+
     def view(self, attempt_id: str) -> dict:
         attempt = self.ledger.attempt(attempt_id)
         if attempt["status"] != "succeeded":
-            return {"attempt": attempt, "evidence": None}
+            return {"attempt": self.shown_attempt(attempt), "evidence": None}
         attempt, protocol, result = self._readable(attempt_id, "hasil Lab")
         found, criteria = result["evidence"], protocol["draft"]["criteria"]
         sources = set()

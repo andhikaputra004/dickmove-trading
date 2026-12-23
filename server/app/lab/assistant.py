@@ -16,10 +16,10 @@ from fastapi import HTTPException
 
 from ..aggregate import BadRequest
 from ..sealing import Gate
-from ..storage import NotFound
+from ..storage import NotFound, body_is_final
 from . import spec, stats
-from .service import Conflict, code_sha256
-from .studies import evidence_id
+from .service import HIDDEN_ERROR, Conflict, code_sha256
+from .studies import evidence_id, study_is_open
 
 URL_ENV, MODEL_ENV = "DICKMOVE_LAB_MODEL_URL", "DICKMOVE_LAB_MODEL"
 RULE_ID = "sweep_mtf_v1"
@@ -50,6 +50,10 @@ CREATE TABLE IF NOT EXISTS lab_drafts (id TEXT PRIMARY KEY, parent_id TEXT, crea
 
 class Rejected(ValueError):
     """The answer is not one the server can stand behind."""
+
+
+def _same(value):
+    return value
 
 
 def _pairs(items):
@@ -206,10 +210,19 @@ def call_local_model(url: str, context: dict) -> str:
 
 
 class Assistant:
+    """The `deliver` of an answer turns it into what leaves the server; it runs under the seal lock, so the body is
+    complete before a freeze can finish."""
+
     def __init__(self, lab):
         self.lab, self.store = lab, lab.store
         with self.store._db() as db:
             db.executescript(SCHEMA)
+
+    def _locked(self, make, deliver):
+        with self.store.seal_lock():
+            out = deliver(make())
+            body_is_final()
+        return out
 
     def catalog(self, protocol_id: str) -> list:
         """Aggregate numbers of the family's succeeded attempts, read through the seals. A number that changes (p after
@@ -252,12 +265,11 @@ class Assistant:
                            (row["id"], row["protocol_id"], row["source_id"], json.dumps(row)))
         return rows
 
-    def evidence(self, protocol_id: str) -> list:
+    def evidence(self, protocol_id: str, deliver=_same):
         """The catalog as an answer: no seal can appear between reading it and handing it out."""
-        with self.store.seal_lock():
-            return self.catalog(protocol_id)
+        return self._locked(lambda: self.catalog(protocol_id), deliver)
 
-    def draft(self, parent_id: str, intent: str, evidence_ids: list, engine: str) -> dict:
+    def draft(self, parent_id: str, intent: str, evidence_ids: list, engine: str, deliver=_same):
         parent = self.lab.ledger.protocol(parent_id)
         if parent["status"] == "draft":
             raise Conflict("Induk harus sudah beku.")
@@ -292,9 +304,13 @@ class Assistant:
             except Exception:
                 self.lab.ledger.audit(parent_id, "assist_failed", {"draft_id": draft_id, "engine": engine})
                 # a source sealed meanwhile: that the model was asked at all would say the evidence was enough
-                closed = self._released(dict(asked, id=draft_id, action="failed"))
-                if closed.get("withheld"):
-                    return closed
+                failed = dict(asked, id=draft_id, action="failed")
+                with self.store.seal_lock():
+                    closed = self._access(failed, Gate(self.store))[0]
+                    if closed.get("withheld"):
+                        out = deliver(closed)
+                        body_is_final()
+                        return out
                 raise
         else:
             text = rules_engine(intent, rule, allowed)
@@ -313,13 +329,9 @@ class Assistant:
         with self.store._db() as db:
             db.execute("UPDATE lab_drafts SET data=? WHERE id=?", (json.dumps(record), record["id"]))
         self.lab.ledger.audit(parent_id, "assist_" + record["action"], {"draft_id": record["id"], "engine": engine})
-        return self._released(record)
-
-    def _released(self, record: dict) -> dict:
-        """What may be handed out of a record now that it is ready. The seals were read when the request came in; they
-        are read again here, and a freeze that runs at the same time is either seen or waits."""
-        with self.store.seal_lock():
-            return self._access(record, Gate(self.store))[0]
+        # the seals were read when the request came in; they are read again now that the answer is ready, and a freeze
+        # that runs at the same time is either seen or waits
+        return self._locked(lambda: self._access(record, Gate(self.store))[0], deliver)
 
     def _reserve(self, asked: dict) -> str:
         draft_id, parent_id = uuid.uuid4().hex[:12], asked["parent_id"]
@@ -333,10 +345,10 @@ class Assistant:
                        (draft_id, parent_id, time.time(), json.dumps(record)))
         return draft_id
 
-    def save(self, draft_id: str) -> dict:
+    def save(self, draft_id: str, deliver=_same):
         """The person's own action: a child *draft* with that one change. It is neither frozen nor run."""
-        with self.store.seal_lock():  # checked and made as one: a freeze comes before both or after both
-            return self._save(draft_id)
+        # checked and made as one: a freeze comes before both or after both
+        return self._locked(lambda: self._save(draft_id), deliver)
 
     def _save(self, draft_id: str) -> dict:
         with self.store._db() as db:
@@ -417,9 +429,8 @@ class Assistant:
             record["p_withheld"] = True
         return record, rows, closed_p
 
-    def log(self) -> list:
-        with self.store.seal_lock():
-            return self._log()
+    def log(self, deliver=_same):
+        return self._locked(self._log, deliver)
 
     def _log(self) -> list:
         """The records. Every source a record depends on is authorised now, whatever engine computed it: the attempt
@@ -442,28 +453,45 @@ class Assistant:
             out.append(record)
         return out
 
-    def audit_rows(self, protocol_id: str) -> list:
+    def audit_rows(self, protocol_id: str, deliver=_same):
+        return self._locked(lambda: self._audit_rows(protocol_id), deliver)
+
+    def _spoken_of(self, row: dict) -> bool:
+        """Whether the free text of a failure may be repeated: every source of what failed is open today."""
+        detail = row["detail"]
+        try:
+            if row["action"].startswith("study_"):
+                with self.store._db() as db:
+                    data = db.execute("SELECT data FROM lab_studies WHERE id=?", (detail["study_id"],)).fetchone()
+                return study_is_open(self.lab, json.loads(data[0]))
+            attempt_ = self.lab.ledger.attempt(detail["attempt_id"])
+            return self.lab.is_open(attempt_["protocol_id"])
+        except Exception:  # fail closed
+            return False
+
+    def _audit_rows(self, protocol_id: str) -> list:
         """The protocol's audit trail as it may be read from outside; the table itself keeps what happened.
 
         A withheld request shows one entry of one shape, whether or not the table has one for it (older code wrote
         none for a failed model call). Entries are numbered within this view: a number of the table would leave a gap
         where one is missing."""
-        with self.store.seal_lock():
-            gate = Gate(self.store)
-            with self.store._db() as db:
-                stored = {i: json.loads(data) for i, data in db.execute(
-                    "SELECT id, data FROM lab_drafts WHERE parent_id=? ORDER BY created", (protocol_id,))}
-            hidden = {i: {"ts": r["created"] / 1000, "action": "assist_" + WITHHELD, "detail": {"draft_id": i}}
-                      for i, r in stored.items() if self._access(r, gate)[0].get("withheld")}
-            out, seen = [], set()
-            for row in self.lab.ledger.audit_rows(protocol_id):
-                if row["action"].startswith("assist_"):
-                    draft_id = row["detail"].get("draft_id")
-                    seen.add(draft_id)
-                    if draft_id not in stored:  # its record is gone: nothing can be checked
-                        row = dict(row, action="assist_" + WITHHELD, detail={"draft_id": draft_id})
-                    row = hidden.get(draft_id, row)
-                out.append(row)
-            out += [row for i, row in hidden.items() if i not in seen]
+        gate = Gate(self.store)
+        with self.store._db() as db:
+            stored = {i: json.loads(data) for i, data in db.execute(
+                "SELECT id, data FROM lab_drafts WHERE parent_id=? ORDER BY created", (protocol_id,))}
+        hidden = {i: {"ts": r["created"] / 1000, "action": "assist_" + WITHHELD, "detail": {"draft_id": i}}
+                  for i, r in stored.items() if self._access(r, gate)[0].get("withheld")}
+        out, seen = [], set()
+        for row in self.lab.ledger.audit_rows(protocol_id):
+            if row["action"].startswith("assist_"):
+                draft_id = row["detail"].get("draft_id")
+                seen.add(draft_id)
+                if draft_id not in stored:  # its record is gone: nothing can be checked
+                    row = dict(row, action="assist_" + WITHHELD, detail={"draft_id": draft_id})
+                row = hidden.get(draft_id, row)
+            elif row["detail"].get("error") and not self._spoken_of(row):
+                row = dict(row, detail=dict(row["detail"], error=HIDDEN_ERROR))
+            out.append(row)
+        out += [row for i, row in hidden.items() if i not in seen]
         out.sort(key=lambda row: row["ts"])  # stable: the table's own order among equal times
         return [{"seq": n, "ts": r["ts"], "action": r["action"], "detail": r["detail"]} for n, r in enumerate(out, 1)]
