@@ -91,7 +91,12 @@ fn lab_detect<'py>(
     )?;
     check(
         "H4",
-        &[four.time.len(), four.end.len(), four.high.len(), four.low.len()],
+        &[
+            four.time.len(),
+            four.end.len(),
+            four.high.len(),
+            four.low.len(),
+        ],
     )?;
     if params.iter().any(|&v| v < 1) {
         return Err(PyValueError::new_err("Parameter detektor harus positif."));

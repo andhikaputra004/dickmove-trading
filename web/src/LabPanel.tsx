@@ -19,6 +19,11 @@ export const REASONS: Record<string, [string, string]> = {
 }
 export const reasonText = (reason: string | null) => (reason && REASONS[reason] ? `${REASONS[reason][0]} · ${REASONS[reason][1]}` : reason ?? '')
 
+/** What was known at `until`; at the decision itself, nothing about how the order went. */
+export function knownEvents(events: LabEvent[], until: number, atDecision: boolean) {
+  return events.filter((e) => e.available_at <= until && !(atDecision && ['fill', 'order_rejected', 'exit'].includes(e.type)))
+}
+
 /** One row per opportunity of an arm: how far it got. */
 export function opportunities(events: LabEvent[], arm: string) {
   const out = new Map<string, LabEvent[]>()
@@ -42,13 +47,16 @@ function changed(draft: LabDraft, path: string, value: unknown): LabDraft {
 }
 
 export function newDraft(dataset: Dataset): LabDraft {
-  const gold = dataset.symbol.startsWith('XAU') || dataset.symbol.startsWith('GOLD')
+  const symbol = dataset.symbol.toUpperCase().replace(/[^A-Z0-9]/g, '')
+  const gold = symbol.startsWith('XAU') || symbol.startsWith('GOLD')
+  const silver = symbol.startsWith('XAG') || symbol.startsWith('SILVER')
+  const fx = /^(USD|EUR|GBP|JPY|CHF|AUD|NZD|CAD){2}/.test(symbol)
   return {
     name: 'H1 sweep + M15 BOS', hypothesis: 'Menunggu BOS M15 setelah sweep H1 menambah perubahan ekuitas bersih harian dalam konteks H4 yang sama.',
     dataset_id: dataset.id, holdout_fraction: 0.2,
     rule: { wait_bars: 8, hold_bars: 24, lockout_bars: 24, target_r: 1 },
     costs: { spread: gold ? 0.2 : 0, slippage: gold ? 0.05 : 0, commission: 0, swap_long: 0, swap_short: 0 },
-    account: { capital: 10000, lots: 0.1, contract_size: gold ? 100 : 100000 },
+    account: { capital: 10000, lots: 0.1, contract_size: gold ? 100 : silver ? 5000 : fx ? 100000 : 1 },
     folds: { n_folds: 5, train_ratio: 0.7, embargo_bars: 24 },
     criteria: { delta_bp: 0, max_drawdown_percent: 20, min_fills: 30, block_days: 5, replicates: 10000, seed: 1729 },
   }
@@ -82,6 +90,8 @@ export function PlanView({ draft, plan }: { draft: LabDraft; plan: LabPlan }) {
     <section data-testid="plan" aria-label="Spesifikasi">
       <p><b>Kontrol C:</b> masuk di open M1 pertama setelah H1 sweep tutup. <b>Perlakuan B:</b> sama, tetapi menunggu close M15 melewati pivot (bar 1–{draft.rule.wait_bars}). Selisihnya hanya syarat BOS.</p>
       <p>{plan.symbol} · biaya: spread {draft.costs.spread}, slippage {draft.costs.slippage}, komisi {draft.costs.commission} (diuji juga 1,5× dan 2×) · tick {plan.tick} · percobaan keluarga sejauh ini: <b data-testid="family-trials">{plan.family_trials}</b>{plan.changed.length > 0 && ` · berubah dari induk: ${plan.changed.join(', ')}`}</p>
+      {plan.suggested_contract_size !== null && plan.suggested_contract_size !== draft.account.contract_size && <Callout variant="warning" description={`Ukuran kontrak ${draft.account.contract_size} berbeda dari standar ${plan.symbol} (${plan.suggested_contract_size}).`} />}
+      {!draft.costs.spread && !draft.costs.slippage && !draft.costs.commission && <Callout variant="warning" description="Semua biaya nol: hasil bersih akan sama dengan gross." />}
       {plan.folds && <FoldDiagram folds={plan.folds} holdoutStart={plan.holdout_start} holdoutEnd={plan.holdout_end} />}
       <Callout variant="warning" description={`Membekukan menyegel ${plan.symbol} dari ${formatTime(plan.holdout_start)} UTC sampai ${formatTime(plan.holdout_end)} di seluruh aplikasi (chart, backtest, replay). Lab tidak punya tombol untuk membuka segel.`} />
       {(plan.seen_before.runs.length > 0 || plan.seen_before.final_evaluations.length > 0) && <Callout variant="danger" description={`Periode holdout sudah pernah terlihat (${plan.seen_before.runs.length} run, ${plan.seen_before.final_evaluations.length} evaluasi final): tidak lagi blind.`} />}
@@ -106,6 +116,7 @@ export function Results({ view }: { view: LabView }) {
         <div><small>Hari uji</small><b>{e.primary.n}</b></div>
       </div>
       <p className="note">Sensitivitas panjang blok: {Object.values(e.sensitivity).map((s) => `L=${s.block}: ${n(s.ci_low)} … ${n(s.ci_high)}`).join(' · ')}{e.fragile && ' · RAPUH: kesimpulan bergantung pada L'}. Data pengembangan saja, bukan klaim edge.</p>
+      {e.autocorrelation > 0.2 && <Callout variant="warning" description={`Autokorelasi harian lag-1 ${n(e.autocorrelation)}: pada tingkat ini simulasi menunjukkan CI terlalu sempit dan galat lebih besar dari 5%.`} />}
       <CumulativeDiff days={e.daily_diff} />
       <Table aria-label="Funnel">
         <TableHeader><TableRow><TableHead>Langkah</TableHead><TableHead>Kontrol</TableHead><TableHead>BOS</TableHead></TableRow></TableHeader>
@@ -176,8 +187,8 @@ function Opportunities({ events, datasetId, onReplay }: { events: LabEvent[]; da
             { label: 'Wick H1', value: current.sweep.wick }, { label: 'Pivot M15', value: current.sweep.pivot_price },
           ]} />
           <Button size="extra-small" variant="secondary" onClick={() => setAtDecision(!atDecision)}>{atDecision ? 'Tampilkan sampai akhir peluang' : 'Kembali ke waktu keputusan'}</Button>
-          <Button size="extra-small" variant="secondary" onClick={() => onReplay(datasetId, decided - 60_000)}>Putar di chart</Button>
-          <ul>{current.events.filter((e) => e.available_at <= shownUntil).map((e) => <li key={e.seq}>{formatTime(e.available_at)} · {e.type}{e.reason && e.reason !== e.type ? ` · ${reasonText(e.reason)}` : ''}{e.price != null ? ` · ${formatPrice(e.price)}` : ''}</li>)}</ul>
+          <Button size="extra-small" variant="secondary" onClick={() => onReplay(datasetId, decided - 15 * 60_000)}>Putar di chart</Button>
+          <ul>{knownEvents(current.events, shownUntil, atDecision).map((e) => <li key={e.seq}>{formatTime(e.available_at)} · {e.type}{e.reason && e.reason !== e.type ? ` · ${reasonText(e.reason)}` : ''}{e.price != null ? ` · ${formatPrice(e.price)}` : ''}</li>)}</ul>
         </div>
       )}
     </section>
@@ -198,10 +209,20 @@ export function LabPanel({ dataset, onReplay, onSealed }: { dataset: Dataset; on
   const { job, run, cancel } = useJob()
   const current = protocols.find((p) => p.id === selected) ?? null
   const latest = useRef<string | null>(null)
+  /** goes up whenever the panel shows something else or the form changes: late answers are then dropped */
+  const scope = useRef(0)
+  const [form, setForm] = useState(0)
+
+  /** Another draft in the form: remount the inputs and forget what was asked for the old one. */
+  function replaceDraft(next: LabDraft) {
+    scope.current++
+    latest.current = null
+    setDraft(next); setForm((n) => n + 1); setPlan(null); setView(null); setEvents([]); setAudit([]); setError('')
+  }
 
   const reload = useCallback(() => api.labProtocols().then(setProtocols).catch((e: Error) => setError(e.message)), [])
   useEffect(() => { void reload() }, [reload])
-  useEffect(() => { if (!selected) setDraft(newDraft(dataset)) }, [dataset.id])
+  useEffect(() => { if (!selected) replaceDraft(newDraft(dataset)) }, [dataset.id])
 
   async function showAttempt(id: string) {
     latest.current = id
@@ -214,35 +235,42 @@ export function LabPanel({ dataset, onReplay, onSealed }: { dataset: Dataset; on
   }
 
   function open(protocol: LabProtocol) {
-    setSelected(protocol.id); setDraft(protocol.draft); setPlan(protocol.frozen?.plan ?? null); setAudit([]); setError('')
-    setView(null); setEvents([]); latest.current = null
+    setSelected(protocol.id); replaceDraft(protocol.draft); setPlan(protocol.frozen?.plan ?? null)
     const last = protocol.attempts[protocol.attempts.length - 1]
     if (last) void showAttempt(last.id)
   }
+  const startNew = () => { setSelected(null); replaceDraft(newDraft(dataset)) }
 
-  const act = async (action: () => Promise<void>) => {
+  /** `action` gets `shown()`, false once the panel moved on: a late answer must not land on something else. */
+  const act = async (action: (shown: () => boolean) => Promise<void>) => {
+    const asked = scope.current
+    const shown = () => scope.current === asked
     setBusy(true); setError('')
-    try { await action() } catch (e) { setError(e instanceof Error ? e.message : String(e)) }
+    try { await action(shown) } catch (e) { if (shown()) setError(e instanceof Error ? e.message : String(e)) }
     await reload(); setBusy(false)
   }
-  const save = async () => {
+  const inspect = () => act(async (shown) => {
     const saved = current?.status === 'draft' ? await api.labUpdate(current.id, draft) : await api.labCreate(draft)
-    setSelected(saved.id)
-    return saved
-  }
-  const inspect = () => act(async () => { const saved = await save(); setPlan(null); setPlan(await api.labPreview(saved.id)) })
-  const freeze = () => act(async () => { await api.labFreeze(current!.id); onSealed() })
-  const execute = () => act(async () => {
-    const id = current!.id
-    const result = await run<{ attempt_id: string }>('lab', { protocol_id: id, idempotency_key: crypto.randomUUID() })
-    if (result) await showAttempt(result.attempt_id)
+    if (!shown()) return
+    setSelected(saved.id); setPlan(null)
+    const found = await api.labPreview(saved.id)
+    if (shown()) setPlan(found)
   })
-  const duplicate = () => act(async () => { const child = await api.labDuplicate(current!.id); setSelected(child.id); setDraft(child.draft); setPlan(null); setView(null); setEvents([]) })
+  const freeze = () => act(async () => { await api.labFreeze(current!.id); onSealed() })
+  const execute = () => act(async (shown) => {
+    const result = await run<{ attempt_id: string }>('lab', { protocol_id: current!.id, idempotency_key: crypto.randomUUID() })
+    if (result && shown()) await showAttempt(result.attempt_id)
+  })
+  const duplicate = () => act(async (shown) => {
+    const child = await api.labDuplicate(current!.id)
+    if (shown()) { setSelected(child.id); replaceDraft(child.draft) }
+  })
+  const showAudit = () => act(async (shown) => { const rows = await api.labAudit(current!.id); if (shown()) setAudit(rows) })
 
   return (
     <div className="lab-panel" data-testid="lab">
       <aside aria-label="Daftar protokol">
-        <Button size="small" variant="secondary" onClick={() => { setSelected(null); setDraft(newDraft(dataset)); setPlan(null); setView(null); setEvents([]); setError('') }}>Draf baru</Button>
+        <Button size="small" variant="secondary" onClick={startNew}>Draf baru</Button>
         {protocols.map((p) => (
           <Button key={p.id} size="small" variant={p.id === selected ? 'primary' : 'tertiary'} onClick={() => open(p)}>
             {p.draft.name} · {LAB_STATUS[p.status]}{p.parent_id ? ' · anak' : ''}
@@ -254,7 +282,7 @@ export function LabPanel({ dataset, onReplay, onSealed }: { dataset: Dataset; on
         {error && <Callout variant="danger" description={error} />}
         {(!current || current.status === 'draft') ? (
           <>
-            <DraftForm key={current?.id ?? `new-${dataset.id}`} draft={draft} onChange={(next) => { setDraft(next); setPlan(null) }} />
+            <DraftForm key={form} draft={draft} onChange={(next) => { scope.current++; setDraft(next); setPlan(null) }} />
             <Button size="small" variant="secondary" disabled={busy} onClick={inspect}>Simpan &amp; periksa spesifikasi</Button>
             {plan && current && <><PlanView draft={draft} plan={plan} /><Button size="small" variant="primary" disabled={busy} onClick={freeze}>Bekukan</Button></>}
           </>
@@ -265,7 +293,7 @@ export function LabPanel({ dataset, onReplay, onSealed }: { dataset: Dataset; on
             <div className="lab-actions">
             <Button size="small" variant="primary" disabled={busy || current.status === 'running'} onClick={execute}>Jalankan</Button>
             <Button size="small" variant="secondary" disabled={busy} onClick={duplicate}>Duplikasi jadi varian</Button>
-            <Button size="small" variant="secondary" onClick={() => act(async () => setAudit(await api.labAudit(current.id)))}>Jejak audit</Button>
+            <Button size="small" variant="secondary" onClick={showAudit}>Jejak audit</Button>
             </div>
             {busy && job && <JobProgress job={job} label="Lab" onCancel={cancel} />}
             {current.attempts.length > 1 && <Dropdown label="Percobaan" value={view?.attempt.id ?? ''} options={current.attempts.map((a) => ({ value: a.id, label: `#${a.attempt_no} ${a.status} · ${formatTime(a.created)}` }))} onChange={(id) => void showAttempt(id)} />}

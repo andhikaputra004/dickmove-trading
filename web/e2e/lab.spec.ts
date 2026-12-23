@@ -80,3 +80,24 @@ test('draft, freeze, run, inspect a rejected setup and export on synthetic data'
   await expect(page.getByTestId('lab-audit-row').filter({ hasText: 'frozen' })).toBeVisible()
   expect(errors).toEqual([])
 })
+
+test('a late preview does not land on another draft', async ({ page }) => {
+  await page.goto('/')
+  await chooseOption(page, 'Dataset', 'LABSYN')
+  await page.getByRole('button', { name: 'Lab', exact: true }).click()
+  let release = () => {}
+  const held = new Promise<void>((resolve) => { release = resolve })
+  await page.route('**/preview', async (route) => { await held; await route.fulfill({ json: { symbol: 'LATE', holdout_start: 0, holdout_end: 1, tick: 1, changed: [], family_trials: 0, seen_before: { runs: [], final_evaluations: [] }, suggested_contract_size: null } }) })
+  const asked = page.waitForRequest((r) => r.url().endsWith('/preview'))
+  await page.getByRole('button', { name: 'Simpan & periksa spesifikasi' }).click()
+  await asked
+  await page.getByLabel('Lot', { exact: true }).fill('7')
+  await page.getByRole('button', { name: 'Draf baru' }).click()
+  await expect(page.getByLabel('Lot', { exact: true })).toHaveValue('0.1')
+  const answered = page.waitForResponse((r) => r.url().endsWith('/preview'))
+  release()
+  await answered
+  await page.waitForTimeout(300)
+  await expect(page.getByTestId('plan')).toHaveCount(0)
+  await expect(page.getByRole('button', { name: 'Bekukan' })).toHaveCount(0)
+})

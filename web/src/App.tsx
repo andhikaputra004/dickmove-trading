@@ -155,8 +155,8 @@ export function App() {
       setError('')
       controller.show(next, precisionOf(sample.candles))
       const lab = pendingLab.current
+      pendingLab.current = null
       if (lab && lab.datasetId === next.datasetId && next.timeframe === 'M15' && next.day_tz === 'America/New_York' && next.day_hour === 17) {
-        pendingLab.current = null
         await startReplay(lab.time)
       }
     } catch (e) { fail(e as Error) }
@@ -173,6 +173,7 @@ export function App() {
     setPending(null)
     try {
       const first = await api.step(current.datasetId, { cursor: timestamp - 1, timeframe: current.timeframe, interval: current.timeframe, day_tz: current.day_tz, day_hour: current.day_hour })
+      if (view.current?.datasetId !== current.datasetId || view.current.timeframe !== current.timeframe) return
       replay.start(first.cursor, limit)
       void load()
     } catch (e) { fail(e as Error) }

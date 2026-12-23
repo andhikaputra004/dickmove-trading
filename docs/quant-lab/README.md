@@ -42,6 +42,24 @@ angka: [benchmark.md](benchmark.md).
 - Gerbang: fill ≥ 30 per lengan per fold, hari ≥ 20 × L per fold, batas bawah CI > δ, p Holm ≤ 0,05, efek positif
   pada biaya 1,5×, drawdown dalam anggaran. Lolos semua = "lanjut ke tinjauan manusia", bukan bukti edge.
 
+## Kalibrasi (simulasi null sintetis)
+
+1.000 simulasi per baris, B = 2.000, L = 5, Holm atas 3 perbandingan independen (`bench_lab.py coverage`).
+Kurung siku = interval Monte Carlo 95%.
+
+| AR(1) phi | hari per fold x 5 | cakupan CI 95% (MC 95%) | galat keluarga Holm m=3 (MC 95%) | daya, mean 2 bp |
+|---|---|---|---|---|
+| 0.0 | 100 | 0.938 [0.921, 0.951] | 0.066 [0.052, 0.083] | 0.997 |
+| 0.0 | 250 | 0.951 [0.936, 0.963] | 0.053 [0.041, 0.069] | 1.000 |
+| 0.2 | 100 | 0.918 [0.899, 0.933] | 0.083 [0.067, 0.102] | 0.984 |
+| 0.2 | 250 | 0.935 [0.918, 0.949] | 0.056 [0.043, 0.072] | 1.000 |
+| 0.5 | 100 | 0.889 [0.868, 0.907] | 0.132 [0.112, 0.154] | 0.881 |
+| 0.5 | 250 | 0.914 [0.895, 0.930] | 0.098 [0.081, 0.118] | 0.995 |
+
+Tanpa autokorelasi metode terkalibrasi. **Dengan autokorelasi positif metode terlalu optimistis** (cakupan turun,
+galat keluarga di atas 0,05), terutama pada fold pendek. Keputusan: metode diterima untuk tinjauan manusia, bukan
+untuk klaim; hasil menampilkan peringatan bila autokorelasi lag-1 > 0,2.
+
 ## Integritas
 
 - **Partisi dev**: berkas Parquet terpisah berisi baris sebelum batas, `0444`, di `DATA_DIR/lab/partitions/`.

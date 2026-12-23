@@ -107,6 +107,15 @@ def child(job_file, folder, rust, reps, warmup, events=True):
     return json.loads(out.read_text())
 
 
+def cold_process(job_file, folder, rust, reps, warmup):
+    """What a user waits for: the product starts a fresh `app.lab.runner` process for every attempt."""
+    env = dict(os.environ, DICKMOVE_RUST_ENGINE=rust)
+    command = [sys.executable, "-m", "app.lab.runner", str(job_file), str(Path(folder, "cold.json"))]
+    walls, _ = timed(lambda: subprocess.run(command, check=True, env=env, cwd=str(HERE), stdout=subprocess.DEVNULL),
+                     reps, warmup)
+    return walls
+
+
 def timed(function, reps, warmup):
     walls, value = [], None
     for _ in range(warmup + reps):
@@ -151,7 +160,7 @@ def bench(args):
     print("CPU %s (%s core), %s, Python %s, numpy %s, pandas %s, seed data 11, seed bootstrap 1729, "
           "%d warmup + %d ukur\n" % (platform.processor() or platform.machine(), os.cpu_count(), platform.platform(),
                                     platform.python_version(), np.__version__, pd.__version__, args.warmup, args.reps))
-    print("| M1 | Ukuran | Jalur | median s | p95 s | dingin s | peak RSS MB |")
+    print("| M1 | Ukuran | Jalur | median s | p95 s | run pertama s | peak RSS MB |")
     print("|---|---|---|---|---|---|---|")
     notes = []
     for minutes in args.minutes:
@@ -161,8 +170,12 @@ def bench(args):
             runs = {name: child(job_file, folder, flag, args.reps, args.warmup)
                     for name, flag in (("Python", "0"), ("Rust release", "1"))}
             silent = child(job_file, folder, "1", args.reps, args.warmup, events=False)
+            whole = {name: cold_process(job_file, folder, flag, args.reps, args.warmup)
+                     for name, flag in (("Python", "0"), ("Rust release", "1"))}
         for name, run in runs.items():
-            print("| %d | percobaan utuh | %s | %s | %.3f | %.0f |"
+            print("| %d | proses anak utuh (yang dirasakan pengguna) | %s | %s | - | - |"
+                  % (minutes, name, summary(whole[name])))
+            print("| %d | hitung saja, proses sudah hangat | %s | %s | %.3f | %.0f |"
                   % (minutes, name, summary(run["walls"]), run["cold"], run["rss_mb"]))
         python, rust = runs["Python"], runs["Rust release"]
         drift = same(python["result"], rust["result"])
@@ -172,9 +185,10 @@ def bench(args):
         median = lambda run: statistics.median(run["walls"])
         notes.append(
             "- %d M1: paritas percobaan LULUS (beda float terbesar %.1e; %d event, %d sweep detektor). Python/Rust "
-            "%.2fx. Pencatatan event: median %+.1f%%, RSS %+.1f%% dibanding tanpa. %.0f byte/event, serialisasi %.3f s. "
+            "%.2fx hitung saja, %.2fx proses utuh. Pencatatan event: median %+.1f%%, RSS %+.1f%% dibanding tanpa. %.0f byte/event, serialisasi %.3f s. "
             "Median per bagian (Rust): %s."
             % (minutes, drift, rust["events"], sweeps, median(python) / median(rust),
+               statistics.median(whole["Python"]) / statistics.median(whole["Rust release"]),
                100 * (median(rust) / median(silent) - 1), 100 * (rust["rss_mb"] / silent["rss_mb"] - 1),
                rust["bytes"] / max(rust["events"], 1), rust["serialise"],
                ", ".join("%s %.3f s" % (k, v) for k, v in rust["parts"].items())))

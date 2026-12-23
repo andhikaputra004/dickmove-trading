@@ -91,3 +91,9 @@ def test_gates():
     assert gate(days=[99, 120])["outcome"] == "insufficient"
     for change in ({"ci_low": 0.0}, {"p_adj": 0.051}, {"stress_mean": 0.0}, {"drawdown_percent": 20.1}):
         assert gate(**change)["outcome"] == "not_passed", change
+
+
+def test_lag_one_autocorrelation_stays_inside_a_domain():
+    assert stats.autocorrelation([1, -1, 1, -1], [4]) == pytest.approx(-0.75)
+    assert stats.autocorrelation([1, -1, 1, -1], [1, 1, 1, 1]) == 0.0
+    assert stats.autocorrelation([2, 2, 2], [3]) == 0.0

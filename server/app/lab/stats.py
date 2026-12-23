@@ -63,6 +63,21 @@ def _mix(z):
     return z ^ (z >> np.uint64(31))
 
 
+def autocorrelation(values, domains) -> float:
+    """Lag-1 autocorrelation of the daily differences, pairs counted only inside an unbroken domain."""
+    values = np.asarray(values, dtype=np.float64)
+    centred = values - values.mean()
+    total = float(centred @ centred)
+    if not total:
+        return 0.0
+    start, lagged = 0, 0.0
+    for length in domains:
+        part = centred[start:start + length]
+        lagged += float(part[1:] @ part[:-1])
+        start += length
+    return lagged / total
+
+
 def bootstrap_means(values, domains, block, replicates, seed, backend=None) -> np.ndarray:
     values = np.ascontiguousarray(values, dtype=np.float64)
     if not len(values) or min(domains) < 1 or sum(domains) != len(values) or not block >= 1 or replicates < 1:

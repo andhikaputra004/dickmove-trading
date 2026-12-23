@@ -1,7 +1,7 @@
 import { renderToStaticMarkup } from 'react-dom/server'
 import { describe, expect, it } from 'vitest'
 import type { LabEvent, LabPlan, LabView } from '../src/api'
-import { newDraft, opportunities, PlanView, reasonText, Results } from '../src/LabPanel'
+import { knownEvents, newDraft, opportunities, PlanView, reasonText, Results } from '../src/LabPanel'
 
 const event = (extra: Partial<LabEvent>): LabEvent => ({
   fold: 1, arm: 'bos', setup_id: 'a', seq: 0, type: 'sweep', observed_at: 0, available_at: 0, decision_at: null, htf_end: 0,
@@ -14,6 +14,17 @@ describe('Lab', () => {
     expect(reasonText('no_bos')).toContain('tidak terjadi')
     expect(reasonText('censored')).toContain('belum diketahui')
     expect(reasonText('gap')).toContain('tidak tersedia')
+  })
+
+  it('lists nothing about the order outcome at the decision itself', () => {
+    const events = [event({}), event({ seq: 1, type: 'order' }), event({ seq: 2, type: 'fill', price: 5 }), event({ seq: 3, type: 'exit', available_at: 9 })]
+    expect(knownEvents(events, 0, true).map((e) => e.type)).toEqual(['sweep', 'order'])
+    expect(knownEvents(events, 9, false)).toHaveLength(4)
+  })
+
+  it('sizes the contract by market', () => {
+    const size = (symbol: string) => newDraft({ ...dataset, symbol }).account.contract_size
+    expect([size('XAUUSD'), size('XAGUSD'), size('EURUSD'), size('BTCUSD')]).toEqual([100, 5000, 100000, 1])
   })
 
   it('gives every opportunity of an arm one state', () => {

@@ -272,7 +272,7 @@ export interface LabView {
   attempt: LabAttempt
   evidence: null | {
     primary: LabInterval; sensitivity: Record<string, LabInterval>; stress: Record<string, number>; p_adj: number; comparisons: number
-    fragile: boolean; verdict: { outcome: 'insufficient' | 'not_passed' | 'review'; reasons: string[] }
+    fragile: boolean; autocorrelation: number; verdict: { outcome: 'insufficient' | 'not_passed' | 'review'; reasons: string[] }
     daily_diff: { fold: number; session_date: string; bp: number }[]
   }
   folds?: LabFoldResult[]
