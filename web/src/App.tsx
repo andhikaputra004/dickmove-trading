@@ -169,9 +169,9 @@ export function App() {
   }
 
   /** Play a finished run back from its first candle. */
-  async function simulate(target: Run) {
+  async function simulate(target: Run, from = target.start) {
     try {
-      const step = await api.step(target.dataset_id, { cursor: target.start - 1, timeframe: target.timeframe, interval: target.timeframe, day_tz: target.day_tz, day_hour: target.day_hour })
+      const step = await api.step(target.dataset_id, { cursor: from - 1, timeframe: target.timeframe, interval: target.timeframe, day_tz: target.day_tz, day_hour: target.day_hour })
       pendingSimulation.current = { run: target, cursor: step.cursor }
       setPicking(false)
       setAnchor(null)
@@ -386,7 +386,7 @@ export function App() {
         </main>
       </div>
 
-      {showBacktest && dataset && <BacktestPanel dataset={dataset} timeframe={timeframe} day={day} run={run} onRun={showRun} onJump={jumpTo} onSimulate={(target) => void simulate(target)} />}
+      {showBacktest && dataset && <BacktestPanel dataset={dataset} timeframe={timeframe} day={day} run={run} onRun={showRun} onJump={jumpTo} onSimulate={(target, from) => void simulate(target, from)} />}
       {showData && <ImportDialog datasets={datasets} onClose={() => setShowData(false)} onChanged={reloadDatasets} />}
     </div>
   )

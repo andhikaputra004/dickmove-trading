@@ -221,6 +221,17 @@ export interface RunSummary {
   id: string; created: number; strategy: string; symbol: string; dataset_id: string; timeframe: string; day_tz: string; day_hour: number
   params: Record<string, unknown>; config: Record<string, number>; metrics: Metrics; start: number; end: number
   part?: 'train' | 'test' | null; split?: number; higher_timeframes?: string[]
+  decision_log?: { rows: number }
+}
+export interface DecisionSummary {
+  bars: number; reasons: Record<string, number>; setups: number; signal: number; cancelled_trend: number; running: number
+  outcomes: Record<string, number>; reclaim_rate: number | null; fill_rate: number | null
+}
+export interface DecisionItem {
+  bar: number; open_ms: number; decision_ms: number; observed_ms: number; code: string; side: 'long' | 'short' | null
+  htf_open_ms: number | null; htf_end_ms: number | null; fast: number | null; slow: number | null; ma_prev: number | null; ma_now: number | null
+  prev_close: number | null; close: number | null; atr: number | null; fill_price: number | null; status: string | null
+  outcome_ms: number | null; trade: number | null; setup: number | null
 }
 export interface OrderRecord {
   id: number; side: 'long' | 'short'; kind: 'limit' | 'stop'; price: number; sl: number | null; tp: number | null
@@ -282,6 +293,9 @@ export const api = {
   jobResult: <T>(id: string) => request<T>(`/jobs/${id}/result`),
   cancelJob: (id: string) => request<Job>(`/jobs/${id}/cancel`, { method: 'POST' }),
   exportUrl: (id: string, file: 'trades.csv' | 'equity.csv' | 'export.json' | 'report.html') => `/api/runs/${id}/${file}`,
+  decisions: (id: string, params: { after?: number; code?: string } = {}) =>
+    request<{ items: DecisionItem[]; next_after: number | null }>(`/runs/${id}/decisions${params.after != null || params.code ? `?${query(params)}` : ''}`),
+  decisionSummary: (id: string) => request<DecisionSummary>(`/runs/${id}/decisions/summary`),
   diagnosis: (id: string, params: { htf?: string; min_sample?: number } = {}) => request<Diagnosis>(`/runs/${id}/diagnosis?${query(params)}`),
   entryExit: (id: string, stress = false) => request<EntryExit>(`/runs/${id}/entry-exit?${query({ stress: stress || undefined })}`),
   findings: (id: string, seed = 42) => request<Findings>(`/runs/${id}/findings?seed=${seed}`),

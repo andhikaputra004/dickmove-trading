@@ -2,6 +2,7 @@ import { useEffect, useState } from 'react'
 import { api, type Dataset, type Day, type Metrics, type MultiTimeframeResult, type Run, type RunSummary, type ScriptInfo, type SweepResult, type Trade, type WalkForwardRun } from './api'
 import { formatNumber, formatPrice, formatTime, parseUtc } from './format'
 import { CompareRuns } from './CompareRuns'
+import { DecisionsPanel } from './DecisionsPanel'
 import { DiagnosisPanel } from './DiagnosisPanel'
 import { ExportLinks } from './ExportLinks'
 import { MultiTimeframePanel, MultiTimeframeView } from './MultiTimeframe'
@@ -53,8 +54,11 @@ interface Props {
   run: Run | null
   onRun: (run: Run | null) => void
   onJump: (run: Run, time: number) => void
-  onSimulate: (run: Run) => void
+  onSimulate: (run: Run, from?: number) => void
 }
+
+export const canLogDecisions = (form: { strategy: string; mode: string; split: boolean; study: string }) =>
+  form.strategy === 'mtf_trend_pullback' && form.mode === 'explore' && !form.split && !form.study.trim()
 
 /** Runs made before the diagnosis capture existed lack ids, initial risk and MFE/MAE: say so next to the result. */
 export const captureBadge = (run: Run) => (run.capture?.legacy ? 'Data capture tidak lengkap (run lama): Diagnosis perlu run ulang' : null)
@@ -101,6 +105,7 @@ export function BacktestPanel({ dataset, timeframe, day, run, onRun, onJump, onS
   const [sw, setSw] = useState<SweepResult | null>(null)
   const [mtf, setMtf] = useState<MultiTimeframeResult | null>(null)
   const [metric, setMetric] = useState<MetricKey>('sharpe')
+  const [logDecisions, setLogDecisions] = useState(false)
 
   const fail = (e: unknown) => setError((e as Error).message)
   const choose = (next: string, list = strategies) => { setName(next); setParams({ ...(list.find((s) => s.name === next)?.params ?? {}) }) }
@@ -133,7 +138,8 @@ export function BacktestPanel({ dataset, timeframe, day, run, onRun, onJump, onS
         const test = await api.backtest({ ...body, part: 'test', split: SPLIT })
         setPair([train, test]); onRun(train)
       } else {
-        setPair(null); onRun(await api.backtest(body))
+        const logged = logDecisions && canLogDecisions({ strategy: name, mode, split, study })
+        setPair(null); onRun(await api.backtest(logged ? { ...body, decision_log: true } : body))
       }
       setRuns(await api.runs())
     } catch (e) { fail(e) }
@@ -184,6 +190,7 @@ export function BacktestPanel({ dataset, timeframe, day, run, onRun, onJump, onS
           config={effectiveConfig}
           onRun={(r) => { setMtf(r); void api.runs().then(setRuns) }} />
         <CheckBoxItem label={`Latih/uji ${SPLIT * 100}/${Math.round((1 - SPLIT) * 100)}`} checked={split} onChange={setSplit} />
+        {canLogDecisions({ strategy: name, mode, split, study }) && <CheckBoxItem label="Catat keputusan" checked={logDecisions} onChange={setLogDecisions} />}
         <Button variant="primary" disabled={busy || !name || (mode === 'strict' && !study.trim())} onClick={execute}>{busy ? 'Berjalan…' : 'Jalankan backtest'}</Button>
         {error && <Callout variant="danger" description={error} />}
       </div>
@@ -229,7 +236,10 @@ function Result({ run, onJump, onSimulate }: { run: Run } & Pick<Props, 'onJump'
         <Button role="tab" aria-selected={tab === 'hasil'} size="extra-small" variant={tab === 'hasil' ? 'primary' : 'secondary'} onClick={() => setTab('hasil')}>Hasil</Button>
         <Button role="tab" aria-selected={tab === 'diagnosis'} size="extra-small" variant={tab === 'diagnosis' ? 'primary' : 'secondary'} onClick={() => setTab('diagnosis')}>Diagnosis</Button>
       </div>
-      {tab === 'diagnosis' ? <DiagnosisPanel key={run.id} runId={run.id} trades={run.trades} onJump={(time) => onJump(run, time)} /> : <>
+      {tab === 'diagnosis' ? <>
+        {run.decision_log && <DecisionsPanel key={`keputusan-${run.id}`} runId={run.id} onReplay={(observed) => onSimulate(run, observed)} />}
+        <DiagnosisPanel key={run.id} runId={run.id} trades={run.trades} onJump={(time) => onJump(run, time)} />
+      </> : <>
       <Button variant="primary" onClick={() => onSimulate(run)} title="Putar run ini di chart, candle demi candle">Putar simulasi</Button>
       <ExportLinks runId={run.id} />
       <p><b className="badge" data-testid="engine-badge">{engineBadge(run)}</b>
