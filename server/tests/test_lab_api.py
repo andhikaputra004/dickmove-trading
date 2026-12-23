@@ -298,3 +298,14 @@ def test_a_fresh_draft_on_the_same_symbol_still_counts_in_holm(client):
     other = ok(client.post("/api/lab/protocols", json=draft(dataset["id"], rule={"wait_bars": 4})))
     other = ok(client.post("/api/lab/protocols/%s/freeze" % other["id"]))
     assert attempt(client, other, "b")["evidence"]["comparisons"] == 2
+
+
+def test_a_crashed_child_leaves_a_failed_attempt_and_the_next_run_is_clean(client, monkeypatch):
+    _, protocol = frozen(client)
+    real = service.subprocess.Popen
+    monkeypatch.setattr(service.subprocess, "Popen", lambda args, **kw: real([args[0], "-c", "raise SystemExit(3)"], **kw))
+    refused = client.post("/api/lab/protocols/%s/attempts" % protocol["id"], json={"idempotency_key": "boom"})
+    assert refused.status_code == 400 and "kode 3" in refused.text
+    monkeypatch.setattr(service.subprocess, "Popen", real)
+    assert attempt(client, protocol, "after")["attempt"]["status"] == "succeeded"
+    assert [a["status"] for a in ok(client.get("/api/lab/protocols"))[0]["attempts"]] == ["failed", "succeeded"]

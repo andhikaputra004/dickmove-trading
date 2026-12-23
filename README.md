@@ -119,6 +119,11 @@ data. Run the whole file together (`npx playwright test`): some tests rely on th
 - **Python `pyarrow` or `numpy` fails to install**: upgrade pip (`.venv/bin/pip install --upgrade pip`) and try again;
   on very new Python versions, use Python 3.11 or 3.12.
 
+## Quant Lab
+
+Uji berpasangan "kontrol vs BOS" dengan protokol beku, partisi data pengembangan, dan holdout tersegel:
+see [docs/quant-lab/README.md](docs/quant-lab/README.md).
+
 ## Security note
 
 Strategy and indicator scripts run on your computer with full access to it. They are not sandboxed. Read a script
