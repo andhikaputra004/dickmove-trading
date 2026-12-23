@@ -45,7 +45,9 @@ def parse_segment(data: bytes, holidays=()) -> list:
         for line, row in enumerate(reader, 2):
             if len(row) != len(COLUMNS):
                 raise Refused("Baris %d: jumlah kolom salah." % line)
-            stamp = datetime.strptime(row[0], "%Y-%m-%dT%H:%M:%SZ").replace(tzinfo=timezone.utc)
+            if len(row[0]) != 20 or row[0][10] != "T" or row[0][19] != "Z":
+                raise Refused("Baris %d: waktu harus berbentuk 2027-01-11T12:00:00Z." % line)
+            stamp = datetime.fromisoformat(row[0][:19]).replace(tzinfo=timezone.utc)
             t = int(stamp.timestamp()) * 1000
             if t % calendar.MINUTE or (previous is not None and t <= previous):
                 raise Refused("Baris %d: waktu harus menit bulat dan urut naik tanpa ganda." % line)
@@ -81,7 +83,6 @@ class Paper:
         self.journal = ledger.Journal(folder)
         self.sealed = sealed or (lambda symbol, start, end: False)
         self.clock = clock or (lambda: int(time.time() * 1000))
-        self.owner = uuid.uuid4().hex
         self.backend = backend
 
     # --- protocols and attempts ---
@@ -160,7 +161,7 @@ class Paper:
         row, record = self._attempt(attempt_id)
         if row["failed"]:
             raise Conflict("Attempt gagal tertutup: %s" % row["failed"])
-        token = self.journal.acquire(attempt_id, self.owner, self.clock())
+        token = self.journal.acquire(attempt_id, uuid.uuid4().hex, self.clock())
         try:
             engine = self._engine(record)
             self._process(attempt_id, token, engine)  # anything left over from a crash comes first
@@ -176,13 +177,18 @@ class Paper:
         if state:
             engine.load(state)
         total = 0
+        previous = self.journal.one("SELECT hash FROM input WHERE attempt_id=? AND seq=?", attempt_id, done)
+        chain = previous["hash"] if previous else ""
         while True:
-            pending = self.journal.rows("SELECT seq, payload FROM input WHERE attempt_id=? AND seq>? ORDER BY seq "
+            pending = self.journal.rows("SELECT seq, payload, hash FROM input WHERE attempt_id=? AND seq>? ORDER BY seq "
                                         "LIMIT ?", attempt_id, done, CHUNK)
             if not pending:
                 return total
             steps = []
             for row in pending:
+                chain = ledger.sha(chain + row["payload"])
+                if chain != row["hash"]:
+                    raise ledger.Corrupt("Rantai hash input rusak di seq %d." % row["seq"])
                 events = engine.apply(json.loads(row["payload"]))
                 steps.append((row["seq"], engine.digest, events))
             done = pending[-1]["seq"]
@@ -204,6 +210,8 @@ class Paper:
             start, stop = bars[0][0], bars[-1][0] + calendar.MINUTE
             if self.sealed(SYMBOL, start, stop - 1):
                 raise Refused("Segmen menyentuh periode yang disegel Lab/seleksi.")
+            if record["mode"] == "prospective" and stop > self.clock():
+                raise Refused("Data bertanggal di masa depan: periksa zona waktu berkas (harus UTC).")
             if record["mode"] == "prospective" and start < record["frozen_at"] \
                     and digest not in manifest["warmup_segments"]:
                 raise Refused("Data sebelum freeze hanya boleh dari segmen warmup yang tercatat di manifest.")
@@ -244,28 +252,43 @@ class Paper:
                 raise Conflict("Keadaan sudah berubah (seq %d, bukan %d). Muat ulang." % (current, expected_seq))
             if engine.sealed:
                 raise Conflict("Attempt sudah disegel.")
-            self.journal.append_inputs(attempt_id, token, [["cmd", name, reason, self.clock()]], self.clock())
+            now, eligible = self.clock(), self.clock()
+            last = self.journal.one("SELECT MAX(ts) AS t FROM input WHERE attempt_id=?", attempt_id)["t"]
+            if record["mode"] == "exploration" and last is not None:  # historical data: the next bar of the tape
+                eligible = last + calendar.MINUTE + record["manifest"]["latency_ms"]
+            item = ["cmd", name, reason, now, eligible]
+            preview = self._engine(record)
+            preview.load(json.loads(canonical(engine.dump())))
+            preview.apply(item)
+            response = {"seq": current + 1, "status": preview.status()}
+            self.journal.append_inputs(attempt_id, token, [item], now,
+                                       request=key and (key, ledger.sha(canonical(request)), canonical(response)))
             self._process(attempt_id, token, engine)
-            view = self.view(attempt_id)
-            return {"seq": view["last_seq"], "status": view["status"]}
+            return response
 
-        return self.idempotent(key, ["command", attempt_id, name, reason, expected_seq],
-                               lambda: self._locked(attempt_id, work))
+        request = ["command", attempt_id, name, reason, expected_seq]
+        found = self._answered(key, request)
+        return found if found is not None else self._locked(attempt_id, work)
 
     def idempotent(self, key, request, work):
         """The same key with the same request returns the first answer; with another request it conflicts."""
-        if not key:
-            return work()
-        digest = ledger.sha(canonical(request))
-        found = self.journal.one("SELECT * FROM request WHERE key=?", key)
-        if found:
-            if found["sha256"] != digest:
-                raise Conflict("Idempotency-Key sudah dipakai untuk permintaan lain.")
-            return json.loads(found["response"])
+        found = self._answered(key, request)
+        if found is not None:
+            return found
         response = work()
-        with self.journal.write() as db:
-            db.execute("INSERT OR IGNORE INTO request VALUES (?,?,?)", (key, digest, canonical(response)))
+        if key:
+            with self.journal.write() as db:
+                db.execute("INSERT OR IGNORE INTO request VALUES (?,?,?)",
+                           (key, ledger.sha(canonical(request)), canonical(response)))
         return response
+
+    def _answered(self, key, request):
+        found = key and self.journal.one("SELECT * FROM request WHERE key=?", key)
+        if not found:
+            return None
+        if found["sha256"] != ledger.sha(canonical(request)):
+            raise Conflict("Idempotency-Key sudah dipakai untuk permintaan lain.")
+        return json.loads(found["response"])
 
     # --- reading ---
 
@@ -281,7 +304,8 @@ class Paper:
         more = len(rows) > limit
         if more:  # never cut one input in half
             cut = rows[limit]["seq"]
-            rows = [r for r in rows[:limit] if r["seq"] < cut] or rows[:limit]
+            rows = [r for r in rows[:limit] if r["seq"] < cut] or self.journal.rows(
+                "SELECT seq, ordinal, payload FROM event WHERE %s AND seq=? ORDER BY ordinal" % where, *args, cut)
         events = [dict(json.loads(r["payload"]), seq=r["seq"], ordinal=r["ordinal"]) for r in rows]
         return {"events": events, "next_after_seq": events[-1]["seq"] if more and events else None}
 

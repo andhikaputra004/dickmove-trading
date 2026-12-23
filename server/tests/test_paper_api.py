@@ -46,6 +46,7 @@ def test_full_flow_without_touching_research_data_or_the_network(client, monkeyp
 
     attempt = start(client, "a1")
     assert start(client, "a1") == attempt
+    monkeypatch.setattr("app.paper.service.time.time", lambda: 1_900_000_000.0)  # the files arrive afterwards
     data = rows()
     assert upload(client, attempt, data[:4000]).json()["status"] == "accepted"
     assert upload(client, attempt, data[4000:]).json()["applied"] == len(data) - 4000

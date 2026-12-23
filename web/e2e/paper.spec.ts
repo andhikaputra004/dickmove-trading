@@ -1,7 +1,7 @@
 import { expect, test } from '@playwright/test'
 
-// Synthetic M1 bid/ask: a seeded random walk on weekdays in 2030 (after any freeze made while the test runs)
-const START = Date.UTC(2030, 0, 6, 22, 0)
+// Synthetic M1 bid/ask: a seeded random walk on weekdays in 2024 (already past: the protocol is exploration)
+const START = Date.UTC(2024, 0, 7, 22, 0)
 let state = 60
 const random = () => (state = (state * 48271) % 2147483647) / 2147483647
 
@@ -32,8 +32,8 @@ test('paper works without a dataset: freeze, import two segments, pause, check r
   await expect(page.getByText('SIMULASI LOKAL')).toBeVisible()
   await page.getByLabel('Sumber data').fill('fixture sintetis')
   await page.getByLabel('Hak pakai data').fill('buatan sendiri')
-  await page.getByLabel('Jendela mulai (UTC)').fill('2030-01-09T00:00')
-  await page.getByLabel('Jendela akhir (UTC)').fill('2030-03-01T00:00')
+  await page.getByLabel('Jendela mulai (UTC)').fill('2024-01-10T00:00')
+  await page.getByLabel('Jendela akhir (UTC)').fill('2024-03-01T00:00')
   await page.screenshot({ path: '../docs/paper/bukti/01-freeze.png' })
   await page.getByRole('button', { name: 'Bekukan protokol' }).click()
   await expect(page.getByTestId('paper-digest')).toHaveText(/^[0-9a-f]{64}$/)

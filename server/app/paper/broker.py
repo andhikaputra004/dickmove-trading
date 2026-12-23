@@ -51,8 +51,9 @@ class Arm:
         return [self._event("order_cancelled", reason=reason, order_id=order["order_id"], setup=order["setup"])]
 
     def exit_intent(self, reason: str, decision_at: int, eligible_at=None):
-        if self.position:
-            self.position["exit"] = [reason, decision_at, decision_at if eligible_at is None else eligible_at]
+        eligible_at = decision_at if eligible_at is None else eligible_at
+        if self.position and not (self.position.get("exit") and self.position["exit"][2] <= eligible_at):
+            self.position["exit"] = [reason, decision_at, eligible_at]  # the earliest intent wins
 
     # --- one bar ---
 

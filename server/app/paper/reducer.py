@@ -65,14 +65,14 @@ class Reducer:
         return "RUNNING" if warm else "WARMING"
 
     def apply(self, item: list) -> list:
-        """`["bar", t, bid o h l c, ask o h l c]` or `["cmd", name, reason, at]`."""
+        """`["bar", t, bid o h l c, ask o h l c]` or `["cmd", name, reason, at, eligible_at]`."""
         if self.sealed:
             return []
         events = []
         if item[0] == "bar":
             self._bar(item[1:], events)
         else:
-            self._command(item[1], item[2], item[3], events)
+            self._command(item[1], item[2], item[3], item[4] if len(item) > 4 else item[3], events)
         arms = [[a.cash, a.equity, a.position and a.position["id"], a.order and a.order["order_id"]]
                 for a in self.arms.values()]
         summary = canonical([events, arms, self.status(), self.count, self.segment])
@@ -89,6 +89,9 @@ class Reducer:
             missing = calendar.missing_minutes(self.last_ts, t, self.holidays)
             self._close_candles(t, events)  # candles that ended before this bar belong to the old stretch
             if missing > self.manifest["max_missing_minutes"]:
+                lost = calendar.first_open(self.last_ts, t, self.holidays)
+                if self.day and calendar.session_date(lost) == self.day["date"]:
+                    self.day["gap"] = True
                 self.segment += 1
                 self.run = 0
                 self.degraded = True
@@ -112,7 +115,7 @@ class Reducer:
         if not any(a.position for a in self.arms.values()) and (self.stopped or t >= self.window["end_ms"]):
             self._seal(events)
 
-    def _command(self, name, reason, at, events):
+    def _command(self, name, reason, at, eligible_at, events):
         events.append({"kind": "command", "name": name, "reason": reason, "at": at})
         if name == "pause":
             self.paused = True
@@ -123,7 +126,7 @@ class Reducer:
             self.stopped = True
             self._cancel_entries("stopped", events)
             for arm in self.arms.values():
-                arm.exit_intent("stop", at)
+                arm.exit_intent("stop", at, eligible_at)
             if not any(a.position for a in self.arms.values()):
                 self._seal(events)
         elif name == "seal":
@@ -160,7 +163,9 @@ class Reducer:
         day, self.day = self.day, None
         if not day:
             return
-        quality = "warmup" if not day["warm"] else "gap" if day["gap"] else "ok"
+        cut = calendar.is_open(self.last_ts + calendar.MINUTE, self.holidays) \
+            and calendar.session_date(self.last_ts + calendar.MINUTE) == day["date"]  # sealed mid-session
+        quality = "gap" if day["gap"] else "warmup" if not day["warm"] else "partial" if cut else "ok"
         row = {"kind": "daily", "date": day["date"], "bars": day["bars"], "quality": quality}
         for (name, arm), opened in zip(self.arms.items(), day["open"]):
             row[name] = {"equity": arm.equity, "net": arm.equity - opened, "exposed": bool(arm.position)}
@@ -256,7 +261,7 @@ class Reducer:
 
     def _order(self, name, key, s, decision_at, events):
         arm = self.arms[name]
-        hold_end = decision_at + (self.rule["hold_bars"] - (self.count - 1 - s["i0"])) * calendar.QUARTER
+        hold_end = calendar.add_open(decision_at, self.rule["hold_bars"] - (self.count - 1 - s["i0"]), self.holidays)
         reason = None
         if self.stopped:
             reason = "stopped"
@@ -280,5 +285,5 @@ class Reducer:
                             "units": self.manifest["account"]["units"], "price": None, "sl": s["wick"] - side,
                             "target_r": self.rule["target_r"], "tp": None, "decision_at": decision_at,
                             "eligible_at": decision_at + self.manifest["latency_ms"],
-                            "expires_at": hold_end})
+                            "expires_at": None})  # `_follow` cancels it after hold_bars M15 bars
         events.append(dict(order, kind="order", arm=name))

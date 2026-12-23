@@ -111,7 +111,7 @@ class Journal:
 
     # --- writes of one attempt ---
 
-    def append_inputs(self, attempt_id, token, items, received_at, segment=None):
+    def append_inputs(self, attempt_id, token, items, received_at, segment=None, request=None):
         """Append inputs (each a JSON list) to the hash chain, with their segment record, in one transaction."""
         with self.write() as db:
             self.fence(db, attempt_id, token)
@@ -127,6 +127,8 @@ class Journal:
             db.executemany("INSERT INTO input VALUES (?,?,?,?,?,?,?)", out)
             if segment:
                 self.add_segment(db, attempt_id, segment)
+            if request:  # (key, request sha, response): the effect and its receipt are one commit
+                db.execute("INSERT INTO request VALUES (?,?,?)", request)
         return seq
 
     @staticmethod

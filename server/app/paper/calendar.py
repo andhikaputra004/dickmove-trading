@@ -72,6 +72,25 @@ def missing_minutes(previous: int, current: int, holidays=(), limit: int = 1 << 
     return count
 
 
+def first_open(after: int, before: int, holidays=()):
+    """The first open-market minute in (after, before), or None."""
+    t = after + MINUTE
+    while t < before:
+        if is_open(t, holidays):
+            return t
+        t += MINUTE if t % HOUR else HOUR
+    return None
+
+
+def add_open(t: int, quarters: int, holidays=()) -> int:
+    """The moment `quarters` M15 candles of open market after `t` have closed."""
+    while quarters > 0:
+        if is_open(t, holidays):
+            quarters -= 1
+        t += QUARTER
+    return t
+
+
 def rollovers(previous: int, current: int, holidays=(), triple_day: int = 2) -> list:
     """[(session date, nights)] for every weekday session that closed in (previous, current]."""
     first = date.fromisoformat(session_date(previous))

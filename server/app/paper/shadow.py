@@ -50,11 +50,40 @@ def compare(path: Path, attempt_id: str, mutate=None, backend=None) -> dict:
             if difference:
                 break
             matched = seq
-        invariants = True if difference else _money(db, attempt_id, manifest, engine)
-        return {"consistent": difference is None and matched == processed, "inputs": processed, "matched": matched,
+        invariants = False
+        if difference is None:
+            difference = _leftovers(db, attempt_id, engine, matched, pending)
+            invariants = _money(db, attempt_id, manifest, engine)
+        return {"consistent": difference is None and invariants, "inputs": processed, "matched": matched,
                 "first_difference": difference, "invariants_ok": invariants}
     finally:
         db.close()
+
+
+def _leftovers(db, attempt_id, engine, matched, pending):
+    """After the replay nothing may remain: no extra event, no missing step, and the checkpoint and posting table
+    must say what the replay says."""
+    def differs(kind, expected, actual, seq=matched):
+        return {"seq": seq, "ordinal": None, "kind": kind, "class": "accounting", "expected": expected,
+                "actual": actual}
+
+    if pending is not None:
+        return differs("event", json.loads(pending["payload"]), None, pending["seq"])
+    stored = db.execute("SELECT seq, state FROM checkpoint WHERE attempt_id=?", (attempt_id,)).fetchone()
+    seq = stored["seq"] if stored else 0
+    if seq != matched:
+        return differs("checkpoint", seq, matched)
+    if stored and stored["state"] != canonical(engine.dump()):
+        return differs("checkpoint", "tersimpan", "hasil replay")
+    booked = sorted(tuple(r) for r in db.execute(
+        "SELECT arm, posting_id, amount FROM posting WHERE attempt_id=?", (attempt_id,)))
+    events = []
+    for row in db.execute("SELECT payload FROM event WHERE attempt_id=? AND kind='posting'", (attempt_id,)):
+        e = json.loads(row["payload"])
+        events.append((e["arm"], e["posting_id"], e["amount"]))
+    if booked != sorted(events):
+        return differs("posting", len(events), len(booked))
+    return None
 
 
 def first_difference(seq, expected: list, actual: list):
