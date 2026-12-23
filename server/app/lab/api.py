@@ -7,7 +7,7 @@ from typing import List, Literal, Optional
 
 from fastapi import HTTPException
 from fastapi.responses import Response
-from pydantic import BaseModel, ConfigDict, Field, ValidationError, field_validator
+from pydantic import BaseModel, ConfigDict, Field, ValidationError, field_validator, model_validator
 
 from ..control import NO_CONTROL
 from ..storage import NotFound
@@ -68,6 +68,31 @@ class RobustnessRequest(BaseModel):
         if any(not 1 <= n <= 60 for n in value):
             raise ValueError("Panjang blok 1..60 sesi.")
         return value
+
+
+class PortfolioRequest(BaseModel):
+    model_config = ConfigDict(extra="forbid", allow_inf_nan=False)
+    protocol_ids: List[str] = Field(min_length=2, max_length=4)
+    idempotency_key: str = Field(min_length=1, max_length=80)
+    capital: float = Field(10_000.0, gt=0)
+    stop_out_level: float = Field(0.5, ge=0)
+    sizing: Literal["fixed", "risk"] = "fixed"
+    risk_percent: float = Field(1.0, gt=0, le=20)
+    allocation: Literal["equal", "min_variance"] = "equal"
+    kappa: float = Field(0.0, ge=0)
+    cap: float = Field(1.0, gt=0, le=1)
+    replicates: int = Field(10_000, ge=200, le=50_000)
+    seed: int = Field(1729, ge=0, le=2 ** 32 - 1)
+
+    @model_validator(mode="after")
+    def consistent(self):
+        if len(set(self.protocol_ids)) != len(self.protocol_ids):
+            raise ValueError("Protokol ganda.")
+        if self.allocation == "min_variance" and self.sizing != "risk":
+            raise ValueError("Alokasi min_variance butuh sizing risk; bobot tidak berpengaruh pada lot tetap.")
+        if self.cap * len(self.protocol_ids) < 1:
+            raise ValueError("Cap bobot terlalu kecil untuk jumlah aset.")
+        return self
 
 
 def _table(rows, columns) -> str:
@@ -169,6 +194,11 @@ def register(app, store, guard):
     def robustness_study(request: RobustnessRequest):
         params = request.model_dump(exclude={"attempt_id", "idempotency_key"})
         return call(studies.robustness, request.attempt_id, params, request.idempotency_key, NO_CONTROL)
+
+    @app.post("/api/lab/portfolios")
+    def portfolio_study(request: PortfolioRequest):
+        params = request.model_dump(exclude={"protocol_ids", "idempotency_key"})
+        return call(studies.portfolio, request.protocol_ids, params, request.idempotency_key, NO_CONTROL)
 
     # a job keeps its result in memory and serves it without asking the seals, so it only names the attempt
     return lambda request, ctl: {"attempt_id": call(lab.run, request.protocol_id, request.idempotency_key, ctl)["attempt"]["id"]}

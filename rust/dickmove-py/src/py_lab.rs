@@ -1,6 +1,6 @@
 //! PyO3 bindings for the Quant Lab kernels (`dickmove_core::lab`).
 
-use dickmove_core::{lab, lab_research};
+use dickmove_core::{lab, lab_account, lab_research};
 use numpy::{IntoPyArray, PyReadonlyArray1};
 use pyo3::exceptions::PyValueError;
 use pyo3::prelude::*;
@@ -243,10 +243,151 @@ fn lab_path_stats<'py>(
     ))
 }
 
+type MarketIn<'py> = (
+    Ints<'py>,
+    Floats<'py>,
+    Floats<'py>,
+    Floats<'py>,
+    Floats<'py>,
+    Ints<'py>,
+    [f64; 10],
+    bool,
+    Vec<(usize, bool, i64, f64, f64, i64)>,
+);
+
+type TradeOut = (
+    (usize, i64, f64, i64, f64, i64, f64),
+    (f64, f64, f64, u8, i64, f64, f64),
+);
+
+#[pyfunction(name = "lab_account")]
+#[allow(clippy::too_many_arguments, clippy::type_complexity)]
+fn lab_shared_account<'py>(
+    py: Python<'py>,
+    markets: Vec<MarketIn<'py>>,
+    times: Ints<'py>,
+    days: Ints<'py>,
+    capital: f64,
+    stop_out_level: f64,
+    risk: bool,
+    risk_percent: f64,
+) -> PyResult<(
+    Vec<Bound<'py, pyo3::types::PyTuple>>,
+    Vec<(usize, i64, f64, f64, u8)>,
+    Vec<(i64, f64, f64, Option<f64>, Vec<f64>, Vec<f64>)>,
+)> {
+    let (times, days) = (times.as_slice()?, days.as_slice()?);
+    check("waktu", &[times.len(), days.len()])?;
+    let mut sleeves = Vec::with_capacity(markets.len());
+    for (time, open, high, low, close, nights, c, inverse, intents) in &markets {
+        let sleeve = lab_account::Sleeve {
+            time: time.as_slice()?,
+            open: open.as_slice()?,
+            high: high.as_slice()?,
+            low: low.as_slice()?,
+            close: close.as_slice()?,
+            nights: nights.as_slice()?,
+            spread: c[0],
+            slippage: c[1],
+            commission: c[2],
+            swap_long: c[3],
+            swap_short: c[4],
+            contract_size: c[5],
+            leverage: c[6],
+            lots: c[7],
+            rate: c[8],
+            weight: c[9],
+            inverse: *inverse,
+            intents: intents
+                .iter()
+                .map(
+                    |&(at, exit, direction, stop, target_r, tag)| lab_account::Intent {
+                        at,
+                        exit,
+                        direction,
+                        stop,
+                        target_r,
+                        tag,
+                    },
+                )
+                .collect(),
+        };
+        check(
+            "pasar",
+            &[
+                sleeve.time.len(),
+                sleeve.open.len(),
+                sleeve.high.len(),
+                sleeve.low.len(),
+                sleeve.close.len(),
+                sleeve.nights.len(),
+            ],
+        )?;
+        sleeves.push(sleeve);
+    }
+    let account = lab_account::Account {
+        capital,
+        stop_out_level,
+        risk,
+        risk_percent,
+    };
+    let out = py.detach(|| lab_account::simulate(&sleeves, times, days, account));
+    let trades = out
+        .trades
+        .iter()
+        .map(|t| {
+            let parts: TradeOut = (
+                (
+                    t.symbol,
+                    t.side,
+                    t.lots,
+                    t.entry_time,
+                    t.entry_price,
+                    t.exit_time,
+                    t.exit_price,
+                ),
+                (
+                    t.commission,
+                    t.swap,
+                    t.pnl,
+                    t.reason,
+                    t.tag,
+                    t.entry_notional,
+                    t.exit_notional,
+                ),
+            );
+            let flat = (parts.0.into_pyobject(py)?, parts.1.into_pyobject(py)?);
+            let items: Vec<_> = flat.0.iter().chain(flat.1.iter()).collect();
+            pyo3::types::PyTuple::new(py, items)
+        })
+        .collect::<PyResult<Vec<_>>>()?;
+    Ok((
+        trades,
+        out.events
+            .iter()
+            .map(|e| (e.symbol, e.time, e.wanted, e.lots, e.reason))
+            .collect(),
+        out.days
+            .into_iter()
+            .map(|d| {
+                (
+                    d.day,
+                    d.equity_close,
+                    d.margin,
+                    d.min_level,
+                    d.contribution,
+                    d.notional,
+                )
+            })
+            .collect(),
+    ))
+}
+
 pub fn register(m: &Bound<'_, PyModule>) -> PyResult<()> {
     m.add_function(wrap_pyfunction!(lab_detect, m)?)?;
     m.add_function(wrap_pyfunction!(lab_bootstrap_means, m)?)?;
     m.add_function(wrap_pyfunction!(lab_block_ic, m)?)?;
+    m.add_function(wrap_pyfunction!(lab_shared_account, m)?)?;
     m.add_function(wrap_pyfunction!(lab_path_stats, m)?)?;
     Ok(())
 }

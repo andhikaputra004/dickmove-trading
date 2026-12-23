@@ -10,7 +10,9 @@ import zlib
 from datetime import datetime, timedelta
 from zoneinfo import ZoneInfo
 
+from ..aggregate import BadRequest
 from ..control import Cancelled
+from ..instruments import parse_pair
 from ..snapshot import file_sha256
 from ..storage import NotFound
 from . import spec
@@ -24,7 +26,7 @@ CREATE TABLE IF NOT EXISTS lab_studies (id TEXT PRIMARY KEY, kind TEXT, idempote
 CREATE TABLE IF NOT EXISTS lab_evidence (id TEXT PRIMARY KEY, protocol_id TEXT, source_id TEXT, data TEXT);
 """
 # what decides a study's numbers, on top of the attempt engine
-RESEARCH_FILES = ("child.py", "factors.py", "kernels.py", "portfolio.py", "research.py", "robustness.py",
+RESEARCH_FILES = ("account.py", "child.py", "factors.py", "kernels.py", "portfolio.py", "research.py", "robustness.py",
                   "studies.py")
 
 
@@ -121,6 +123,32 @@ class Studies:
                  "other_p": [p for digest, p in trials.items() if digest != attempt["digest"]]}
         return self.run("robustness", [protocol["id"]], dict(params, attempt_id=attempt_id), key, ctl, extra,
                         {"attempt_id": attempt_id, "daily_sha256": spec.digest(result["daily"])})
+
+    def portfolio(self, protocol_ids: list, params: dict, key: str, ctl) -> dict:
+        """Q10: refused before anything is computed when the markets cannot share an account."""
+        protocols = [self.inputs(p)[0] for p in protocol_ids]
+        symbols = [p["frozen"]["plan"]["symbol"] for p in protocols]
+        if len(set(symbols)) != len(symbols):
+            raise BadRequest("Tiap protokol harus untuk simbol berbeda.")
+        if len({spec.canonical(p["draft"]["folds"]) for p in protocols}) != 1:
+            raise BadRequest("Semua protokol harus memakai pengaturan fold yang sama.")
+        currencies = {p["draft"]["account"]["account_currency"].upper() for p in protocols}
+        if len(currencies) != 1:
+            raise BadRequest("Semua protokol harus memakai mata uang akun yang sama.")
+        currency, rates = currencies.pop(), {}
+        for protocol, symbol in zip(protocols, symbols):
+            fx = protocol["draft"]["account"]["fx_rate"]
+            pair = parse_pair(symbol)
+            if pair is None or pair[1] == currency:
+                rates[symbol] = {"rate": 1.0, "inverse": False}
+            elif fx:
+                rates[symbol] = {"rate": float(fx), "inverse": False}
+            elif pair[0] == currency:
+                rates[symbol] = {"rate": 1.0, "inverse": True}
+            else:
+                raise BadRequest("%s pada akun %s butuh kurs %s/%s: isi fx_rate di protokolnya (triangulasi tidak "
+                                 "didukung)." % (symbol, currency, pair[1], currency))
+        return self.run("portfolio", protocol_ids, params, key, ctl, {"rates": rates})
 
     def _same(self, study: dict, request_sha: str) -> dict:
         if study["request_sha256"] != request_sha:

@@ -7,10 +7,11 @@ import traceback
 
 from ..snapshot import file_sha256
 from ..worker import load_base
-from . import factors, robustness
+from . import factors, portfolio, robustness
 from .runner import Market
 
-KINDS = {"factors": factors.study, "robustness": robustness.study}
+KINDS = {"factors": factors.study, "robustness": robustness.study,
+         "portfolio": portfolio.study}
 
 
 def load(item: dict) -> Market:
