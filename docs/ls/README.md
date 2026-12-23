@@ -1,6 +1,6 @@
 # Indikator LS (6 Zona)
 
-Alat bantu gambar, bukan sinyal.
+Alat bantu gambar, bukan sinyal. Dokumen lengkap untuk membangun ulang: [HANDOFF_LS_6Zona_v2.md](HANDOFF_LS_6Zona_v2.md).
 
 ## Pakai
 1. Klik `+ LS atas` atau `+ LS bawah`.
