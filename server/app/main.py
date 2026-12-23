@@ -24,6 +24,7 @@ from . import capture, decisions, diagnosis, entry_exit, experiments, export, fi
 from .jobs import JobManager
 from .sealing import Gate
 from .lab import api as lab_api
+from .paper import api as paper_api
 from .aggregate import TIMEFRAMES, BadRequest, check_day, to_candles, truncated
 from .backtest import DEFAULT_CONFIG, TEXT_CONFIG
 from .control import NO_CONTROL
@@ -1567,6 +1568,8 @@ def create_app(data_dir, strategies_dir, indicators_dir, script_timeout: float =
             "Content-Disposition": 'attachment; filename="project-%s.json"' % project_id,
             "X-Content-Type-Options": "nosniff",
         })
+
+    paper_api.register(app, Path(data_dir) / "paper", gate.sealed)
 
     if web_dir and Path(web_dir).is_dir():
         app.mount("/", StaticFiles(directory=str(web_dir), html=True), name="web")

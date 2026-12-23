@@ -145,3 +145,10 @@ td.mtf-error { white-space: normal; min-width: 220px; }
 .lab-panel .band { fill: #2a78d6; opacity: 0.16; }
 .lab-panel .badge { border: 1px solid currentColor; border-radius: 4px; padding: 0 6px; }
 .lab-panel circle.hit { cursor: pointer; }
+.paper-panel { height: 65%; }
+.paper-badge { border: 2px solid currentColor; border-radius: 4px; padding: 2px 8px; }
+.paper-facts { display: grid; grid-template-columns: max-content minmax(0, 1fr); gap: 2px 12px; margin: 0; overflow-wrap: anywhere; }
+.paper-facts dd { margin: 0; }
+.paper-arm { display: contents; }
+.paper-commands { display: flex; flex-wrap: wrap; gap: 8px; }
+.paper-timeline { max-height: 240px; overflow: auto; margin: 0; padding-left: 18px; }
