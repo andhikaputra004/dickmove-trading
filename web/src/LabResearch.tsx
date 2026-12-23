@@ -103,7 +103,7 @@ function Factors({ protocols }: { protocols: LabProtocol[] }) {
       {result && !result.disabled && (
         <div data-testid="factor-result">
           <Warnings items={result.warnings} />
-          <Grid name="Rank IC" head={['Faktor', 'n', 'Median IC', 'CI 95% median', 'IC per fold', 'IC terkontrol per fold', 'Hilang']}
+          <Grid name="Rank IC" head={['Faktor', 'n', 'Median IC', 'CI 95% median (deskriptif)', 'IC per fold', 'IC terkontrol per fold', 'Hilang']}
             rows={result.features.map((f) => {
               const c = result.ic[f][horizon]
               return [FEATURE[f] ?? f, c.n, n(c.median, 3), range(c.median_ci, 3), c.folds.map((x) => `F${x.fold}: ${n(x.ic, 2)} (n ${x.n}, ties ${x.ties})`).join(' · '), c.folds.map((x) => `F${x.fold}: ${n(x.ic_controlled, 2)}`).join(' · '), c.missing]
@@ -178,8 +178,8 @@ function Robustness({ protocols }: { protocols: LabProtocol[] }) {
       {result && primary && (
         <div data-testid="robust-result">
           <Warnings items={result.warnings} />
-          <p><span data-testid="state-badge" className="badge">{result.state_label}</span> R {result.replicates} · seed {result.seed} · seed {result.seed_check.seed}: CI {range(result.seed_check.ci)} · IID (diagnosis) {range(result.diagnostics.iid.ci)} · moving block {range(result.diagnostics.moving_block.ci)}</p>
-          <Grid name="Sensitivitas" head={['L (sesi)', 'Biaya', 'Δ bp/hari', 'CI 95%', 'p', 'p Holm']}
+          <p><span data-testid="state-badge" className="badge">{result.state_label}</span> R {result.replicates} · seed {result.seed} · seed {result.seed_check.seed}: CI deskriptif {range(result.seed_check.ci)} · IID (diagnosis) {range(result.diagnostics.iid.ci)} · moving block {range(result.diagnostics.moving_block.ci)}</p>
+          <Grid name="Sensitivitas" head={['L (sesi)', 'Biaya', 'Δ bp/hari', 'CI 95% (deskriptif)', 'p (deskriptif)', 'p Holm (deskriptif)']}
             rows={Object.entries(result.lengths).flatMap(([length, cases]) => Object.entries(cases).map(([c, r]) => [length, c, n(r.delta_bp.estimate), range(r.delta_bp.ci), n(r.p, 4), n(r.p_adj, 4)]))} />
           <FanChart fan={result.fan} />
           <Grid name="Drawdown" head={['Fold', 'Hari', 'Lengan', 'MDD median %', 'MDD 95% %', 'P(lewat batas)', 'MCSE', 'Di bawah puncak (hari, 95%)']}
@@ -228,7 +228,7 @@ function Portfolio({ protocols }: { protocols: LabProtocol[] }) {
       {result && (
         <div data-testid="portfolio-result">
           <Warnings items={result.warnings} />
-          <p data-testid="portfolio-delta">Δ bp/hari (B − C): {n(result.paired.estimate)} · CI 95% {n(result.paired.ci_low)} … {n(result.paired.ci_high)} · {result.paired.n} hari</p>
+          <p data-testid="portfolio-delta">Δ bp/hari (B − C): {n(result.paired.estimate)} · CI 95% (deskriptif) {n(result.paired.ci_low)} … {n(result.paired.ci_high)} · {result.paired.n} hari</p>
           <p className="note">{Object.entries(result.stress).map(([k, v]) => `${k}: ${n(v)}`).join(' · ')}</p>
           <Grid name="Rekening" head={['Lengan', 'Bersih', 'Sleeve terpisah', 'Fill', 'Biaya', 'Maks DD %', 'Pulih (hari)', 'Turnover', 'Konsentrasi', 'Margin level min', 'Ditolak/diperkecil']}
             rows={Object.entries(result.arms).map(([k, a]) => [ARM[k], n(a.totals.pnl), n(a.independent_sleeves_pnl), a.totals.fills, n(a.totals.costs), n(a.totals.max_drawdown_percent), a.totals.recovery_days, n(a.totals.turnover), n(a.totals.max_concentration), n(a.totals.min_margin_level), Object.entries(a.totals.rejected).map(([r, c]) => `${r} ${c}`).join(', ') || '–'])} />
@@ -254,7 +254,7 @@ function Portfolio({ protocols }: { protocols: LabProtocol[] }) {
 }
 
 interface Plan {
-  id: string; status: string; promotable: boolean; stopped_because: string | null; reserved_jobs: number
+  id: string; status: string; complete: boolean; promotable: boolean; stopped_because: string | null; reserved_jobs: number
   spent: { jobs: number; cpu_seconds: number; elapsed_seconds: number }; counts: Record<string, number>
   manifest: { budget: { jobs: number; cpu_seconds: number; elapsed_seconds: number } }
   items: { position: number; protocol_id: string; status: string; reason: string | null; dedup_of: string | null; tries: number }[]
@@ -294,7 +294,7 @@ function Queue({ protocols, onChanged }: { protocols: LabProtocol[]; onChanged: 
       {job && <JobProgress job={job} label="Antrean" onCancel={cancel} />}
       {plans.map((p) => (
         <div key={p.id} data-testid="plan-row">
-          <p><b>Rencana {p.id.slice(0, 6)}</b> · <span data-testid="plan-status">{p.status}</span>{p.stopped_because && ` · ${p.stopped_because}`} · job {p.spent.jobs}/{p.manifest.budget.jobs} · CPU {n(p.spent.cpu_seconds, 1)} s · {p.promotable ? 'keluarga lengkap' : 'belum boleh dipromosikan'}</p>
+          <p><b>Rencana {p.id.slice(0, 6)}</b> · <span data-testid="plan-status">{p.status}</span>{p.stopped_because && ` · ${p.stopped_because}`} · job {p.spent.jobs}/{p.manifest.budget.jobs} · CPU {n(p.spent.cpu_seconds, 1)} s · {p.complete ? 'keluarga lengkap' : 'keluarga belum lengkap'} · {p.promotable ? 'boleh masuk tinjauan' : 'belum boleh dipromosikan (inferensi deskriptif atau bukti belum cukup)'}</p>
           <p className="note">{Object.entries(p.counts).map(([k, v]) => `${k} ${v}`).join(' · ')}</p>
           <Grid name={`Item ${p.id}`} head={['#', 'Protokol', 'Status', 'Alasan / duplikat', 'Coba']}
             rows={p.items.map((i) => [i.position + 1, i.protocol_id.slice(0, 6), i.status, i.reason ?? i.dedup_of ?? '–', i.tries])} />
@@ -339,7 +339,7 @@ function Assist({ protocols, onChanged }: { protocols: LabProtocol[]; onChanged:
       <Dropdown label="Induk" value={parent} placeholder="(belum ada protokol beku)" options={protocols.map((p) => ({ value: p.id, label: label(p) }))} onChange={setChosen} />
       <Dropdown label="Niat" value={intent} options={[{ value: 'shorter_wait', label: 'Tunggu BOS lebih singkat' }, { value: 'longer_wait', label: 'Tunggu BOS lebih lama' }]} onChange={(v) => { setIntent(v); clear() }} />
       <Dropdown label="Mesin draf" value={engine} options={[{ value: 'rules', label: 'Aturan tetap' }, { value: 'local-model', label: 'Model lokal (opsional)' }]} onChange={(v) => { setEngine(v); clear() }} />
-      {catalog.map((e) => <CheckBoxItem key={e.id} label={`${e.kind} · ${n(e.value, 4)} ${e.unit} · n ${e.n} · ${e.quality} · ${e.id}`} checked={picked.includes(e.id)} onChange={(on) => { if (on && picked.length >= MAX_PICKED) return; setPicked(on ? [...picked, e.id] : picked.filter((x) => x !== e.id)); clear() }} />)}
+      {catalog.map((e) => <CheckBoxItem key={e.id} label={`${e.kind} · ${n(e.value, 4)} ${e.unit} · n ${e.n} · ${e.quality}${['ci', 'p_adj'].includes(e.kind) ? ' · deskriptif' : ''} · ${e.id}`} checked={picked.includes(e.id)} onChange={(on) => { if (on && picked.length >= MAX_PICKED) return; setPicked(on ? [...picked, e.id] : picked.filter((x) => x !== e.id)); clear() }} />)}
       {picked.length >= MAX_PICKED && <p className="note">Maksimal {MAX_PICKED} bukti per draf.</p>}
       <Button size="small" variant="primary" disabled={busy || !parent} onClick={() => ask(async (shown) => { const found = await api.labDraftAsk<Draft>({ parent_id: parent, intent, engine, evidence_ids: picked }); if (shown()) { setDraft(found); setSaved('') } })}>Buat draf</Button>
       {(error || catalogError) && <Callout variant="danger" description={error || catalogError} />}

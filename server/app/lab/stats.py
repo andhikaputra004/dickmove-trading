@@ -26,6 +26,11 @@ MAX_AUTOCORRELATION = 0.6
 CALIBRATED = False
 
 
+def inference() -> str:
+    """What every interval and p value may be used for."""
+    return "calibrated" if CALIBRATED else "descriptive"
+
+
 class Unpaired(ValueError):
     """The two arms do not cover the same days: nothing is filled in with zero."""
 
@@ -139,15 +144,20 @@ def _beta_fraction(a, b, x) -> float:
 
 def t_tail(t: float, df: int) -> float:
     """P(T >= t) of Student's t with `df` degrees of freedom."""
-    if t == 0:
+    square = t * t
+    x = df / (df + square)
+    # 1 - x, computed directly: near t = 0 the subtraction rounds to 0 and its logarithm does not exist
+    y = square / (df + square) if math.isfinite(square) else 1.0
+    if y == 0:
         return 0.5
-    x = df / (df + t * t)
+    if x == 0:
+        return 0.0 if t > 0 else 1.0
     a, b = df / 2.0, 0.5
-    front = math.exp(math.lgamma(a + b) - math.lgamma(a) - math.lgamma(b) + a * math.log(x) + b * math.log1p(-x))
+    front = math.exp(math.lgamma(a + b) - math.lgamma(a) - math.lgamma(b) + a * math.log1p(-y) + b * math.log(y))
     if x < (a + 1) / (a + b + 2):
         both = front * _beta_fraction(a, b, x) / a
     else:
-        both = 1.0 - front * _beta_fraction(b, a, 1 - x) / b
+        both = 1.0 - front * _beta_fraction(b, a, y) / b
     return both / 2 if t > 0 else 1 - both / 2
 
 

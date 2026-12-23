@@ -14,7 +14,7 @@ from fastapi import HTTPException
 from ..aggregate import BadRequest
 from ..control import Cancelled, Control
 from ..storage import NotFound
-from . import spec
+from . import spec, stats
 from .runner import ARMS, COST_CASES
 from .service import Conflict, code_sha256
 
@@ -370,6 +370,13 @@ class Plans:
             ids = [r[0] for r in db.execute("SELECT id FROM lab_plans ORDER BY created DESC")]
         return [self.view(i) for i in ids]
 
+    def _reviewable(self, attempt_id: str) -> bool:
+        """Complete is not enough to promote: the evidence itself has to reach "review"."""
+        try:
+            return self.lab.view(attempt_id)["evidence"]["verdict"]["outcome"] == "review"
+        except HTTPException:  # sealed since: nothing of it may be used
+            return False
+
     def view(self, plan_id: str) -> dict:
         plan, items = self._plan(plan_id), self._items(plan_id)
         with self.store._db() as db:
@@ -385,7 +392,8 @@ class Plans:
                   "unique_hypotheses": len({i["hypothesis_key"] for i in items if i["hypothesis_key"]}),
                   "physical_attempts": len(attempts),
                   "manual_attempts": sum(a.get("origin") == "manual" for a in attempts),
-                  "confirmatory_tests": len({a["digest"] for a in attempts})}
+                  "confirmatory_tests": len({spec.computation_key(self.lab.ledger.protocol(p))
+                                             for p in {a["protocol_id"] for a in attempts}})}
         # a duplicate only counts when the computation it points to really exists
         with self.store._db() as db:
             keys = dict(db.execute("SELECT position, trial_key FROM lab_plan_items WHERE plan_id=?", (plan_id,)))
@@ -393,4 +401,7 @@ class Plans:
                        or (i["status"] == "duplicate" and self._succeeded(keys[i["position"]])) for i in items)
         return dict(plan, items=items, events=events, counts=counts,
                     reserved_jobs=sum(i["jobs"] for i in items if i["status"] not in ("rejected", "duplicate")),
-                    promotable=plan["status"] == "succeeded" and complete)
+                    complete=complete, inference=stats.inference(),
+                    promotable=plan["status"] == "succeeded" and complete and stats.CALIBRATED
+                    and all(self._reviewable(i["attempt_id"] or self._succeeded(keys[i["position"]]))
+                            for i in items))
