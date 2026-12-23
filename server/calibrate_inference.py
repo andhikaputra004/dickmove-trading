@@ -2,6 +2,9 @@
 
     python calibrate_inference.py select      # every candidate, seed 192
     python calibrate_inference.py confirm C   # candidate C once more, seed 20261223
+
+The results of docs/quant-lab/kalibrasi.md (batch-t-v1) come from commit 2e87d14: since batch-t-v2 the batch-t
+candidates here batch per domain. The v2 calibration is calibrate_inference_v2.py.
 """
 import math
 import sys
