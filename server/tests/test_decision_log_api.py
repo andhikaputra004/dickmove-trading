@@ -159,3 +159,12 @@ def test_too_many_candles_is_refused(setup, monkeypatch):
     assert response.status_code == 400, response.text
     assert "100" in response.json()["detail"]
     assert client.get("/api/backtests").json() == []
+
+
+@pytest.mark.parametrize("change", [{"part": "train"}, {"strategy": "other", "params": {}}, {"research_mode": "strict"}])
+def test_unsupported_background_job_is_refused_before_it_exists(setup, change):
+    client, body, _, _ = setup
+    response = client.post("/api/jobs", json={"kind": "backtest", "request": dict(body, **change)})
+    assert response.status_code == 422, response.text
+    assert client.get("/api/jobs").json() == []
+    assert client.post("/api/backtests", json=dict(body, **change)).status_code == 422

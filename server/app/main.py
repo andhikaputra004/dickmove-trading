@@ -442,6 +442,8 @@ def create_app(data_dir, strategies_dir, indicators_dir, script_timeout: float =
         return scripts.check_source(path.read_text(encoding="utf-8"))
 
     def check_settings(request, path):
+        if getattr(request, "decision_log", False):
+            check_decision_log(request)
         bad = [key for key, value in request.config.items() if invalid_setting(key, value)]
         if bad:
             raise HTTPException(400, "Pengaturan tidak valid: %s" % ", ".join(bad))
@@ -470,8 +472,6 @@ def create_app(data_dir, strategies_dir, indicators_dir, script_timeout: float =
                                      "tanpa study, pembagian train/test, atau overlay.")
 
     def run_backtest(request, path, ctl=NO_CONTROL, unseal=None):
-        if request.decision_log:
-            check_decision_log(request)
         store.candles(request.dataset_id, request.timeframe, request.day_tz, request.day_hour)  # validates
         shot = snapshot.build(request, path, store.candle_path(request.dataset_id))
         if request.research_mode == "locked" and store.is_locked(snapshot.lock_key(shot)):
@@ -1236,8 +1236,10 @@ def create_app(data_dir, strategies_dir, indicators_dir, script_timeout: float =
     @app.post("/api/jobs", status_code=202)
     def create_job(request: JobRequest):
         """Run one of the heavy endpoints in the background; poll /api/jobs/{id}, fetch /result, or cancel."""
-        model = job_models[request.kind]
-        return jobs.submit(request.kind, model.model_validate(request.request))
+        body = job_models[request.kind].model_validate(request.request)
+        if getattr(body, "decision_log", False):
+            check_decision_log(body)
+        return jobs.submit(request.kind, body)
 
     @app.get("/api/jobs")
     def list_jobs():
