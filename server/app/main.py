@@ -20,7 +20,7 @@ from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel, Field, field_validator, model_validator
 from starlette.middleware.trustedhost import TrustedHostMiddleware
 
-from . import capture, decisions, diagnosis, entry_exit, experiments, export, findings, importer, portfolio_xray, replay_sl, scripts, selection, snapshot, validation
+from . import capture, decisions, diagnosis, entry_exit, experiments, export, findings, importer, portfolio_xray, projects, replay_sl, scripts, selection, snapshot, validation
 from .jobs import JobManager
 from .aggregate import TIMEFRAMES, BadRequest, check_day, to_candles, truncated
 from .backtest import DEFAULT_CONFIG, TEXT_CONFIG
@@ -92,6 +92,7 @@ class BacktestRequest(BaseModel):
     study_id: Optional[str] = Field(None, min_length=1, max_length=64, pattern=r"^[A-Za-z0-9._-]+$")
     overlay: Optional[dict] = None  # experiments only: {"dimension", "values"} entries to block (see overlay.py)
     decision_log: bool = False
+    project_id: Optional[str] = Field(None, min_length=1, max_length=64)
 
 
 class CostSensitivityRequest(BaseModel):
@@ -139,6 +140,7 @@ class WalkForwardRequest(BaseModel):
     n_folds: int = Field(3, ge=1, le=50)
     train_ratio: float = Field(0.7, gt=0, lt=1)
     embargo_bars: int = Field(0, ge=0)
+    project_id: Optional[str] = Field(None, min_length=1, max_length=64)
 
 
 MAX_SWEEP_COMBINATIONS = 25  # every cell is one full backtest in one HTTP request; a bigger grid is refused up front
@@ -172,6 +174,7 @@ class SweepRequest(BaseModel):
     research_mode: Literal["explore", "strict", "locked"] = "explore"
     study_id: Optional[str] = Field(None, min_length=1, max_length=64, pattern=r"^[A-Za-z0-9._-]+$")
     axes: List[SweepAxis] = Field(min_length=1, max_length=2)
+    project_id: Optional[str] = Field(None, min_length=1, max_length=64)
 
 
 class MultiTimeframeRequest(BaseModel):
@@ -186,6 +189,7 @@ class MultiTimeframeRequest(BaseModel):
     day_hour: int = DAY_HOUR
     research_mode: Literal["explore", "strict", "locked"] = "explore"
     study_id: Optional[str] = Field(None, min_length=1, max_length=64, pattern=r"^[A-Za-z0-9._-]+$")
+    project_id: Optional[str] = Field(None, min_length=1, max_length=64)
 
     @field_validator("timeframes")
     @classmethod
@@ -220,6 +224,7 @@ class ExperimentRequest(BaseModel):
     seed: int = Field(42, ge=0, le=2 ** 32 - 1)
     finding_id: Optional[str] = Field(None, max_length=200)
     hypothesis: Optional[str] = Field(None, max_length=1000)
+    project_id: Optional[str] = Field(None, min_length=1, max_length=64)
 
 
 class StudyRequest(BaseModel):
@@ -239,6 +244,41 @@ class StudyRequest(BaseModel):
     final_fraction: float = Field(0.2, gt=0, lt=1)
     name: Optional[str] = Field(None, max_length=120)
     criteria: dict  # mandatory: fixed here, before any trial (selection.normalize_criteria fills the defaults)
+    project_id: Optional[str] = Field(None, min_length=1, max_length=64)
+
+
+class ProjectCreateRequest(BaseModel):
+    name: str
+    thesis: Optional[str] = ""
+    goal: Optional[str] = ""
+    status: str = "active"
+
+
+class ProjectUpdateRequest(BaseModel):
+    name: Optional[str] = None
+    thesis: Optional[str] = None
+    goal: Optional[str] = None
+    status: Optional[str] = None
+
+
+class ProjectAttachRequest(BaseModel):
+    kind: str
+    item_id: str = Field(min_length=1, max_length=128)
+
+
+class HypothesisCreateRequest(BaseModel):
+    title: str
+    body: str
+    change_note: Optional[str] = ""
+    linked_run_id: Optional[str] = None
+    linked_experiment_id: Optional[str] = None
+
+
+class HypothesisRevisionRequest(BaseModel):
+    body: str
+    change_note: Optional[str] = ""
+    linked_run_id: Optional[str] = None
+    linked_experiment_id: Optional[str] = None
 
 
 class StudyRunRequest(BaseModel):
@@ -406,6 +446,7 @@ def create_app(data_dir, strategies_dir, indicators_dir, script_timeout: float =
         store.candles(request.dataset_id, request.timeframe, request.day_tz, request.day_hour)  # validates
         symbol = store.dataset(request.dataset_id)["symbol"]
         body = request.model_dump()
+        body.pop("project_id", None)  # organization metadata never enters worker or snapshot
         start, end = getattr(request, "start", None), getattr(request, "end", None)
         if kind == "indicator":  # an open range is clipped before the sealed period; an explicit one touching it is refused
             until = getattr(request, "until", None)
@@ -471,8 +512,35 @@ def create_app(data_dir, strategies_dir, indicators_dir, script_timeout: float =
             raise HTTPException(422, "Catatan keputusan hanya untuk backtest tunggal mode explore, "
                                      "tanpa study, pembagian train/test, atau overlay.")
 
+    def projects_on():
+        if not projects.enabled():
+            raise NotFound("Fitur Research Projects dimatikan (DICKMOVE_RESEARCH_PROJECTS=0).")
+
+    def maybe_validate_project(project_id: Optional[str]):
+        if project_id and projects.enabled():
+            store.project(project_id)
+
+    def maybe_attach(project_id: Optional[str], kind: str, item_id: str):
+        if project_id and projects.enabled():
+            store.attach_project_item(project_id, kind, item_id)
+
+    def filter_by_project(items: list, kind: str, project_id: Optional[str], unassigned: bool) -> list:
+        if not project_id and not unassigned:
+            return items
+        if not projects.enabled():
+            return items
+        if project_id and unassigned:
+            raise BadRequest("Pilih salah satu: project_id atau unassigned.")
+        if project_id:
+            store.project(project_id)
+            allowed = store.attached_item_ids(kind, project_id)
+            return [item for item in items if item["id"] in allowed]
+        taken = store.attached_item_ids(kind, None)
+        return [item for item in items if item["id"] not in taken]
+
     def run_backtest(request, path, ctl=NO_CONTROL, unseal=None):
         store.candles(request.dataset_id, request.timeframe, request.day_tz, request.day_hour)  # validates
+        maybe_validate_project(request.project_id)
         shot = snapshot.build(request, path, store.candle_path(request.dataset_id))
         if request.research_mode == "locked" and store.is_locked(snapshot.lock_key(shot)):
             raise HTTPException(409, "Mode locked: kombinasi strategi, dataset dan rentang ini sudah pernah dijalankan.")
@@ -501,6 +569,7 @@ def create_app(data_dir, strategies_dir, indicators_dir, script_timeout: float =
         if request.study_id:
             shot["trial_count"] = store.add_trial(request.study_id, snapshot.trial_key(shot), run_id)
             store.set_snapshot(run_id, shot)
+        maybe_attach(request.project_id, "run", run_id)
         return store.run(run_id)
 
     @app.post("/api/backtests/sweep")
@@ -539,7 +608,9 @@ def create_app(data_dir, strategies_dir, indicators_dir, script_timeout: float =
                              % (grid_size, MAX_SWEEP_COMBINATIONS))
         shared = dict(dataset_id=request.dataset_id, strategy=request.strategy, timeframe=request.timeframe,
                       config=request.config, start=request.start, end=request.end, day_tz=request.day_tz,
-                      day_hour=request.day_hour, research_mode=request.research_mode, study_id=request.study_id)
+                      day_hour=request.day_hour, research_mode=request.research_mode, study_id=request.study_id,
+                      project_id=request.project_id)
+        maybe_validate_project(request.project_id)
         check_settings(BacktestRequest(params=request.params, **shared), path)
         trials_before = store.trial_count(request.study_id)
         cells = []
@@ -598,6 +669,7 @@ def create_app(data_dir, strategies_dir, indicators_dir, script_timeout: float =
         if request.research_mode == "locked":
             raise HTTPException(409, "Mode locked hanya mengizinkan satu kali jalan; uji multi-timeframe tidak diizinkan.")
         check_settings(request, path)
+        maybe_validate_project(request.project_id)
         trials_before = store.trial_count(request.study_id) if request.study_id else None
         rows = []
         total = len(request.timeframes)
@@ -610,6 +682,7 @@ def create_app(data_dir, strategies_dir, indicators_dir, script_timeout: float =
                     dataset_id=request.dataset_id, strategy=request.strategy, timeframe=tf, params=request.params,
                     config=request.config, start=request.start, end=request.end, day_tz=request.day_tz,
                     day_hour=request.day_hour, research_mode=request.research_mode, study_id=request.study_id,
+                    project_id=request.project_id,
                 )
                 try:
                     result = run_backtest(body, path, ctl)
@@ -746,6 +819,7 @@ def create_app(data_dir, strategies_dir, indicators_dir, script_timeout: float =
         """Purged walk-forward: every fold runs its train and its test window; one stored run holds all folds."""
         path = scripts.find(folders["strategies"], request.strategy)
         guard_request(request, "walk-forward")
+        maybe_validate_project(request.project_id)
         bad = [key for key, value in request.config.items() if invalid_setting(key, value)]
         if bad:
             raise HTTPException(400, "Pengaturan tidak valid: %s" % ", ".join(bad))
@@ -798,6 +872,7 @@ def create_app(data_dir, strategies_dir, indicators_dir, script_timeout: float =
                    "n_folds": request.n_folds, "train_ratio": request.train_ratio,
                    "embargo_bars": request.embargo_bars}
         run_id = store.add_run(summary, {"folds": folds, "trades": [], "equity": [], "skipped_orders": 0})
+        maybe_attach(request.project_id, "run", run_id)
         return store.run(run_id)
 
     @app.get("/api/runs/{run_id}/walk-forward.csv")
@@ -929,6 +1004,7 @@ def create_app(data_dir, strategies_dir, indicators_dir, script_timeout: float =
     def do_experiment(request, ctl):
         """One change against the baseline run, same data, range and costs. Every attempt is logged, failed ones included."""
         base_run = experimental(request.run_id)
+        maybe_validate_project(request.project_id)
         shot = base_run.get("snapshot")
         record = {"run_id": request.run_id, "finding_id": request.finding_id, "hypothesis": request.hypothesis,
                   "seed": request.seed, "change": request.change, "status": None, "error": None, "comparison": None,
@@ -940,7 +1016,8 @@ def create_app(data_dir, strategies_dir, indicators_dir, script_timeout: float =
         try:
             change = experiments.validate_change(request.change, base_run.get("params") or {})
         except experiments.ChangeRejected as error:
-            store.add_experiment(dict(record, status="rejected", error=str(error)))
+            saved = store.add_experiment(dict(record, status="rejected", error=str(error)))
+            maybe_attach(request.project_id, "experiment", saved["id"])
             raise HTTPException(400, str(error))
         path = scripts.find(folders["strategies"], shot["strategy"]["name"])
         try:
@@ -966,21 +1043,25 @@ def create_app(data_dir, strategies_dir, indicators_dir, script_timeout: float =
             if isinstance(error, HTTPException) and error.status_code in (403, 409):
                 raise
             message = str(getattr(error, "detail", error))
-            return validation.finite_safe(store.add_experiment(dict(record, status="failed", error=message)))
+            saved = store.add_experiment(dict(record, status="failed", error=message))
+            maybe_attach(request.project_id, "experiment", saved["id"])
+            return validation.finite_safe(saved)
         record.update(variant_run_id=variant["id"])
         comparison = experiments.compare(base_run, variant, request.seed)
         status = "no_signals" if comparison["no_signals"] else "succeeded"
-        return validation.finite_safe(store.add_experiment(dict(record, status=status, comparison=comparison)))
+        saved = store.add_experiment(dict(record, status=status, comparison=comparison))
+        maybe_attach(request.project_id, "experiment", saved["id"])
+        return validation.finite_safe(saved)
 
     @app.post("/api/experiments")
     def create_experiment(request: ExperimentRequest):
         return do_experiment(request, NO_CONTROL)
 
     @app.get("/api/experiments")
-    def list_experiments():
+    def list_experiments(project_id: Optional[str] = None, unassigned: bool = False):
         if not experiments.enabled():
             raise NotFound("Temuan dan eksperimen dimatikan (DICKMOVE_DIAG_EXPERIMENTS=0).")
-        return store.experiments()
+        return filter_by_project(store.experiments(), "experiment", project_id, unassigned)
 
     @app.get("/api/experiments/{experiment_id}")
     def get_experiment(experiment_id: str):
@@ -1041,6 +1122,7 @@ def create_app(data_dir, strategies_dir, indicators_dir, script_timeout: float =
     def create_study(request: StudyRequest):
         """Fix the criteria, seal the final period of the symbol, and record the study. Nothing runs yet."""
         study_on()
+        maybe_validate_project(request.project_id)
         path = scripts.find(folders["strategies"], request.strategy)
         bad = [key for key, value in request.config.items() if invalid_setting(key, value)]
         if bad:
@@ -1089,6 +1171,7 @@ def create_app(data_dir, strategies_dir, indicators_dir, script_timeout: float =
         store.audit_add(study["id"], "created", {"symbol": symbol, "final_start": final_start, "final_end": end,
                                                  "candidates": len(grid), "contamination": touched})
         store.audit_add(study["id"], "criteria_saved", criteria)
+        maybe_attach(request.project_id, "selection_study", study["id"])
         return study_view(study)
 
     def do_selection_run(request, ctl):
@@ -1151,9 +1234,9 @@ def create_app(data_dir, strategies_dir, indicators_dir, script_timeout: float =
         return do_selection_run(StudyRunRequest(study_id=study_id), NO_CONTROL)
 
     @app.get("/api/selection")
-    def list_studies():
+    def list_studies(project_id: Optional[str] = None, unassigned: bool = False):
         study_on()
-        return [study_view(study) for study in store.studies()]
+        return [study_view(study) for study in filter_by_project(store.studies(), "selection_study", project_id, unassigned)]
 
     @app.get("/api/selection/{study_id}")
     def get_study(study_id: str):
@@ -1258,8 +1341,8 @@ def create_app(data_dir, strategies_dir, indicators_dir, script_timeout: float =
         return jobs.cancel(job_id)
 
     @app.get("/api/backtests")
-    def backtests():
-        return store.runs()
+    def backtests(project_id: Optional[str] = None, unassigned: bool = False):
+        return filter_by_project(store.runs(), "run", project_id, unassigned)
 
     def decision_rows(run_id, as_of_ms):
         if not decisions.enabled():
@@ -1292,6 +1375,145 @@ def create_app(data_dir, strategies_dir, indicators_dir, script_timeout: float =
     def delete_backtest(run_id: str):
         store.delete_run(run_id)
         return {"deleted": run_id}
+
+    # ---- research projects (RESEARCH-PROJECTS 01)
+
+    @app.post("/api/projects")
+    def create_project(request: ProjectCreateRequest):
+        projects_on()
+        project = projects.new_project(request.name, request.thesis, request.goal, request.status)
+        store.add_project(project)
+        return dict(project, counts=projects.compact_counts(store, project["id"]))
+
+    @app.get("/api/projects")
+    def list_projects(status: Optional[str] = None, q: Optional[str] = None):
+        projects_on()
+        if status is not None and status != "":
+            projects.validate_status(status)
+        else:
+            status = None
+        return [dict(p, counts=projects.compact_counts(store, p["id"])) for p in store.projects(status=status, q=q)]
+
+    @app.get("/api/projects/{project_id}")
+    def get_project(project_id: str):
+        projects_on()
+        project = store.project(project_id)
+        summary = projects.summarize_project(project, store)
+        return dict(project, counts=summary["counts"], summary=summary)
+
+    @app.get("/api/projects/{project_id}/summary")
+    def get_project_summary(project_id: str):
+        projects_on()
+        project = store.project(project_id)
+        return projects.summarize_project(project, store)
+
+    @app.patch("/api/projects/{project_id}")
+    def patch_project(project_id: str, request: ProjectUpdateRequest):
+        projects_on()
+        current = store.project(project_id)
+        changes = {key: getattr(request, key) for key in request.model_fields_set}
+        updated = projects.apply_patch(current, changes)
+        store.update_project(project_id, updated)
+        return dict(updated, counts=projects.compact_counts(store, project_id))
+
+    @app.delete("/api/projects/{project_id}")
+    def delete_project(project_id: str):
+        projects_on()
+        store.delete_project(project_id)
+        return {"deleted": project_id}
+
+    @app.post("/api/projects/{project_id}/items")
+    def attach_project_item(project_id: str, request: ProjectAttachRequest):
+        projects_on()
+        store.project(project_id)
+        kind = projects.validate_kind(request.kind)
+        if kind == "run":
+            if store.run_meta(request.item_id) is None:
+                raise NotFound("Run tidak ditemukan.")
+        elif kind == "experiment":
+            if store.experiment_optional(request.item_id) is None:
+                raise NotFound("Eksperimen tidak ditemukan.")
+        elif kind == "selection_study":
+            if store.study_optional(request.item_id) is None:
+                raise NotFound("Study seleksi tidak ditemukan.")
+        return store.attach_project_item(project_id, kind, request.item_id)
+
+    @app.delete("/api/projects/{project_id}/items/{kind}/{item_id}")
+    def detach_project_item(project_id: str, kind: str, item_id: str):
+        projects_on()
+        clean_kind = projects.validate_kind(kind)
+        detached = store.detach_project_item(project_id, clean_kind, item_id)
+        return {"detached": detached, "project_id": project_id, "item_kind": clean_kind, "item_id": item_id}
+
+    # ---- dated hypothesis notes, immutable revisions, diff & project exports (RESEARCH-PROJECTS 02)
+
+    @app.get("/api/projects/{project_id}/hypotheses")
+    def list_hypotheses(project_id: str):
+        projects_on()
+        return store.hypotheses(project_id)
+
+    @app.post("/api/projects/{project_id}/hypotheses")
+    def create_hypothesis(project_id: str, request: HypothesisCreateRequest):
+        projects_on()
+        store.project(project_id)
+        note, rev1 = projects.new_hypothesis(
+            project_id, request.title, request.body, request.change_note,
+            request.linked_run_id, request.linked_experiment_id,
+        )
+        return store.add_hypothesis(project_id, note, rev1)
+
+    @app.get("/api/projects/{project_id}/hypotheses/{note_id}/revisions")
+    def list_hypothesis_revisions(project_id: str, note_id: str):
+        projects_on()
+        note = store.hypothesis(project_id, note_id)
+        return {"hypothesis": note, "revisions": store.hypothesis_revisions(project_id, note_id)}
+
+    @app.get("/api/projects/{project_id}/hypotheses/{note_id}/revisions/{rev}")
+    def get_hypothesis_revision(project_id: str, note_id: str, rev: int):
+        projects_on()
+        if rev < 1:
+            raise BadRequest("Nomor revisi minimal 1.")
+        return store.hypothesis_revision(project_id, note_id, rev)
+
+    @app.post("/api/projects/{project_id}/hypotheses/{note_id}/revisions")
+    def create_hypothesis_revision(project_id: str, note_id: str, request: HypothesisRevisionRequest):
+        projects_on()
+        body = projects.clean_hypothesis_body(request.body)
+        change_note = projects.clean_change_note(request.change_note)
+        linked_run = projects.clean_optional_ref(request.linked_run_id, "linked_run_id")
+        linked_exp = projects.clean_optional_ref(request.linked_experiment_id, "linked_experiment_id")
+        return store.add_hypothesis_revision(project_id, note_id, body, change_note, linked_run, linked_exp)
+
+    @app.get("/api/projects/{project_id}/hypotheses/{note_id}/diff")
+    def diff_hypothesis_revisions(project_id: str, note_id: str, from_rev: int, to_rev: int):
+        projects_on()
+        if from_rev < 1 or to_rev < 1:
+            raise BadRequest("Nomor revisi minimal 1.")
+        note = store.hypothesis(project_id, note_id)
+        rev_a = store.hypothesis_revision(project_id, note_id, from_rev)
+        rev_b = store.hypothesis_revision(project_id, note_id, to_rev)
+        return projects.diff_revisions(note, rev_a, rev_b)
+
+    @app.get("/api/projects/{project_id}/export.md")
+    def export_project_markdown(project_id: str, include_diff: bool = False):
+        projects_on()
+        project = store.project(project_id)
+        payload = projects.build_export_payload(project, store)
+        body = export.project_markdown(payload, include_diff=include_diff)
+        return Response(body, media_type="text/markdown; charset=utf-8", headers={
+            "Content-Disposition": 'attachment; filename="project-%s.md"' % project_id,
+            "X-Content-Type-Options": "nosniff",
+        })
+
+    @app.get("/api/projects/{project_id}/export.json")
+    def export_project_json(project_id: str):
+        projects_on()
+        project = store.project(project_id)
+        payload = projects.build_export_payload(project, store)
+        return Response(export.project_json(payload), media_type="application/json", headers={
+            "Content-Disposition": 'attachment; filename="project-%s.json"' % project_id,
+            "X-Content-Type-Options": "nosniff",
+        })
 
     if web_dir and Path(web_dir).is_dir():
         app.mount("/", StaticFiles(directory=str(web_dir), html=True), name="web")

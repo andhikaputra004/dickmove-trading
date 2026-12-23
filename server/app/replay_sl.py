@@ -10,6 +10,7 @@ import os
 
 import numpy as np
 
+from . import rust_bridge
 from .aggregate import TIMEFRAMES
 
 DEFAULT_N = 20
@@ -30,6 +31,26 @@ def _percentile(values, q):
 def replay(run, base, n=DEFAULT_N, include_trail=False):
     if not isinstance(n, int) or isinstance(n, bool) or not 1 <= n <= MAX_N:
         raise ValueError("N harus bilangan bulat 1 sampai %d." % MAX_N)
+    native = rust_bridge.get_native("replay_sl")
+    if native is not None:
+        times = np.ascontiguousarray(base["time"], dtype=np.int64)
+        high = np.ascontiguousarray(base["high"], dtype=np.float64)
+        low = np.ascontiguousarray(base["low"], dtype=np.float64)
+        close = np.ascontiguousarray(base["close"], dtype=np.float64)
+        spread = float((run.get("config") or {}).get("spread", 0.0))
+        last_time = int(run["last"]) if run.get("last") is not None else None
+        raw = native.replay_sl_rust(
+            list(run.get("trades") or []), times, high, low, close,
+            run["timeframe"], spread, last_time, int(n), bool(include_trail),
+        )
+        return {"version": 1, "run_id": run.get("id"), "n": n, "timeframe": run["timeframe"], "include_trail": include_trail,
+                "cases": raw["cases"], "summary": raw["summary"],
+                "definitions": {"window": "N candle timeframe run (kalender) setelah menit bar exit, dibatasi data run (run.last).",
+                                "target": "tp awal trade; long: high >= tp, short: low + spread <= tp.",
+                                "status": "hit = target tersentuh; miss = jendela penuh tanpa target; truncated = jendela terpotong akhir data run "
+                                          "dan target belum tersentuh (tidak bisa dinilai); no_target = tanpa tp; ambiguous_order = bar exit "
+                                          "sendiri sudah menyentuh target; no_risk = tanpa risiko awal.",
+                                "r": "Gerakan lanjutan dari harga exit, dalam risiko awal (risk_price)."}}
     reasons = ("sl", "trail") if include_trail else ("sl",)
     times = np.asarray(base["time"])
     high, low, close = base["high"], base["low"], base["close"]

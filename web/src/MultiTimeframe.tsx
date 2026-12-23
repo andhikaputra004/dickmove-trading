@@ -26,10 +26,11 @@ interface Props {
   study: string
   result: MultiTimeframeResult | null
   onRun: (result: MultiTimeframeResult) => void
+  projectId?: string
 }
 
 /** Form to run one strategy across multiple timeframes in a cancellable background job. */
-export function MultiTimeframePanel({ dataset, day, strategy, params, config, start, end, mode, study, result, onRun }: Props) {
+export function MultiTimeframePanel({ dataset, day, strategy, params, config, start, end, mode, study, result, onRun, projectId }: Props) {
   const allowed = allowedTimeframes(dataset.base_seconds)
   const initial = () => {
     const picked = MTF_DEFAULT.filter((tf) => allowed.includes(tf))
@@ -65,6 +66,7 @@ export function MultiTimeframePanel({ dataset, day, strategy, params, config, st
         dataset_id: dataset.id, strategy, timeframes: selected, params, config, ...day,
         start: parseUtc(start), end: parseUtc(end), research_mode: mode,
         ...(study.trim() ? { study_id: study.trim() } : {}),
+        ...(projectId ? { project_id: projectId } : {}),
       })
       if (out) onRun(out); else setNote('Uji multi-timeframe dibatalkan; timeframe yang sudah selesai tetap tersimpan.')
     } catch (e) { setError((e as Error).message) }

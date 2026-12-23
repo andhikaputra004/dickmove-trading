@@ -13,11 +13,11 @@ const LOW_RATIO = 0.5
 interface Props {
   dataset: Dataset; timeframe: string; day: Day; strategy: string
   params: Record<string, unknown>; config: Record<string, unknown>; start: string; end: string
-  run: WalkForwardRun | null; onRun: (run: WalkForwardRun) => void
+  run: WalkForwardRun | null; onRun: (run: WalkForwardRun) => void; projectId?: string
 }
 
 /** Form to run a purged walk-forward on the strategy and range chosen in the backtest panel, plus its result. */
-export function WalkForwardPanel({ dataset, timeframe, day, strategy, params, config, start, end, run, onRun }: Props) {
+export function WalkForwardPanel({ dataset, timeframe, day, strategy, params, config, start, end, run, onRun, projectId }: Props) {
   const [folds, setFolds] = useState(3)
   const [ratio, setRatio] = useState(70)
   const [embargo, setEmbargo] = useState(0)
@@ -32,6 +32,7 @@ export function WalkForwardPanel({ dataset, timeframe, day, strategy, params, co
       const result = await runJob<WalkForwardRun>('walk-forward', {
         dataset_id: dataset.id, strategy, timeframe, params, config, ...day,
         start: parseUtc(start), end: parseUtc(end), n_folds: folds, train_ratio: ratio / 100, embargo_bars: embargo,
+        ...(projectId ? { project_id: projectId } : {}),
       })
       if (result) onRun(result); else setNote('Walk-forward dibatalkan.')
     } catch (e) { setError((e as Error).message) }
