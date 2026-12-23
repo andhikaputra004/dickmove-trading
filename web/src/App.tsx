@@ -8,6 +8,7 @@ import { ImportDialog } from './ImportDialog'
 import { FLOATING, TOOLS } from './overlays'
 import { FloatingToolbar } from './FloatingToolbar'
 import { ParamsForm } from './ParamsForm'
+import { LabPanel } from './LabPanel'
 import { ReplayController } from './replay'
 import { nextEvent } from './simulation'
 import { SimulationBar } from './SimulationBar'
@@ -34,6 +35,10 @@ export function App() {
   const [error, setError] = useState('')
   const [showData, setShowData] = useState(false)
   const [showBacktest, setShowBacktest] = useState(false)
+  const [showLab, setShowLab] = useState(false)
+  /** a lab opportunity to replay once the chart shows its dataset on M15 */
+  const pendingLab = useRef<{ datasetId: string; time: number } | null>(null)
+  const [labRequest, setLabRequest] = useState(0)
   const [builtins, setBuiltins] = useState<string[]>(() => stored('indicators', ['VOL']))
   const [run, setRun] = useState<Run | null>(null)
   /** the backtest run being played back on the chart */
@@ -149,9 +154,14 @@ export function App() {
       next.cursor = replay.cursor
       setError('')
       controller.show(next, precisionOf(sample.candles))
+      const lab = pendingLab.current
+      if (lab && lab.datasetId === next.datasetId && next.timeframe === 'M15' && next.day_tz === 'America/New_York' && next.day_hour === 17) {
+        pendingLab.current = null
+        await startReplay(lab.time)
+      }
     } catch (e) { fail(e as Error) }
   }
-  useEffect(() => { replay.interrupt(); void load() }, [controller, dataset?.id, timeframe, day.day_tz, day.day_hour, anchor, simulationRequest])
+  useEffect(() => { replay.interrupt(); void load() }, [controller, dataset?.id, timeframe, day.day_tz, day.day_hour, anchor, simulationRequest, labRequest])
 
   useEffect(() => { BUILTIN_INDICATORS.forEach((name) => controller?.toggleBuiltin(name, builtins.includes(name))) }, [controller, builtins])
   useEffect(() => { controller?.setTrades(run && run.dataset_id === datasetId ? run.trades : []) }, [controller, run, datasetId])
@@ -181,6 +191,16 @@ export function App() {
       setTimeframe(target.timeframe)
       setSimulationRequest((n) => n + 1)
     } catch (e) { fail(e as Error) }
+  }
+
+  /** Show a lab decision on the chart: M15, the lab's New York 17:00 day, replay standing at the decision. */
+  function replayLab(target: string, time: number) {
+    exitReplay()
+    pendingLab.current = { datasetId: target, time }
+    setDatasetId(target)
+    setDay({ day_tz: 'America/New_York', day_hour: 17 })
+    setTimeframe('M15')
+    setLabRequest((n) => n + 1)
   }
 
   /** Another run (or none) on the chart ends the playback of the old one. */
@@ -312,7 +332,8 @@ export function App() {
             </>
           )}
         </span>
-        <Button size="small" variant={showBacktest ? 'primary' : 'secondary'} onClick={() => setShowBacktest(!showBacktest)}>Backtest</Button>
+        <Button size="small" variant={showBacktest ? 'primary' : 'secondary'} onClick={() => { setShowBacktest(!showBacktest); setShowLab(false) }}>Backtest</Button>
+        <Button size="small" variant={showLab ? 'primary' : 'secondary'} onClick={() => { setShowLab(!showLab); setShowBacktest(false) }}>Lab</Button>
       </nav>
 
       {(error || scripts.error) && (
@@ -387,6 +408,7 @@ export function App() {
       </div>
 
       {showBacktest && dataset && <BacktestPanel dataset={dataset} timeframe={timeframe} day={day} run={run} onRun={showRun} onJump={jumpTo} onSimulate={(target, from) => void simulate(target, from)} />}
+      {showLab && dataset && <LabPanel dataset={dataset} onReplay={replayLab} onSealed={() => { exitReplay(); setLabRequest((n) => n + 1) }} />}
       {showData && <ImportDialog datasets={datasets} onClose={() => setShowData(false)} onChanged={reloadDatasets} />}
     </div>
   )

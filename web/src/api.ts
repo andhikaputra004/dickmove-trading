@@ -124,7 +124,7 @@ export interface MultiTimeframeResult {
   failed: number
   rows: MultiTimeframeRow[]
 }
-export type JobKind = 'backtest' | 'walk-forward' | 'sweep' | 'cost-sensitivity' | 'multi-timeframe' | 'entry-variants' | 'experiment' | 'selection'
+export type JobKind = 'backtest' | 'walk-forward' | 'sweep' | 'cost-sensitivity' | 'multi-timeframe' | 'entry-variants' | 'experiment' | 'selection' | 'lab'
 export interface Job {
   id: string; kind: JobKind; status: 'queued' | 'running' | 'succeeded' | 'failed' | 'cancelled'
   progress: { done: number; total: number; message: string }; cancel_requested: boolean
@@ -244,6 +244,48 @@ export interface Run extends RunSummary { trades: Trade[]; equity: { timestamp: 
   engine_version?: string; stop_outs?: { time: number; side: string; equity: number }[]; validation?: Validation
   snapshot?: { research_mode?: string; study_id?: string | null; trial_count?: number } }
 
+export interface LabDraft {
+  name: string; hypothesis: string; dataset_id: string; holdout_fraction: number; tick?: number | null
+  rule: { wait_bars: number; hold_bars: number; lockout_bars: number; target_r: number; [key: string]: number }
+  costs: { spread: number; slippage: number; commission: number; swap_long: number; swap_short: number; [key: string]: number }
+  account: { capital: number; lots: number; contract_size: number; [key: string]: number | string }
+  folds: { n_folds: number; train_ratio: number; embargo_bars: number }
+  criteria: { delta_bp: number; max_drawdown_percent: number; min_fills: number; block_days: number; replicates: number; seed: number }
+}
+export interface LabFold { fold: number; train_start: number; train_end: number; test_start: number; test_end: number }
+export interface LabPlan {
+  symbol: string; holdout_start: number; holdout_end: number; tick: number; changed: string[]; family_trials: number
+  seen_before: { runs: string[]; final_evaluations: string[] }; suggested_contract_size: number | null; folds?: LabFold[]
+}
+export interface LabAttempt { id: string; attempt_no: number; status: 'running' | 'succeeded' | 'failed' | 'cancelled'; created: number; error: string | null }
+export interface LabProtocol {
+  id: string; family_id: string; parent_id: string | null; status: 'draft' | 'frozen' | 'running' | 'reviewed' | 'failed'
+  draft: LabDraft; attempts: LabAttempt[]; frozen?: { digest: string; plan: LabPlan }
+}
+export interface LabInterval { estimate: number; ci_low: number; ci_high: number; p: number; n: number; block: number }
+export interface LabArm {
+  fills: number; orders: number; opportunities: number; pnl: number; gross: number; spread_cost: number; slippage_cost: number
+  commission: number; swap: number; max_drawdown_percent: number; win_rate: number | null; exposure: number
+}
+export interface LabFoldResult extends LabFold { train_accepted: number; arms: Record<'control' | 'bos', Record<'base' | 'x1.5' | 'x2', LabArm>> }
+export interface LabView {
+  attempt: LabAttempt
+  evidence: null | {
+    primary: LabInterval; sensitivity: Record<string, LabInterval>; stress: Record<string, number>; p_adj: number; comparisons: number
+    fragile: boolean; verdict: { outcome: 'insufficient' | 'not_passed' | 'review'; reasons: string[] }
+    daily_diff: { fold: number; session_date: string; bp: number }[]
+  }
+  folds?: LabFoldResult[]
+  funnel?: Record<'control' | 'bos', { steps: Record<string, number>; rejected: Record<string, number> }>
+}
+export interface LabEvent {
+  fold: number; arm: 'control' | 'bos'; setup_id: string; seq: number; type: string; observed_at: number; available_at: number
+  decision_at: number | null; htf_end: number | null; reason: string | null; order_id: string | null; trade_id: number | null
+  direction?: number; level?: number | null; wick?: number | null; htf_high?: number | null; htf_low?: number | null
+  pivot_price?: number | null; pivot_at?: number | null; stop?: number; price?: number; pnl?: number
+}
+export interface LabAuditRow { seq: number; ts: number; action: string; detail: Record<string, unknown> }
+
 async function request<T>(path: string, init?: RequestInit): Promise<T> {
   const response = await fetch(`/api${path}`, init)
   const body = await response.json().catch(() => null)
@@ -266,6 +308,15 @@ function form(fields: Record<string, string | Blob>) {
 }
 
 export const api = {
+  labProtocols: () => request<LabProtocol[]>('/lab/protocols'),
+  labCreate: (draft: LabDraft) => request<LabProtocol>('/lab/protocols', json('POST', draft)),
+  labUpdate: (id: string, draft: LabDraft) => request<LabProtocol>(`/lab/protocols/${id}`, json('PUT', draft)),
+  labDuplicate: (id: string) => request<LabProtocol>(`/lab/protocols/${id}/duplicate`, { method: 'POST' }),
+  labPreview: (id: string) => request<LabPlan>(`/lab/protocols/${id}/preview`),
+  labFreeze: (id: string) => request<LabProtocol>(`/lab/protocols/${id}/freeze`, { method: 'POST' }),
+  labAttempt: (id: string) => request<LabView>(`/lab/attempts/${id}`),
+  labEvents: (id: string) => request<LabEvent[]>(`/lab/attempts/${id}/events`),
+  labAudit: (id: string) => request<LabAuditRow[]>(`/lab/protocols/${id}/audit`),
   datasets: () => request<Dataset[]>('/datasets'),
   preview: (file: File) => request<{ mapping: Mapping; rows: string[][] }>('/preview', form({ file: file.slice(0, 65536) })),
   importCsv: (file: File, symbol: string, timezone: string, mapping: Mapping) =>

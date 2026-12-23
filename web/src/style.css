@@ -101,3 +101,28 @@ tbody tr[title="Lihat di chart"] { cursor: pointer; }
 td.mtf-error { white-space: normal; min-width: 220px; }
 .study-select label { display: block; }
 .study-select { overflow-x: auto; } .study-select table { min-width: max-content; }
+.lab-panel { display: grid; grid-template-columns: 220px minmax(0, 1fr); gap: 16px; height: 55%; min-height: 320px; border-top: 1px solid var(--openui-border-default); padding: 8px 12px; overflow: hidden; }
+.lab-panel > aside, .lab-main { overflow: auto; display: flex; flex-direction: column; align-items: flex-start; gap: 8px; }
+.lab-main > * { max-width: 100%; flex-shrink: 0; }
+.lab-main section { width: 100%; }
+.lab-form { display: grid; grid-template-columns: repeat(3, minmax(160px, 1fr)); gap: 8px; width: 100%; }
+.lab-form .wide { grid-column: 1 / -1; }
+.lab-form label { display: block; }
+.lab-figure { margin: 8px 0; max-width: 720px; }
+.lab-panel svg { display: block; width: 100%; max-width: 720px; height: auto; font-size: 10px; fill: currentColor; --train: #2a78d6; --test: #eb6834; }
+.lab-figure .key { display: inline-block; width: 10px; height: 10px; margin: 0 4px 0 12px; }
+.lab-figure .key.train, .lab-panel rect.train { fill: #2a78d6; background: #2a78d6; }
+.lab-figure .key.test, .lab-panel rect.test { fill: #eb6834; background: #eb6834; }
+.lab-figure .key.sealed, .lab-panel rect.sealed { fill: rgb(128 128 128 / 35%); background: rgb(128 128 128 / 35%); }
+.lab-panel .axis { stroke: currentColor; opacity: 0.35; }
+.lab-panel .series { fill: none; stroke: #2a78d6; stroke-width: 2; }
+.lab-panel .hit { fill: transparent; }
+.lab-panel .hit:hover { fill: #2a78d6; }
+.lab-panel g.up line, .lab-panel g.down line { stroke: currentColor; opacity: 0.7; }
+.lab-panel g.up rect { fill: transparent; stroke: currentColor; }
+.lab-panel g.down rect { fill: currentColor; opacity: 0.7; }
+.lab-panel .level line { stroke: #2a78d6; stroke-dasharray: 6 3; }
+.lab-panel .level-2 line, .lab-panel .level-3 line { stroke: #eb6834; }
+.lab-panel .level-4 line { stroke: #1baf7a; }
+.export-links a { margin-right: 12px; }
+.lab-actions { display: flex; gap: 8px; flex-wrap: wrap; }
