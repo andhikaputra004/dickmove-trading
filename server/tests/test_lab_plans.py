@@ -81,6 +81,12 @@ def test_duplicates_drafts_and_an_exhausted_budget_are_recorded_not_run(client):
     assert events == ["proposed", "duplicate"]
 
 
+def test_a_plan_with_refused_items_does_not_read_as_succeeded(client):
+    _, protocols = variants(client, 1)
+    plan = execute(client, approved(client, protocols, jobs=1))
+    assert states(plan) == ["rejected"] and plan["status"] == "incomplete" and not plan["promotable"]
+
+
 def test_a_run_completes_every_item_once_and_nothing_twice(client):
     _, protocols = variants(client)
     plan = execute(client, approved(client, protocols))

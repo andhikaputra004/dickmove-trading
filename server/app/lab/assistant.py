@@ -309,5 +309,19 @@ class Assistant:
         return child
 
     def log(self) -> list:
+        """The records; their numbers are dropped when the parent's evidence can no longer be read (newer seal)."""
         with self.store._db() as db:
-            return [json.loads(r[0]) for r in db.execute("SELECT data FROM lab_drafts ORDER BY created DESC LIMIT 200")]
+            records = [json.loads(r[0]) for r in db.execute("SELECT data FROM lab_drafts ORDER BY created DESC LIMIT 200")]
+        readable = {}
+        for record in records:
+            parent = record["parent_id"]
+            if parent not in readable:
+                try:
+                    self.catalog(parent)
+                    readable[parent] = True
+                except Exception:  # fail closed
+                    readable[parent] = False
+            if not readable[parent]:
+                for key in ("claims", "diff", "change"):
+                    record.pop(key, None)
+        return records

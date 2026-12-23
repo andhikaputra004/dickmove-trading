@@ -179,6 +179,18 @@ def test_foreign_and_sealed_evidence_is_refused(client):
     assert ask(client, parent, [catalog[0]["id"]]).status_code == 403
 
 
+def test_the_log_shows_no_numbers_once_a_newer_seal_covers_them(client, monkeypatch):
+    parent, catalog = ready(client)
+    monkeypatch.setattr(assistant, "rules_quality", lambda item: "ok")
+    sample = next(e for e in catalog if e["kind"] == "sample_size")
+    assert ok(ask(client, parent, [sample["id"]]))["action"] == "draft"
+    assert ok(client.get("/api/lab/drafts"))[0]["claims"]
+    narrow = ok(client.post("/api/lab/protocols", json=draft(parent["draft"]["dataset_id"], holdout_fraction=0.5)))
+    ok(client.post("/api/lab/protocols/%s/freeze" % narrow["id"]))
+    entry = ok(client.get("/api/lab/drafts"))[0]
+    assert entry["action"] == "draft" and "claims" not in entry and "diff" not in entry and "change" not in entry
+
+
 def test_without_a_local_model_the_engine_says_so_and_a_bad_answer_is_logged(client, monkeypatch):
     parent, catalog = ready(client)
     monkeypatch.setattr(assistant, "rules_quality", lambda item: "ok")  # short synthetic data is never enough

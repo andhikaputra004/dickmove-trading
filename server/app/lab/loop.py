@@ -292,7 +292,8 @@ class Plans:
         plan["stopped_because"] = stop
         states = [i["status"] for i in self._items(plan_id)]
         status = ("stopped" if stop else "interrupted" if "reserved" in states  # a busy protocol: run again later
-                  else "failed" if {"failed", "expired"} & set(states) else "succeeded")
+                  else "failed" if {"failed", "expired"} & set(states)
+                  else "incomplete" if "rejected" in states else "succeeded")
         self._save(plan, status)  # a plan cancelled meanwhile stays cancelled
         return self.view(plan_id)
 

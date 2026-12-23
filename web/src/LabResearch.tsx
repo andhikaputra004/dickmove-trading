@@ -219,9 +219,9 @@ function Portfolio({ protocols }: { protocols: LabProtocol[] }) {
     <section aria-label="Portofolio">
       <p className="note">Satu saldo untuk semua simbol. Pilih 2 sampai 4 protokol beku dengan simbol berbeda.</p>
       {protocols.map((p) => <CheckBoxItem key={p.id} label={label(p)} checked={ids.includes(p.id)} onChange={(on) => { setIds(on ? [...ids, p.id] : ids.filter((x) => x !== p.id)); study.clear() }} />)}
-      <label>Modal bersama<Input size="small" type="number" aria-label="Modal bersama" value={capital} onChange={(e) => setCapital(e.target.value)} /></label>
-      <Dropdown label="Sizing" value={sizing} options={[{ value: 'fixed', label: 'Lot tetap' }, { value: 'risk', label: 'Risiko 1% × bobot' }]} onChange={(v) => { setSizing(v); if (v === 'fixed') setAllocation('equal') }} />
-      <Dropdown label="Alokasi" value={allocation} options={[{ value: 'equal', label: '1/N' }, { value: 'min_variance', label: 'Minimum variance (butuh risiko)' }]} onChange={(v) => { setAllocation(v); if (v === 'min_variance') setSizing('risk') }} />
+      <label>Modal bersama<Input size="small" type="number" aria-label="Modal bersama" value={capital} onChange={(e) => { setCapital(e.target.value); study.clear() }} /></label>
+      <Dropdown label="Sizing" value={sizing} options={[{ value: 'fixed', label: 'Lot tetap' }, { value: 'risk', label: 'Risiko 1% × bobot' }]} onChange={(v) => { setSizing(v); if (v === 'fixed') setAllocation('equal'); study.clear() }} />
+      <Dropdown label="Alokasi" value={allocation} options={[{ value: 'equal', label: '1/N' }, { value: 'min_variance', label: 'Minimum variance (butuh risiko)' }]} onChange={(v) => { setAllocation(v); if (v === 'min_variance') setSizing('risk'); study.clear() }} />
       <Button size="small" variant="primary" disabled={study.busy || ids.length < 2} onClick={() => { setPoint(null); void study.compute('portfolios', { protocol_ids: ids, capital: Number(capital), sizing, allocation }) }}>Uji portofolio</Button>
       {study.status}
       {result && (
@@ -269,6 +269,12 @@ function Queue({ protocols, onChanged }: { protocols: LabProtocol[]; onChanged: 
   const { busy, error, ask, reset } = useAsk()
   const reload = useCallback(() => api.labPlans<Plan[]>().then(setPlans).catch(() => undefined), [])
   useEffect(() => { void reload() }, [reload])
+  const running = busy || plans.some((p) => p.status === 'running')
+  useEffect(() => {
+    if (!running) return
+    const timer = setInterval(() => void reload(), 2000)
+    return () => clearInterval(timer)
+  }, [running, reload])
   const body = () => ({ protocol_ids: ids, budget: { jobs: Number(jobs), cpu_seconds: 7200, elapsed_seconds: 3600 } })
   const changed = () => { reset(); setShown(null) }
   return (
@@ -291,7 +297,7 @@ function Queue({ protocols, onChanged }: { protocols: LabProtocol[]; onChanged: 
           <p className="note">{Object.entries(p.counts).map(([k, v]) => `${k} ${v}`).join(' · ')}</p>
           <Grid name={`Item ${p.id}`} head={['#', 'Protokol', 'Status', 'Alasan / duplikat', 'Coba']}
             rows={p.items.map((i) => [i.position + 1, i.protocol_id.slice(0, 6), i.status, i.reason ?? i.dedup_of ?? '–', i.tries])} />
-          {(p.status === 'approved' || p.status === 'interrupted') && <Button size="extra-small" variant="primary" onClick={() => ask(async () => { try { await run('lab-plan', { plan_id: p.id }) } finally { await reload(); onChanged() } })}>Jalankan antrean</Button>}
+          {(p.status === 'approved' || p.status === 'interrupted') && <Button size="extra-small" variant="primary" disabled={busy} onClick={() => ask(async () => { try { await run('lab-plan', { plan_id: p.id }) } finally { await reload(); onChanged() } })}>Jalankan antrean</Button>}
           {['approved', 'running', 'interrupted'].includes(p.status) && <Button size="extra-small" variant="secondary" onClick={() => void api.labPlanCancel(p.id).then(reload)}>Batalkan rencana</Button>}
         </div>
       ))}
@@ -304,6 +310,7 @@ interface Draft {
   id: string; action: 'draft' | 'abstain' | 'rejected'; reason?: string; engine: string; limits: string
   claims?: { evidence_id: string; text: string }[]; diff?: Record<string, [number, number]>
 }
+const MAX_PICKED = 10 // the server's limit per draft
 const ABSTAIN: Record<string, string> = {
   no_evidence: 'tidak ada bukti yang dipilih', insufficient_evidence: 'bukti belum cukup',
   contradictory_evidence: 'bukti saling bertentangan', out_of_range: 'perubahan di luar rentang',
@@ -318,11 +325,12 @@ function Assist({ protocols, onChanged }: { protocols: LabProtocol[]; onChanged:
   const [draft, setDraft] = useState<Draft | null>(null)
   const [saved, setSaved] = useState('')
   const { busy, error, ask, reset } = useAsk()
+  const { error: catalogError, ask: askCatalog } = useAsk()
   const parent = chosen || protocols[0]?.id || ''
   const clear = () => { reset(); setDraft(null); setSaved('') }
   useEffect(() => {
     setCatalog([]); setPicked([]); clear()
-    if (parent) void ask(async (shown) => { const rows = await api.labEvidence<Evidence[]>(parent); if (shown()) setCatalog(rows) })
+    if (parent) void askCatalog(async (shown) => { const rows = await api.labEvidence<Evidence[]>(parent); if (shown()) setCatalog(rows) })
   }, [parent])
   return (
     <section aria-label="Asisten">
@@ -330,9 +338,10 @@ function Assist({ protocols, onChanged }: { protocols: LabProtocol[]; onChanged:
       <Dropdown label="Induk" value={parent} placeholder="(belum ada protokol beku)" options={protocols.map((p) => ({ value: p.id, label: label(p) }))} onChange={setChosen} />
       <Dropdown label="Niat" value={intent} options={[{ value: 'shorter_wait', label: 'Tunggu BOS lebih singkat' }, { value: 'longer_wait', label: 'Tunggu BOS lebih lama' }]} onChange={(v) => { setIntent(v); clear() }} />
       <Dropdown label="Mesin draf" value={engine} options={[{ value: 'rules', label: 'Aturan tetap' }, { value: 'local-model', label: 'Model lokal (opsional)' }]} onChange={(v) => { setEngine(v); clear() }} />
-      {catalog.map((e) => <CheckBoxItem key={e.id} label={`${e.kind} · ${n(e.value, 4)} ${e.unit} · n ${e.n} · ${e.quality} · ${e.id}`} checked={picked.includes(e.id)} onChange={(on) => { setPicked(on ? [...picked, e.id] : picked.filter((x) => x !== e.id)); clear() }} />)}
-      <Button size="small" variant="primary" disabled={busy || !parent} onClick={() => ask(async (shown) => { const found = await api.labDraftAsk<Draft>({ parent_id: parent, intent, engine, evidence_ids: picked.slice(0, 10) }); if (shown()) { setDraft(found); setSaved('') } })}>Buat draf</Button>
-      {error && <Callout variant="danger" description={error} />}
+      {catalog.map((e) => <CheckBoxItem key={e.id} label={`${e.kind} · ${n(e.value, 4)} ${e.unit} · n ${e.n} · ${e.quality} · ${e.id}`} checked={picked.includes(e.id)} onChange={(on) => { if (on && picked.length >= MAX_PICKED) return; setPicked(on ? [...picked, e.id] : picked.filter((x) => x !== e.id)); clear() }} />)}
+      {picked.length >= MAX_PICKED && <p className="note">Maksimal {MAX_PICKED} bukti per draf.</p>}
+      <Button size="small" variant="primary" disabled={busy || !parent} onClick={() => ask(async (shown) => { const found = await api.labDraftAsk<Draft>({ parent_id: parent, intent, engine, evidence_ids: picked }); if (shown()) { setDraft(found); setSaved('') } })}>Buat draf</Button>
+      {(error || catalogError) && <Callout variant="danger" description={error || catalogError} />}
       {draft && (
         <div data-testid="assist-result">
           {draft.action === 'abstain' && <Callout variant="info" description={`Abstain: ${ABSTAIN[draft.reason ?? ''] ?? draft.reason}`} />}
