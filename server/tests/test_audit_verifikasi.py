@@ -5,6 +5,8 @@ on an event, the freeze goes through the API, and the answer must then either no
 to wait) or be refused / cut again.  P1: free error text.  P2: a migration that timed out."""
 import csv
 import json
+import sqlite3
+import types
 from concurrent.futures import ThreadPoolExecutor
 
 import pytest
@@ -57,7 +59,9 @@ def test_a_csv_of_an_attempt_never_outlives_a_freeze(client, monkeypatch, small,
 def test_the_manifest_is_serialised_before_a_freeze_can_finish(client, monkeypatch, small):
     dataset, _, done = small
     url = "/api/lab/attempts/%s/manifest.json" % done
-    response, first = held_at(client, monkeypatch, dataset, api.json, "dumps", lambda: client.get(url), False)
+    own = types.SimpleNamespace(dumps=json.dumps)  # only the route's own serialisation is held, not every dumps
+    monkeypatch.setattr(api, "json", own)
+    response, first = held_at(client, monkeypatch, dataset, own, "dumps", lambda: client.get(url), False)
     assert response.status_code in ((403, 409) if first else (200,))
 
 
@@ -252,3 +256,54 @@ def test_a_migration_that_fails_while_storing_leaves_no_partition(client, dirs, 
     assert client.post("/api/lab/protocols/%s/migrate" % protocol["id"]).status_code == 400
     assert sorted((dirs / "data" / "lab" / "partitions").iterdir()) == before
     assert len(ok(client.get("/api/lab/protocols"))) == 1
+
+
+@pytest.mark.parametrize("action", ["created", "migrated", "migrated_from"])
+def test_a_migration_whose_child_is_stored_keeps_its_partition(client, dirs, monkeypatch, action):
+    _, protocol = frozen(client)
+    monkeypatch.setattr(service, "code_sha256", lambda: "1" * 64)
+    original = service.Ledger.audit
+
+    def audit(self, protocol_id, name, detail=None):
+        if name == action:
+            raise sqlite3.OperationalError("database is locked")
+        return original(self, protocol_id, name, detail)
+
+    url = "/api/lab/protocols/%s/migrate" % protocol["id"]
+    with monkeypatch.context() as patch:
+        patch.setattr(service.Ledger, "audit", audit)
+        with pytest.raises(sqlite3.OperationalError):
+            client.post(url)
+    child = ok(client.post(url))
+    assert child["status"] == "frozen"
+    assert (dirs / "data" / "lab" / "partitions" / ("%s.parquet" % child["id"])).exists()
+
+
+# ---- a write that was overtaken says what it stored; a write that carries no result is not refused
+
+
+def sealing_at_render(dirs, monkeypatch, symbol="OTHERMARKET"):
+    original, once = JSONResponse.render, [True]
+
+    def render(self, content):
+        out = original(self, content)
+        if once and once.pop():
+            seal(dirs, 0, 1, symbol)
+        return out
+
+    monkeypatch.setattr(JSONResponse, "render", render)
+
+
+def test_a_backtest_overtaken_by_a_seal_names_the_stored_run(client, dirs, monkeypatch):
+    dataset_id = setup_run_env(client, dirs)
+    sealing_at_render(dirs, monkeypatch)
+    response = client.post("/api/backtests", json={"dataset_id": dataset_id, "strategy": "rp_strat", "timeframe": "H1",
+                                                   "params": {"step": 6}, "config": {}})
+    body = response.json()
+    assert response.status_code == 409 and set(body) == {"detail", "stored_id"} and "tersimpan" in body["detail"]
+    assert [r["id"] for r in ok(client.get("/api/backtests"))] == [body["stored_id"]]
+
+
+def test_a_write_without_results_is_not_refused(client, dirs, monkeypatch):
+    sealing_at_render(dirs, monkeypatch)
+    assert setup_run_env(client, dirs)  # the upload of a dataset

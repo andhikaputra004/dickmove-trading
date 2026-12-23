@@ -154,3 +154,21 @@ Semua keputusan di bawah adalah rekomendasi yang disetujui otomatis oleh Andhika
    tanpa kunci, lalu jawabannya dibaca ulang di bawah kunci. Route di luar Lab tidak diubah (di luar cakupan).
 8. **Antrean FIFO dan 503** untuk kunci segel, supaya pembacaan beruntun tidak membuat freeze gagal.
 9. **Kalibrasi v3 tidak diaktifkan** walau lolos kriteria wajib: `stats.py` tidak diubah, `CALIBRATED = False`.
+
+## Verifikasi 15ed63f (2026-12-23)
+
+Rekomendasi yang disetujui otomatis oleh Andhika.
+
+1. **Batas ketat: body final, bukan saat baca.** Route Lab membangun body (JSON/CSV/manifest) di dalam kunci segel.
+   Semua route `/api` lain divalidasi ulang saat body selesai: segel baru sejak permintaan masuk → 409. Dipilih tolak,
+   bukan potong ulang, supaya satu aturan menutup semua format (candle, replay, ekspor, laporan, Paper).
+2. **Tulis yang tersalip** dijawab 409 dengan `stored_id` bila ada. Tulis yang jawabannya tidak memuat hasil pasar
+   (unggah dataset, job, gambar, catatan project, pembuatan study, route Lab) tidak diperiksa di lapisan ini.
+3. **Teks error sumber tertutup** diganti satu kalimat tetap di audit protokol, daftar protokol, view percobaan, alasan
+   antrean, dan error job Lab. Sumber yang hilang dianggap tertutup. Job Lab lama tanpa catatan sumber selalu
+   disembunyikan. Tabel internal tidak diubah.
+4. **Migrasi**: cari, tulis, dan segel satu kesatuan di bawah kunci; record anak dan segelnya satu transaksi; partisi
+   dihapus hanya bila anak tidak tersimpan.
+5. **FIFO antarproses tidak dibuat**: butuh antrean berkas tersendiri, bukan perbaikan kecil, dan aplikasi ini satu
+   proses server.
+6. **Toleransi v3 dan warning matmul**: [erratum](kalibrasi-praregistrasi-v3-erratum.md). Kode inferensi tidak diubah.

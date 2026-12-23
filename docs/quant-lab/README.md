@@ -118,9 +118,11 @@ cd server && ../.venv/bin/python bench_lab.py bench     # kalibrasi: calibrate_i
 - Data dengan gap rapat (domain < 20 hari) hampir selalu tanpa CI, dan hari pendek yang dibuang mengubah estimand.
 - Protokol anak yang sudah disimpan pengguna dari sebuah draf tetap ada dan memuat perubahannya (diterima, lihat
   [keputusan.md](keputusan.md)).
-- Kunci segel hanya melindungi route Lab. Baca run, eksperimen, dan study seleksi di luar Lab masih bisa lolos bila
-  freeze selesai di tengah permintaan. Cek tumpang tindih freeze ↔ study seleksi juga masih di luar kunci.
-- `GET /api/lab/protocols/{id}/audit` meneruskan teks `error` entri `study_failed` sesudah segel.
+- Route di luar Lab tidak memegang kunci: body-nya diperiksa sesudah selesai, dan ditolak 409 bila ada segel baru
+  (segel pasar mana pun). Permintaan tulis yang ditolak mungkin sudah tersimpan (`stored_id` disebut bila ada).
+- Antrean FIFO hanya berlaku dalam satu `Store` (satu proses server). Antarproses, antrean SQLite tidak FIFO.
+- Cek tumpang tindih freeze ↔ study seleksi masih di luar kunci.
+- Teks error di luar Lab (job backtest/sweep, eksperimen gagal, audit seleksi `run_failed`) tidak disensor sesudah segel.
 - Byte jawaban yang sedang terkirim saat freeze tidak bisa ditarik lagi.
 - Draf dan bukti p buatan kode lama tidak mencatat keluarga koreksinya: p-nya tidak diulang lagi.
 - Di keluarga campuran (satu anggota tersegel), katalog, draf baru, dan simpan ditolak untuk seluruh keluarga; riwayat

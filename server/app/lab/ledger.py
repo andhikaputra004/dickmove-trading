@@ -59,6 +59,10 @@ class Ledger:
             raise NotFound("Protokol tidak ditemukan.")
         return dict(json.loads(row[1]), status=row[0])
 
+    def stored(self, protocol_id: str) -> bool:
+        with self.store._db() as db:
+            return db.execute("SELECT 1 FROM lab_protocols WHERE id=?", (protocol_id,)).fetchone() is not None
+
     def protocols(self) -> list:
         with self.store._db() as db:
             return [dict(json.loads(r[1]), status=r[0]) for r in db.execute(

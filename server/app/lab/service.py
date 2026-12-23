@@ -213,8 +213,10 @@ class Lab:
         try:
             self._store_migrated(child, parent, source, target, engine, current)
         except BaseException:
-            for path in (target, target.with_suffix(".tmp")):
-                path.unlink(missing_ok=True)
+            # only what nothing refers to: once the child is stored (a later audit entry failed), its partition stays
+            if not self.ledger.stored(child["id"]):
+                for path in (target, target.with_suffix(".tmp")):
+                    path.unlink(missing_ok=True)
             raise
         return child
 

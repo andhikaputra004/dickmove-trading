@@ -15,6 +15,7 @@ from urllib.parse import urlsplit
 
 import numpy as np
 from fastapi import FastAPI, File, Form, HTTPException, Query, UploadFile
+from fastapi.concurrency import run_in_threadpool
 from fastapi.responses import JSONResponse, Response
 from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel, Field, field_validator, model_validator
@@ -341,6 +342,29 @@ def create_app(data_dir, strategies_dir, indicators_dir, script_timeout: float =
             return JSONResponse({"detail": "Permintaan dari situs lain ditolak."}, status_code=403)
         return await call_next(request)
 
+    def carries_results(request) -> bool:
+        """Every read, and every write except those whose answer only describes what the person sent or made (an
+        upload, a job ticket, drawings, project notes, a new study's criteria). Lab writes with numbers build their
+        body under the seal lock."""
+        path = request.url.path
+        if request.method in ("GET", "HEAD"):
+            return True
+        return not (path == "/api/selection" or path == "/api/preview" or path.startswith(
+            ("/api/datasets", "/api/jobs", "/api/drawings", "/api/projects", "/api/lab/")))
+
+    def overtaken(method: str, body: bytes) -> dict:
+        if method in ("GET", "HEAD"):
+            return {"detail": "Periode baru disegel saat jawaban dibuat; ulangi permintaan."}
+        out = {"detail": "Periode baru disegel saat jawaban dibuat. Permintaan mungkin sudah tersimpan: periksa "
+                         "daftarnya sebelum mengulang."}
+        try:  # which record it was, never what is in it
+            made = json.loads(body)["id"]
+            if isinstance(made, str):
+                out["stored_id"] = made
+        except (ValueError, KeyError, TypeError):
+            pass
+        return out
+
     @app.middleware("http")
     async def not_overtaken_by_a_seal(request, call_next):
         """A route reads the seals when it takes its data; the body is written later (cutting candles into rows, CSV,
@@ -350,13 +374,13 @@ def create_app(data_dir, strategies_dir, indicators_dir, script_timeout: float =
             return await call_next(request)
         answer = {"own": set(), "final": False}
         ANSWER.set(answer)
-        before = store.seal_ids()
+        before = await run_in_threadpool(store.seal_ids)  # SQLite may wait; not on the event loop
         response = await call_next(request)
         chunks = [chunk async for chunk in response.body_iterator]
         # a 403 is already a refusal by the gate itself
-        if not answer["final"] and response.status_code != 403 and store.seal_ids() - before - answer["own"]:
-            return JSONResponse({"detail": "Periode baru disegel saat jawaban dibuat; ulangi permintaan."},
-                                status_code=409)
+        if not answer["final"] and response.status_code != 403 and carries_results(request) \
+                and await run_in_threadpool(store.seal_ids) - before - answer["own"]:
+            return JSONResponse(overtaken(request.method, b"".join(chunks)), status_code=409)
 
         async def complete():
             for chunk in chunks:
