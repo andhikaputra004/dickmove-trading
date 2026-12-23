@@ -15,6 +15,7 @@ import uuid
 from fastapi import HTTPException
 
 from ..aggregate import BadRequest
+from ..sealing import Gate
 from ..storage import NotFound
 from . import spec, stats
 from .service import Conflict, code_sha256
@@ -36,6 +37,10 @@ MAX_CLAIMS = 10
 MAX_BYTES = 8_192
 PER_HOUR = 30
 TIMEOUT_SECONDS = 30
+# what a record still says when a source of it may not be read; nothing here was computed from the data
+WITHHELD_KEEPS = ("id", "parent_id", "intent", "engine", "model", "schema", "created", "action", "reviewer", "limits",
+                  "saved_protocol_id")
+DERIVED = ("evidence_ids", "claims", "diff", "change", "reason", "input_sha256")
 
 SCHEMA = """
 CREATE TABLE IF NOT EXISTS lab_drafts (id TEXT PRIMARY KEY, parent_id TEXT, created REAL, data TEXT, saved TEXT);
@@ -128,14 +133,13 @@ def render(claims: list, allowed: dict) -> list:
         shown = "%.4g sampai %.4g" % tuple(value) if claim["field"] == "ci" else "%.6g" % value
         out.append({"evidence_id": item["id"], "text": "%s: %s (data pengembangan, mutu %s)"
                     % (NAMES[claim["kind"]], shown, item["quality"])})
-        out[-1]["text"] = _marked(out[-1]["text"])
+        out[-1]["text"] = _marked(out[-1]["text"], claim["kind"])
     return out
 
 
-def _marked(text: str) -> str:
+def _marked(text: str, kind: str) -> str:
     """A sentence about an interval or a p says what it may be used for."""
-    if stats.CALIBRATED or text.endswith(UNCALIBRATED) \
-            or not text.startswith((NAMES["ci"] + ":", NAMES["p_adj"] + ":")):
+    if stats.CALIBRATED or text.endswith(UNCALIBRATED) or kind not in ("ci", "p_adj"):
         return text
     return text + UNCALIBRATED
 
@@ -318,24 +322,49 @@ class Assistant:
             db.execute("UPDATE lab_drafts SET saved=?, data=? WHERE id=?", (child["id"], json.dumps(record), draft_id))
         return child
 
+    def _source(self, evidence_id: str, gate):
+        """The kind of one stored evidence row when its source may be read today; None when it may not or when that
+        cannot be shown. Independent of the engine that made it."""
+        try:
+            with self.store._db() as db:
+                row = db.execute("SELECT data FROM lab_evidence WHERE id=?", (evidence_id,)).fetchone()
+            row = json.loads(row[0])
+            attempt_ = self.lab.ledger.attempt(row["source_id"])
+            protocol = self.lab.ledger.protocol(attempt_["protocol_id"])
+            seen = attempt_["effective_range"]
+            if attempt_["status"] != "succeeded" or row["protocol_id"] != protocol["id"] \
+                    or seen["start"] is None or seen["end"] is None \
+                    or gate.sealed(protocol["frozen"]["plan"]["symbol"], seen["start"], seen["end"]):
+                return None
+            return row["kind"]
+        except Exception:  # fail closed
+            return None
+
     def log(self) -> list:
-        """The records; their numbers are dropped when the parent's evidence can no longer be read (newer seal), and
-        a stored p is only repeated while it is still the current one: it depends on the rest of the family."""
+        """The records. Every source a record quotes is authorised now, whatever engine computed it; if one is sealed
+        or cannot be checked, nothing computed from the data is returned. A stored p is only repeated while it is
+        still the current one: it depends on the rest of the family."""
         with self.store._db() as db:
             records = [json.loads(r[0]) for r in db.execute("SELECT data FROM lab_drafts ORDER BY created DESC LIMIT 200")]
-        readable = {}
+        gate, current, out = Gate(self.store), {}, []
         for record in records:
-            parent = record["parent_id"]
-            if parent not in readable:
-                try:
-                    readable[parent] = {row["id"] for row in self.catalog(parent)}
-                except Exception:  # fail closed
-                    readable[parent] = None
-            if readable[parent] is None:
-                for key in ("claims", "diff", "change"):
-                    record.pop(key, None)
-            elif "claims" in record:
-                record["claims"] = [dict(c, text=_marked(c["text"])) for c in record["claims"]
-                                    if c["evidence_id"] in readable[parent]
-                                    or not c["text"].startswith(NAMES["p_adj"] + ":")]
-        return records
+            if not any(key in record for key in DERIVED):  # a reservation that never got an answer
+                out.append(record)
+                continue
+            claims = record.get("claims", [])
+            ids = list(record.get("evidence_ids") or []) + [c["evidence_id"] for c in claims]
+            kinds = {e: self._source(e, gate) for e in set(ids)}
+            if not kinds or None in kinds.values():
+                out.append(dict({k: record[k] for k in WITHHELD_KEEPS if k in record}, withheld=True))
+                continue
+            if "claims" in record:
+                parent = record["parent_id"]
+                if parent not in current and any(kinds[c["evidence_id"]] == "p_adj" for c in claims):
+                    try:
+                        current[parent] = {row["id"] for row in self.catalog(parent)}
+                    except Exception:  # fail closed
+                        current[parent] = set()
+                record["claims"] = [dict(c, text=_marked(c["text"], kinds[c["evidence_id"]])) for c in claims
+                                    if kinds[c["evidence_id"]] != "p_adj" or c["evidence_id"] in current[parent]]
+            out.append(record)
+        return out

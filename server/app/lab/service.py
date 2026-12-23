@@ -342,6 +342,9 @@ class Lab:
             criteria["block_days"], criteria["min_fills"],
             primary["degenerate"] if current else
             ["dihitung dengan metode inferensi lama; migrasikan protokol lalu jalankan ulang"])
+        if primary.get("excluded_days"):
+            found["verdict"]["reasons"].append("%d hari di rentang < %d hari tidak masuk estimasi dan CI"
+                                               % (primary["excluded_days"], primary["batch_days"]))
         found["p_adj"], found["comparisons"] = adjusted, len(digests)
         found["inference"] = stats.inference()
         return {"attempt": attempt, "evidence": found, "folds": folds, "seconds": result["seconds"],

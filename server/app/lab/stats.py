@@ -16,10 +16,11 @@ MASK = (1 << 64) - 1
 ALPHA = 0.05
 BLOCK_DAYS_PER_FOLD = 20  # a fold needs this many primary block lengths of days
 # fixed before the data is seen (docs/quant-lab/kalibrasi-praregistrasi.md); never tuned from a series
-METHOD = "batch-t-v1"
+METHOD = "batch-t-v2"  # batches per domain (kalibrasi-praregistrasi-v2.md)
 BATCH_DAYS = 20
 MIN_BATCHES_PER_FOLD = 4
 MIN_SHUFFLED_SHARE = 0.5
+MIN_BATCHED_SHARE = 0.5
 MAX_AUTOCORRELATION = 0.6
 # No candidate met the pre-registered null calibration (docs/quant-lab/kalibrasi.md), so intervals and p values are
 # descriptive and no result is ever promoted to "review". Only a new calibration may turn this on.
@@ -142,18 +143,25 @@ def _beta_fraction(a, b, x) -> float:
     return out
 
 
+FAR = 1e100  # beyond this |t| the square is near or past the end of the floats
+
+
 def t_tail(t: float, df: int) -> float:
     """P(T >= t) of Student's t with `df` degrees of freedom."""
     if math.isnan(t):
         return t
+    if abs(t) > FAR:  # t * t would overflow: take the logarithm of x = df / t^2 without forming the square
+        x = df / abs(t) / abs(t)
+        log_x = math.log(df) - 2 * math.log(abs(t))
+        front = math.exp(math.lgamma((df + 1) / 2.0) - math.lgamma(df / 2.0) - math.lgamma(0.5) + df / 2.0 * log_x)
+        half = front * _beta_fraction(df / 2.0, 0.5, x) / (df / 2.0) / 2
+        return half if t > 0 else 1 - half
     square = t * t
     x = df / (df + square)
     # 1 - x, computed directly: near t = 0 the subtraction rounds to 0 and its logarithm does not exist
-    y = square / (df + square) if math.isfinite(square) else 1.0
+    y = square / (df + square)
     if y == 0:
         return 0.5
-    if x == 0:
-        return 0.0 if t > 0 else 1.0
     a, b = df / 2.0, 0.5
     # each logarithm from whichever of x and y is small: the other one may have rounded to 1
     log_x, log_y = (math.log(x), math.log1p(-x)) if x < 0.5 else (math.log1p(-y), math.log(y))
@@ -177,7 +185,8 @@ def t_quantile(q: float, df: int) -> float:
 
 
 def batches(folds, batch: int) -> list:
-    """Lengths of the consecutive batches: each fold is cut into floor(n / batch) nearly equal parts (at least one)."""
+    """Lengths of the consecutive batches of the retired method batch-t-v1 (one stretch per fold, at least one batch).
+    Only `calibrate_inference.py` still uses it, for its block bootstrap candidates."""
     out = []
     for days in folds:
         count = max(1, days // batch)
@@ -185,38 +194,64 @@ def batches(folds, batch: int) -> list:
     return out
 
 
-def degeneracy(values, domains, folds, block) -> list:
+def stretches(domains, folds, batch: int) -> list:
+    """(first day, days) of what one domain and one fold share and is long enough for a batch: the days an inference
+    reads. Nothing is joined across a gap or a fold."""
+    edges = sorted({0, *np.cumsum(domains).tolist(), *np.cumsum(folds).tolist()})
+    return [(first, last - first) for first, last in zip(edges, edges[1:]) if last - first >= batch]
+
+
+def batch_spans(domains, folds, batch: int) -> list:
+    """(first day, days) of every batch: a stretch of n days gives floor(n / batch) nearly equal parts, each at least
+    `batch` long; a shorter stretch gives none."""
+    out = []
+    for first, days in stretches(domains, folds, batch):
+        count = days // batch
+        for i in range(count):
+            size = days // count + (i < days % count)
+            out.append((first, size))
+            first += size
+    return out
+
+
+def degeneracy(values, domains, folds, block, spans, read) -> list:
     """Why these days cannot carry an inference, or []. Audit finding E: many one-day stretches, or a series whose
     batches all agree, look certain only because nothing in them can vary."""
-    reasons = []
+    reasons, start = [], 0
     for days in folds:
-        if days // BATCH_DAYS < MIN_BATCHES_PER_FOLD:
+        if sum(start <= first < start + days for first, _ in spans) < MIN_BATCHES_PER_FOLD:
             reasons.append("blok efektif per fold < %d" % MIN_BATCHES_PER_FOLD)
             break
-    shuffled = sum(n for n in domains if n >= block)
-    if shuffled < MIN_SHUFFLED_SHARE * len(values):
+        start += days
+    if sum(size for _, size in spans) < MIN_BATCHED_SHARE * len(values):
+        reasons.append("kurang dari %d%% hari berada di rentang yang cukup panjang untuk batch" % (100 * MIN_BATCHED_SHARE))
+    if sum(n for n in domains if n >= block) < MIN_SHUFFLED_SHARE * len(values):
         reasons.append("kurang dari %d%% hari berada di rentang yang bisa diacak" % (100 * MIN_SHUFFLED_SHARE))
-    if autocorrelation(values, domains) > MAX_AUTOCORRELATION:
+    if read and autocorrelation(np.concatenate([values[first:first + days] for first, days in read]),
+                                [days for _, days in read]) > MAX_AUTOCORRELATION:
         reasons.append("autokorelasi harian > %.1f, di luar rentang kalibrasi" % MAX_AUTOCORRELATION)
     return reasons
 
 
-def batch_t(values, folds, delta, batch=None) -> dict:
-    """Studentized batch means (audit finding D, calibrated in docs/quant-lab/kalibrasi.md): the variance of the
-    mean comes from the sums of consecutive batches of days, tested against Student's t with batches - 1 df."""
+def batch_t(values, spans) -> dict:
+    """Studentized batch means (audit finding D): the variance of the mean comes from the sums of the batches, tested
+    against Student's t with batches - 1 df. Estimate and spread use the same days, those inside a batch, each day
+    with the same weight; with no batch at all the estimate is the plain mean of every day."""
     values = np.asarray(values, dtype=np.float64)
-    n = len(values)
-    sizes = np.array(batches(folds, batch or BATCH_DAYS))
-    mean = float(values.sum() / n)
-    q = len(sizes)
+    if not spans:
+        return {"estimate": float(values.sum() / len(values)), "se": 0.0, "df": 0, "excluded_days": len(values)}
+    sizes = np.array([size for _, size in spans])
+    kept = np.concatenate([values[first:first + size] for first, size in spans])
+    n, q = len(kept), len(sizes)
+    mean = float(kept.sum() / n)
+    out = {"estimate": mean, "se": 0.0, "df": q - 1, "excluded_days": len(values) - n}
     if q < 2:
-        return {"estimate": mean, "se": 0.0, "df": 0}
-    sums = np.add.reduceat(values, np.r_[0, np.cumsum(sizes)[:-1]])
+        return out
+    sums = np.add.reduceat(kept, np.r_[0, np.cumsum(sizes)[:-1]])
     spread = sums - sizes * mean
     se = math.sqrt(q / (q - 1) * float(spread @ spread)) / n
-    if se <= 1e-12 * max(1.0, float(np.abs(values).max())):
-        se = 0.0
-    return {"estimate": mean, "se": se, "df": q - 1}
+    out["se"] = se if se > 1e-12 * max(1.0, float(np.abs(kept).max())) else 0.0
+    return out
 
 
 def estimate(values, domains, delta, block, replicates, seed, backend=None, folds=None, batch=None) -> dict:
@@ -228,12 +263,14 @@ def estimate(values, domains, delta, block, replicates, seed, backend=None, fold
     folds = [int(f) for f in folds] if folds is not None else [len(values)]
     if not len(values) or min(domains, default=0) < 1 or sum(domains) != len(values) or sum(folds) != len(values):
         raise ValueError("Argumen inferensi tidak valid.")
-    found = batch_t(values, folds, delta, batch)
-    reasons = degeneracy(values, domains, folds, block)
+    spans = batch_spans(domains, folds, batch or BATCH_DAYS)
+    found = batch_t(values, spans)
+    reasons = degeneracy(values, domains, folds, block, spans, stretches(domains, folds, batch or BATCH_DAYS))
     if not found["se"]:
         reasons.append("tidak ada variasi antar blok")
     out = {"n": len(values), "estimate": found["estimate"], "ci_low": None, "ci_high": None, "p": 1.0,
-           "method": METHOD, "batch_days": batch or BATCH_DAYS, "df": found["df"], "degenerate": reasons, "block": block,
+           "method": METHOD, "batch_days": batch or BATCH_DAYS, "df": found["df"],
+           "excluded_days": found["excluded_days"], "degenerate": reasons, "block": block,
            "replicates": replicates, "seed": seed}
     if not reasons:
         half = t_quantile(0.025, found["df"]) * found["se"]

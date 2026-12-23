@@ -144,6 +144,7 @@ def test_parent_and_migrated_child_are_both_authorised(client, dirs, monkeypatch
     monkeypatch.setattr(assistant, "code_sha256", lambda: newer)
     child = ok(client.post("/api/lab/protocols/%s/migrate" % protocol["id"]))
     migrated = attempt(client, child)["attempt"]["id"]
+    plant(dirs, migrated, strong)
     mine = make_draft(client, child, [r for r in catalog_of(client, child) if r["source_id"] == migrated])
     assert entry(client, out["id"])["claims"] and entry(client, mine["id"])["claims"]
     end = seen(client, done)["end"]

@@ -227,6 +227,9 @@ class Studies:
             for row in evidence:
                 if "p_raw" in row:
                     row["p_adj"] = stats.holm([row["p_raw"]] + others)[0]
+        # older studies kept this: wrong for an analytic p, and its comparison count was that of the day
+        if "warnings" in result:
+            result["warnings"] = [w for w in result["warnings"] if not w.startswith("Resolusi 1/(R+1)")]
         result["inference"] = stats.inference()
         if result["inference"] == "descriptive":
             if DESCRIPTIVE not in result.setdefault("warnings", []):

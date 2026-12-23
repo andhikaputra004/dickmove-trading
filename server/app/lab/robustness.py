@@ -69,7 +69,6 @@ def resample(data: dict, capital: float, delta: float, block, replicates: int, s
     values = data["values"]
     out = kernels.path_stats(values, data["domains"], data["fold_days"], block, replicates, seed, capital, backend)
     daily = 10_000.0 * (values[:, 1] - values[:, 0]) / capital
-    estimate = float(daily.sum() / len(daily))
     # the attempt's own estimator: interval and p do not depend on the resampling length (that only moves the paths)
     found = stats.estimate(daily, data["domains"], delta, block, replicates, seed, backend, data["fold_days"])
     folds = []
@@ -84,7 +83,7 @@ def resample(data: dict, capital: float, delta: float, block, replicates: int, s
                          "underwater_days": {"q50": float(np.percentile(under, 50)),
                                              "q95": float(np.percentile(under, 95))}}
         folds.append({"fold": fold, "days": length, "arms": arms})
-    return {"delta_bp": {"estimate": estimate, "ci": [found["ci_low"], found["ci_high"]]},
+    return {"delta_bp": {"estimate": found["estimate"], "ci": [found["ci_low"], found["ci_high"]]},
             "p": found["p"], "degenerate": found["degenerate"], "folds": folds}
 
 
@@ -203,9 +202,7 @@ def study(markets, job, progress) -> dict:
     primary = results[str(block)]["base"]
     again = resample(base, capital, criteria["delta_bp"], block, replicates, seed + 1,
                      criteria["max_drawdown_percent"])
-    warnings = []
-    if 1 / (replicates + 1) > stats.ALPHA / (len(others) + 1):
-        warnings.append("Resolusi 1/(R+1) terlalu kasar untuk Holm atas %d pembanding: inkonklusif." % (len(others) + 1))
+    warnings = []  # none about 1/(R+1): the p is the analytic batch t, not a count of resamples
     if base["gaps"]:
         warnings.append("%d hari memuat gap data; blok tidak menyeberanginya." % base["gaps"])
     if len(daily) / block < 20:
