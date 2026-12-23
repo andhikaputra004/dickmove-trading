@@ -1,0 +1,116 @@
+"""HTTP routes of the Quant Lab. DICKMOVE_LAB=0 switches all of them off."""
+import csv
+import io
+import json
+import os
+from typing import Optional
+
+from fastapi import HTTPException
+from fastapi.responses import Response
+from pydantic import BaseModel, Field, ValidationError
+
+from ..control import NO_CONTROL
+from ..storage import NotFound
+from .service import Conflict, Lab
+
+ENV = "DICKMOVE_LAB"
+EVENT_COLUMNS = ("fold", "arm", "setup_id", "seq", "type", "observed_at", "available_at", "decision_at", "htf_end",
+                 "reason", "order_id", "trade_id", "direction", "level", "wick", "htf_high", "htf_low", "pivot_price",
+                 "pivot_at", "stop", "price", "pnl")
+DAILY_COLUMNS = ("fold", "arm", "cost_case", "session_date", "equity_close", "net_delta", "costs", "exposure", "quality")
+
+
+def enabled() -> bool:
+    return os.environ.get(ENV, "1") != "0"
+
+
+class RunRequest(BaseModel):
+    protocol_id: str
+    idempotency_key: str = Field(min_length=1, max_length=80)
+
+
+class AttemptRequest(BaseModel):
+    idempotency_key: str = Field(min_length=1, max_length=80)
+
+
+def _table(rows, columns) -> str:
+    out = io.StringIO()
+    writer = csv.DictWriter(out, columns, extrasaction="ignore")
+    writer.writeheader()
+    writer.writerows(rows)
+    return out.getvalue()
+
+
+def register(app, store, guard):
+    """Add the routes; returns the runner of the "lab" background job."""
+    lab = Lab(store, guard)
+
+    def call(function, *args, **kwargs):
+        if not enabled():
+            raise NotFound("Quant Lab dimatikan (%s=0)." % ENV)
+        try:
+            return function(*args, **kwargs)
+        except Conflict as error:
+            raise HTTPException(409, str(error))
+        except ValidationError as error:
+            raise HTTPException(422, "; ".join("%s: %s" % (".".join(map(str, e["loc"])), e["msg"])
+                                               for e in error.errors()))
+
+    def download(text, media, name):
+        return Response(text, media_type=media, headers={"Content-Disposition": 'attachment; filename="%s"' % name})
+
+    @app.get("/api/lab/protocols")
+    def protocols():
+        return call(lambda: [dict(p, attempts=lab.ledger.attempts([p["id"]])) for p in lab.ledger.protocols()])
+
+    @app.post("/api/lab/protocols")
+    def create(draft: dict):
+        return call(lab.create, draft)
+
+    @app.put("/api/lab/protocols/{protocol_id}")
+    def update(protocol_id: str, draft: dict):
+        return call(lab.update, protocol_id, draft)
+
+    @app.post("/api/lab/protocols/{protocol_id}/duplicate")
+    def duplicate(protocol_id: str):
+        return call(lab.duplicate, protocol_id)
+
+    @app.get("/api/lab/protocols/{protocol_id}/preview")
+    def preview(protocol_id: str):
+        return call(lab.preview, protocol_id)
+
+    @app.post("/api/lab/protocols/{protocol_id}/freeze")
+    def freeze(protocol_id: str):
+        return call(lab.freeze, protocol_id)
+
+    @app.get("/api/lab/protocols/{protocol_id}/audit")
+    def audit(protocol_id: str):
+        return call(lambda: (lab.ledger.protocol(protocol_id), lab.ledger.audit_rows(protocol_id))[1])
+
+    @app.post("/api/lab/protocols/{protocol_id}/attempts")
+    def attempt(protocol_id: str, request: AttemptRequest):
+        return call(lab.run, protocol_id, request.idempotency_key, NO_CONTROL)
+
+    @app.get("/api/lab/attempts/{attempt_id}")
+    def view(attempt_id: str):
+        return call(lab.view, attempt_id)
+
+    @app.get("/api/lab/attempts/{attempt_id}/events")
+    def events(attempt_id: str, as_of_ms: Optional[int] = None, fold: Optional[int] = None,
+               arm: Optional[str] = None, reason: Optional[str] = None):
+        return call(lab.events, attempt_id, as_of_ms, fold, arm, reason)
+
+    @app.get("/api/lab/attempts/{attempt_id}/manifest.json")
+    def manifest(attempt_id: str):
+        body = call(lab.manifest, attempt_id)
+        return download(json.dumps(body, indent=1, allow_nan=False), "application/json", "lab-%s.json" % attempt_id)
+
+    @app.get("/api/lab/attempts/{attempt_id}/events.csv")
+    def events_csv(attempt_id: str):
+        return download(_table(call(lab.events, attempt_id), EVENT_COLUMNS), "text/csv", "events-%s.csv" % attempt_id)
+
+    @app.get("/api/lab/attempts/{attempt_id}/daily.csv")
+    def daily_csv(attempt_id: str):
+        return download(_table(call(lab.daily, attempt_id), DAILY_COLUMNS), "text/csv", "daily-%s.csv" % attempt_id)
+
+    return lambda request, ctl: call(lab.run, request.protocol_id, request.idempotency_key, ctl)

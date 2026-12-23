@@ -1,5 +1,6 @@
 """Local persistence: candles in Parquet, everything else in SQLite."""
 import json
+import re
 import sqlite3
 import threading
 import time
@@ -12,6 +13,7 @@ import pandas as pd
 
 from . import capture, rust_bridge
 from .aggregate import FIELDS, TIMEFRAMES, BadRequest, aggregate, check_day
+from .instruments import parse_pair
 
 SCHEMA = """
 CREATE TABLE IF NOT EXISTS datasets (id TEXT PRIMARY KEY, symbol TEXT, created REAL, info TEXT);
@@ -26,6 +28,7 @@ CREATE TABLE IF NOT EXISTS selection_studies (id TEXT PRIMARY KEY, created REAL,
 CREATE TABLE IF NOT EXISTS selection_audit (seq INTEGER PRIMARY KEY AUTOINCREMENT, study_id TEXT, ts REAL, action TEXT, detail TEXT);
 CREATE TABLE IF NOT EXISTS seals (study_id TEXT PRIMARY KEY, symbol TEXT, final_start INTEGER, final_end INTEGER, released INTEGER DEFAULT 0);
 CREATE UNIQUE INDEX IF NOT EXISTS seals_active ON seals (symbol) WHERE released = 0;
+CREATE TABLE IF NOT EXISTS lab_seals (protocol_id TEXT PRIMARY KEY, symbol TEXT, final_start INTEGER, final_end INTEGER);
 CREATE TABLE IF NOT EXISTS final_claims (study_id TEXT PRIMARY KEY, ts REAL);
 CREATE UNIQUE INDEX IF NOT EXISTS locks_key ON locks (strategy_sha256, dataset_sha256, IFNULL(start, -1), IFNULL("end", -1));
 """
@@ -34,6 +37,19 @@ CACHE_SIZE = 12
 
 class NotFound(LookupError):
     pass
+
+
+SYMBOL_ALIASES = {"GOLD": "XAUUSD", "SILVER": "XAGUSD"}
+
+
+def canonical_symbol(symbol) -> str:
+    """One name per market, so a re-import under a broker spelling (XAUUSD.m, XAUUSDm, GOLD) stays under the seal."""
+    text = str(symbol or "").upper()
+    head = re.split(r"[._#-]", text.replace("/", ""), maxsplit=1)[0]
+    if head in SYMBOL_ALIASES:
+        return SYMBOL_ALIASES[head]
+    pair = parse_pair(head[:6])
+    return head[:6] if pair else SYMBOL_ALIASES.get(head.rstrip("M"), text)
 
 
 class Store:
@@ -271,9 +287,13 @@ class Store:
         return True
 
     def seals(self, symbol: str) -> list:
+        """Every sealed period of the market, whatever name the dataset was imported under (selection and lab)."""
+        wanted = canonical_symbol(symbol)
         with self._db() as db:
-            return [{"study_id": r[0], "final_start": r[1], "final_end": r[2]} for r in db.execute(
-                "SELECT study_id, final_start, final_end FROM seals WHERE symbol=? AND released=0", (symbol,))]
+            rows = db.execute("SELECT study_id, symbol, final_start, final_end FROM seals WHERE released=0 UNION ALL "
+                              "SELECT 'lab:' || protocol_id, symbol, final_start, final_end FROM lab_seals").fetchall()
+        return [{"study_id": r[0], "final_start": r[2], "final_end": r[3]} for r in rows
+                if canonical_symbol(r[1]) == wanted]
 
     def release_seal(self, study_id: str):
         with self._db() as db:

@@ -22,6 +22,7 @@ from starlette.middleware.trustedhost import TrustedHostMiddleware
 
 from . import capture, decisions, diagnosis, entry_exit, experiments, export, findings, importer, portfolio_xray, replay_sl, scripts, selection, snapshot, validation
 from .jobs import JobManager
+from .lab import api as lab_api
 from .aggregate import TIMEFRAMES, BadRequest, check_day, to_candles, truncated
 from .backtest import DEFAULT_CONFIG, TEXT_CONFIG
 from .control import NO_CONTROL
@@ -251,7 +252,7 @@ class LockRequest(BaseModel):
 
 class JobRequest(BaseModel):
     kind: Literal["backtest", "walk-forward", "sweep", "cost-sensitivity", "multi-timeframe", "entry-variants", "experiment",
-                  "selection"]
+                  "selection", "lab"]
     request: dict
 
     @model_validator(mode="after")
@@ -259,7 +260,7 @@ class JobRequest(BaseModel):
         models = {"backtest": BacktestRequest, "walk-forward": WalkForwardRequest, "sweep": SweepRequest,
                   "cost-sensitivity": CostSensitivityRequest, "multi-timeframe": MultiTimeframeRequest,
                   "entry-variants": EntryVariantsRequest, "experiment": ExperimentRequest,
-                  "selection": StudyRunRequest}
+                  "selection": StudyRunRequest, "lab": lab_api.RunRequest}
         models[self.kind].model_validate(self.request)  # a malformed body is refused at once, not as a failed job
         return self
 
@@ -1202,10 +1203,12 @@ def create_app(data_dir, strategies_dir, indicators_dir, script_timeout: float =
         if snapshot.file_sha256(path) != locked["strategy_sha256"] or \
                 snapshot.file_sha256(store.candle_path(study["dataset_id"])) != locked["dataset_sha256"]:
             raise HTTPException(409, "Strategi atau dataset berubah sejak dikunci; klaim evaluasi tidak dipakai.")
+        period = study["final_period"]
+        # another seal (a lab holdout) may cover the period: refuse before the one-time claim is spent
+        guard(study["symbol"], period["start"], period["end"], "evaluasi final", unseal=study_id)
         if not store.claim_final(study_id):
             raise HTTPException(409, "Evaluasi final study ini sudah diklaim; hanya boleh sekali.")
         store.audit_add(study_id, "final_claimed", {"candidate": locked["candidate"]})
-        period = study["final_period"]
         final = {"candidate": locked["candidate"], "params": locked["params"], "start": period["start"], "end": period["end"]}
         try:
             request = BacktestRequest(dataset_id=study["dataset_id"], strategy=study["strategy"], timeframe=study["timeframe"],
@@ -1227,11 +1230,11 @@ def create_app(data_dir, strategies_dir, indicators_dir, script_timeout: float =
     runners.update({"backtest": do_backtest, "walk-forward": do_walk_forward, "sweep": do_sweep,
                     "cost-sensitivity": do_cost_sensitivity, "multi-timeframe": do_multi_timeframe,
                     "entry-variants": do_entry_variants, "experiment": do_experiment,
-                    "selection": do_selection_run})
+                    "selection": do_selection_run, "lab": lab_api.register(app, store, guard)})
     job_models = {"backtest": BacktestRequest, "walk-forward": WalkForwardRequest, "sweep": SweepRequest,
                   "cost-sensitivity": CostSensitivityRequest, "multi-timeframe": MultiTimeframeRequest,
                   "entry-variants": EntryVariantsRequest, "experiment": ExperimentRequest,
-                  "selection": StudyRunRequest}
+                  "selection": StudyRunRequest, "lab": lab_api.RunRequest}
 
     @app.post("/api/jobs", status_code=202)
     def create_job(request: JobRequest):
