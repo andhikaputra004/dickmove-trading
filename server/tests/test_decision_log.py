@@ -71,7 +71,7 @@ def test_every_bar_is_classified_and_signals_match_orders(engine):
     assert set(np.array(statuses(table))[~signal]) == {""}
     assert "" not in np.array(statuses(table))[signal]
     filled = table[np.array(statuses(table)) == "filled"]
-    assert [int(t) for t in filled["fill_time"]] == [t["entry_time"] for t in result["trades"]]
+    assert [int(t) for t in filled["outcome_time"]] == [t["entry_time"] for t in result["trades"]]
     assert [float(p) for p in filled["fill_price"]] == [t["entry_price"] for t in result["trades"]]
 
 
@@ -112,7 +112,7 @@ def test_stop_in_the_fill_minute_is_still_a_fill(engine):
     same_minute = [t for t in result["trades"] if t["entry_time"] == t["exit_time"]]
     assert same_minute
     table = rows(result)
-    filled = {int(t) for t in table["fill_time"][np.array(statuses(table)) == "filled"]}
+    filled = {int(t) for t in table["outcome_time"][np.array(statuses(table)) == "filled"]}
     assert {t["entry_time"] for t in same_minute} <= filled
 
 
@@ -150,3 +150,47 @@ def test_evidence_range_starts_at_the_oldest_candle_used(engine):
 def test_strategy_without_notes_produces_no_log(engine):
     result = run(make_base(5000), True, on_bar=lambda ctx: None)
     assert result["decision_log"] is None
+
+
+REJECTIONS = {
+    "breached_sl": ({"slippage": -50.0}, {}),
+    "zero_size": ({"capital": 1.0, "risk_percent": 0.001}, {}),
+    "insolvent": ({"capital": 100.0, "commission": 1000000.0}, {}),
+    "insufficient_margin": ({"lots": 1000.0, "leverage": 1.0}, {}),
+    "filled": ({}, {"atr_stop": 0.05}),
+}
+
+
+@pytest.mark.parametrize("status", list(REJECTIONS))
+def test_every_outcome_is_recorded_alike_by_both_engines(monkeypatch, status):
+    if not rust_bridge.is_available():
+        pytest.skip("native engine not built")
+    config, params = REJECTIONS[status]
+    base = make_base()
+    tables = {}
+    for mode in ("0", "1"):
+        monkeypatch.setenv(rust_bridge.GLOBAL_ENV, mode)
+        tables[mode] = rows(run(base, True, config, params))
+    assert status in statuses(tables["0"])
+    assert tables["0"].tobytes() == tables["1"].tobytes()
+    decided = tables["0"][(tables["0"]["status"] != 0)]
+    assert (decided["outcome_time"] >= decided["observed"]).all()
+
+
+def test_neutral_short_disabled_and_close_reasons(engine):
+    base = make_base()
+    assert "close_requested" in codes(rows(run(base, True)))
+    assert "short_disabled" in codes(rows(run(base, True, params={"allow_short": False})))
+    flat = make_base(step=0.0)
+    for field in ("open", "high", "low", "close"):
+        flat[field][:] = 2000.0
+    assert "trend_neutral" in codes(rows(run(flat, True)))
+
+
+def test_an_old_native_module_falls_back_or_fails_closed(monkeypatch):
+    monkeypatch.setattr(rust_bridge, "get_native", lambda name=None: object() if name == "backtest" else None)
+    monkeypatch.setenv(rust_bridge.GLOBAL_ENV, "auto")
+    assert run(make_base(5000), True)["decision_log"]["rows"]
+    monkeypatch.setenv(rust_bridge.GLOBAL_ENV, "1")
+    with pytest.raises(rust_bridge.RustEngineUnavailable):
+        run(make_base(5000), True)

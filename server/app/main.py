@@ -14,13 +14,13 @@ from typing import Any, List, Literal, Optional
 from urllib.parse import urlsplit
 
 import numpy as np
-from fastapi import FastAPI, File, Form, HTTPException, UploadFile
+from fastapi import FastAPI, File, Form, HTTPException, Query, UploadFile
 from fastapi.responses import JSONResponse, Response
 from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel, Field, field_validator, model_validator
 from starlette.middleware.trustedhost import TrustedHostMiddleware
 
-from . import capture, diagnosis, entry_exit, experiments, export, findings, importer, portfolio_xray, replay_sl, scripts, selection, snapshot, validation
+from . import capture, decisions, diagnosis, entry_exit, experiments, export, findings, importer, portfolio_xray, replay_sl, scripts, selection, snapshot, validation
 from .jobs import JobManager
 from .aggregate import TIMEFRAMES, BadRequest, check_day, to_candles, truncated
 from .backtest import DEFAULT_CONFIG, TEXT_CONFIG
@@ -91,6 +91,7 @@ class BacktestRequest(BaseModel):
     research_mode: Literal["explore", "strict", "locked"] = "explore"  # strict: study_id needed; locked: run once
     study_id: Optional[str] = Field(None, min_length=1, max_length=64, pattern=r"^[A-Za-z0-9._-]+$")
     overlay: Optional[dict] = None  # experiments only: {"dimension", "values"} entries to block (see overlay.py)
+    decision_log: bool = False
 
 
 class CostSensitivityRequest(BaseModel):
@@ -459,13 +460,27 @@ def create_app(data_dir, strategies_dir, indicators_dir, script_timeout: float =
     def backtest(request: BacktestRequest):
         return do_backtest(request, NO_CONTROL)
 
+    def check_decision_log(request):
+        if not decisions.enabled():
+            raise HTTPException(422, "Catatan keputusan dimatikan (DICKMOVE_DECISION_LOG=0).")
+        if request.strategy != decisions.STRATEGY:
+            raise HTTPException(422, "Catatan keputusan hanya tersedia untuk strategi %s." % decisions.STRATEGY)
+        if request.research_mode != "explore" or request.study_id or request.part or request.overlay:
+            raise HTTPException(422, "Catatan keputusan hanya untuk backtest tunggal mode explore, "
+                                     "tanpa study, pembagian train/test, atau overlay.")
+
     def run_backtest(request, path, ctl=NO_CONTROL, unseal=None):
+        if request.decision_log:
+            check_decision_log(request)
         store.candles(request.dataset_id, request.timeframe, request.day_tz, request.day_hour)  # validates
         shot = snapshot.build(request, path, store.candle_path(request.dataset_id))
         if request.research_mode == "locked" and store.is_locked(snapshot.lock_key(shot)):
             raise HTTPException(409, "Mode locked: kombinasi strategi, dataset dan rentang ini sudah pernah dijalankan.")
         ctl.check()
-        result = scripts.execute(job("backtest", path, request, unseal), script_timeout, ctl.event)
+        task = job("backtest", path, request, unseal)
+        if request.decision_log:
+            task["max_rows"] = decisions.MAX_ROWS
+        result = scripts.execute(task, script_timeout, ctl.event)
         ctl.check()  # a cancelled run is never stored
         symbol = store.dataset(request.dataset_id)["symbol"]
         guard(symbol, request.start, request.end, "backtest (dicek ulang sebelum disimpan)", unseal)  # a study may have appeared meanwhile
@@ -475,7 +490,11 @@ def create_app(data_dir, strategies_dir, indicators_dir, script_timeout: float =
         for key in ("params", "config", "start", "end", "metrics"):
             summary[key] = result[key]
         summary["higher_timeframes"] = result.get("higher_timeframes") or []
-        run_id = store.add_run(dict(summary, snapshot=shot), result)
+        log = result.pop("decision_log", None)
+        if log:
+            guard(symbol, log["evidence_from"], log["evidence_to"], "catatan keputusan")
+            summary["decision_log"] = {"rows": log["rows"]}
+        run_id = store.add_run(dict(summary, snapshot=shot), result, log)
         if request.research_mode == "locked" and not store.claim_lock(snapshot.lock_key(shot), run_id):
             store.delete_run(run_id)  # lost a race with an identical locked run
             raise HTTPException(409, "Mode locked: kombinasi strategi, dataset dan rentang ini sudah pernah dijalankan.")
@@ -1239,6 +1258,29 @@ def create_app(data_dir, strategies_dir, indicators_dir, script_timeout: float =
     @app.get("/api/backtests")
     def backtests():
         return store.runs()
+
+    def decision_rows(run_id, as_of_ms):
+        if not decisions.enabled():
+            raise NotFound("Catatan keputusan dimatikan (DICKMOVE_DECISION_LOG=0).")
+        run = guard_run(store.run(run_id), "catatan keputusan")
+        stored = store.decision_log(run_id)
+        if not stored or stored[0]["version"] != decisions.VERSION:
+            raise HTTPException(409, "Catatan keputusan tidak tersedia untuk run ini.")
+        meta, data = stored
+        symbol = run.get("symbol") or store.dataset(run["dataset_id"])["symbol"]
+        guard(symbol, meta["evidence_from"], meta["evidence_to"], "catatan keputusan")
+        return run, decisions.view(decisions.decode(data), as_of_ms)
+
+    @app.get("/api/runs/{run_id}/decisions")
+    def decision_list(run_id: str, after: int = -1, limit: int = Query(200, ge=1, le=500),
+                      code: Optional[Literal[decisions.CODES[1:]]] = None,
+                      side: Optional[Literal["long", "short"]] = None, as_of_ms: Optional[int] = None):
+        run, rows = decision_rows(run_id, as_of_ms)
+        return decisions.page(rows, run["trades"], after, limit, code, side)
+
+    @app.get("/api/runs/{run_id}/decisions/summary")
+    def decision_summary(run_id: str, as_of_ms: Optional[int] = None):
+        return decisions.summary(decision_rows(run_id, as_of_ms)[1])
 
     @app.get("/api/backtests/{run_id}")
     def backtest_run(run_id: str):

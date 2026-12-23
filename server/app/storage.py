@@ -17,6 +17,7 @@ SCHEMA = """
 CREATE TABLE IF NOT EXISTS datasets (id TEXT PRIMARY KEY, symbol TEXT, created REAL, info TEXT);
 CREATE TABLE IF NOT EXISTS drawings (symbol TEXT PRIMARY KEY, items TEXT);
 CREATE TABLE IF NOT EXISTS runs (id TEXT PRIMARY KEY, created REAL, summary TEXT, result TEXT);
+CREATE TABLE IF NOT EXISTS decision_logs (run_id TEXT PRIMARY KEY, meta TEXT, data TEXT);
 CREATE TABLE IF NOT EXISTS jobs (id TEXT PRIMARY KEY, created REAL, data TEXT);
 CREATE TABLE IF NOT EXISTS experiments (id TEXT PRIMARY KEY, created REAL, data TEXT);
 CREATE TABLE IF NOT EXISTS trials (study_id TEXT, trial_key TEXT, run_id TEXT, PRIMARY KEY (study_id, trial_key));
@@ -134,13 +135,21 @@ class Store:
 
     # backtest runs
 
-    def add_run(self, summary: dict, result: dict) -> str:
+    def add_run(self, summary: dict, result: dict, log: dict = None) -> str:
         run_id = uuid.uuid4().hex[:12]
         summary = dict(summary, id=run_id, created=int(time.time() * 1000))
         with self._db() as db:
             db.execute("INSERT INTO runs VALUES (?,?,?,?)",
                        (run_id, time.time(), json.dumps(summary), json.dumps(result)))
+            if log:
+                meta = {key: value for key, value in log.items() if key != "data"}
+                db.execute("INSERT INTO decision_logs VALUES (?,?,?)", (run_id, json.dumps(meta), log["data"]))
         return run_id
+
+    def decision_log(self, run_id: str):
+        with self._db() as db:
+            row = db.execute("SELECT meta, data FROM decision_logs WHERE run_id=?", (run_id,)).fetchone()
+        return (json.loads(row[0]), row[1]) if row else None
 
     def runs(self) -> list:
         with self._db() as db:
@@ -203,6 +212,7 @@ class Store:
         self.run(run_id)
         with self._db() as db:  # trials and locks stay: deleting a run must not hide what was tried
             db.execute("DELETE FROM runs WHERE id=?", (run_id,))
+            db.execute("DELETE FROM decision_logs WHERE run_id=?", (run_id,))
 
     # experiments (every attempt is kept, failed and refused ones too)
 

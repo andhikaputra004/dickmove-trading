@@ -91,6 +91,9 @@ def perform(job, cache=None):
             low, high = (low, cut) if job["part"] == "train" else (cut, high)
         if low >= high:
             raise ValueError("Tidak ada candle pada rentang yang dipilih.")
+        if job.get("decision_log") and high - low > job["max_rows"]:
+            raise ValueError("Catatan keputusan dibatasi %d candle; rentang ini %d candle. Persempit rentang."
+                             % (job["max_rows"], high - low))
         bars = {key: value[low:high] for key, value in full.items()}
         stop = int(full["first"][high]) if high < len(times) else len(base["time"])
         sliced = {field: base[field][:stop] for field in FIELDS}
@@ -98,7 +101,7 @@ def perform(job, cache=None):
         if job.get("overlay"):
             on_bar = wrap(on_bar, job["overlay"], day)
         result = run_backtest(sliced, bars, on_bar, params, job["config"],
-                              job.get("symbol", ""), timeframe, day)
+                              job.get("symbol", ""), timeframe, day, decision_log=job.get("decision_log", False))
         result.update(params=params, start=int(bars["time"][0]), end=int(bars["time"][-1]), candles=high - low,
                       last=int(sliced["time"][-1]), part=job.get("part"),
                       requested_end=requested_end, effective_end=int(base["time"][-1]))
