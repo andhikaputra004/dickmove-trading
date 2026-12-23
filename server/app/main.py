@@ -1173,7 +1173,7 @@ def create_app(data_dir, strategies_dir, indicators_dir, script_timeout: float =
                 fold[part + "_start_time"] = int(times[low + fold[part + "_start"]])
                 fold[part + "_end_time"] = int(times[low + fold[part + "_end"] - 1])
         symbol = info["symbol"]
-        touched = [run["id"] for run in store.runs() if run.get("symbol") == symbol and selection.intersects(
+        touched = [run["id"] for run in store.runs() if gate.symbol_or_none(run) == symbol and selection.intersects(
             run.get("start"), run.get("end"), final_start, end)]
         study = {"id": uuid.uuid4().hex[:12], "created": saved_at, "status": "created", "name": request.name,
                  "version": selection.VERSION, "symbol": symbol, "dataset_id": request.dataset_id,

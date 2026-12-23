@@ -16,7 +16,7 @@ from fastapi import HTTPException
 
 from ..aggregate import BadRequest
 from ..storage import NotFound
-from . import spec
+from . import spec, stats
 from .service import Conflict, code_sha256
 from .studies import evidence_id
 
@@ -28,6 +28,9 @@ ABSTAIN_REASONS = ("no_evidence", "insufficient_evidence", "contradictory_eviden
 FIELDS = {"sample_size": "n", "delta_bp": "value", "ci": "ci", "p_adj": "value", "fills_control": "value",
           "fills_bos": "value"}
 WAIT_RANGE = (1, 8)
+NAMES = {"sample_size": "Jumlah hari uji berpasangan", "delta_bp": "Selisih BOS − kontrol (bp/hari)",
+         "ci": "CI 95% selisih (bp/hari)", "p_adj": "p Holm", "fills_control": "Fill kontrol", "fills_bos": "Fill BOS"}
+UNCALIBRATED = " — CI/p deskriptif, belum terkalibrasi"
 MIN_DAYS = 20  # aggregates over fewer days are not offered as support
 MAX_CLAIMS = 10
 MAX_BYTES = 8_192
@@ -118,17 +121,23 @@ def validate(text: str, parent: dict, allowed: dict, intent: str = None) -> dict
 
 
 def render(claims: list, allowed: dict) -> list:
-    names = {"sample_size": "Jumlah hari uji berpasangan", "delta_bp": "Selisih BOS − kontrol (bp/hari)",
-             "ci": "CI 95% selisih (bp/hari)", "p_adj": "p Holm", "fills_control": "Fill kontrol",
-             "fills_bos": "Fill BOS"}
     out = []
     for claim in claims:
         item = allowed[claim["evidence_id"]]
         value = item[claim["field"]]
         shown = "%.4g sampai %.4g" % tuple(value) if claim["field"] == "ci" else "%.6g" % value
         out.append({"evidence_id": item["id"], "text": "%s: %s (data pengembangan, mutu %s)"
-                    % (names[claim["kind"]], shown, item["quality"])})
+                    % (NAMES[claim["kind"]], shown, item["quality"])})
+        out[-1]["text"] = _marked(out[-1]["text"])
     return out
+
+
+def _marked(text: str) -> str:
+    """A sentence about an interval or a p says what it may be used for."""
+    if stats.CALIBRATED or text.endswith(UNCALIBRATED) \
+            or not text.startswith((NAMES["ci"] + ":", NAMES["p_adj"] + ":")):
+        return text
+    return text + UNCALIBRATED
 
 
 def rules_quality(item: dict) -> str:
@@ -213,7 +222,8 @@ class Assistant:
                     row = {"kind": kind, "value": value, "unit": unit, "arm": arm, "n": n, "ci": ci,
                            "slice": "test", "quality": quality, "protocol_id": member["id"],
                            "protocol_digest": member["frozen"]["digest"], "source_id": attempt_["id"],
-                           "metric_version": version[:12], "as_of": attempt_["created"]}
+                           "metric_version": version[:12], "as_of": attempt_["created"],
+                           "inference": stats.inference()}
                     row["id"] = evidence_id(attempt_["id"], "%s|%s" % (kind, spec.digest(row)))
                     rows.append(row)
         with self.store._db() as db:
@@ -309,7 +319,8 @@ class Assistant:
         return child
 
     def log(self) -> list:
-        """The records; their numbers are dropped when the parent's evidence can no longer be read (newer seal)."""
+        """The records; their numbers are dropped when the parent's evidence can no longer be read (newer seal), and
+        a stored p is only repeated while it is still the current one: it depends on the rest of the family."""
         with self.store._db() as db:
             records = [json.loads(r[0]) for r in db.execute("SELECT data FROM lab_drafts ORDER BY created DESC LIMIT 200")]
         readable = {}
@@ -317,11 +328,14 @@ class Assistant:
             parent = record["parent_id"]
             if parent not in readable:
                 try:
-                    self.catalog(parent)
-                    readable[parent] = True
+                    readable[parent] = {row["id"] for row in self.catalog(parent)}
                 except Exception:  # fail closed
-                    readable[parent] = False
-            if not readable[parent]:
+                    readable[parent] = None
+            if readable[parent] is None:
                 for key in ("claims", "diff", "change"):
                     record.pop(key, None)
+            elif "claims" in record:
+                record["claims"] = [dict(c, text=_marked(c["text"])) for c in record["claims"]
+                                    if c["evidence_id"] in readable[parent]
+                                    or not c["text"].startswith(NAMES["p_adj"] + ":")]
         return records

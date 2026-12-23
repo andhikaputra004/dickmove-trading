@@ -38,6 +38,12 @@ class Gate:
     def symbol_of(self, run: dict) -> str:
         return run.get("symbol") or self.store.dataset(run["dataset_id"])["symbol"]
 
+    def symbol_or_none(self, run: dict):
+        try:
+            return self.symbol_of(run)
+        except (KeyError, NotFound):
+            return None
+
     def guard_run(self, run: dict, what: str) -> dict:
         self.guard(self.symbol_of(run), run.get("start"), run.get("end"), what)
         return run
@@ -56,20 +62,21 @@ class Gate:
         return dict(out, sealed=True, sealed_note=SEALED_NOTE, metrics=None, params={}, config={})
 
     def experiment_sealed(self, record: dict) -> bool:
-        """Sealed when the baseline, the variant or the range that was asked for reaches into a sealed period."""
-        found = False
+        """Sealed when the baseline, the variant or the range that was asked for reaches into a sealed period, or
+        when one of the two runs cannot be checked and the record does not say which data both used."""
+        unknown = False
         for run_id in (record.get("baseline_run_id"), record.get("variant_run_id")):
             meta = self.store.run_meta(run_id) if run_id else None
-            if meta is not None:
-                found = True
-                if self.run_sealed(meta[0]):
-                    return True
+            if meta is None:
+                unknown = True
+            elif self.run_sealed(meta[0]):
+                return True
         asked, dataset = record.get("request") or {}, (record.get("dataset") or {}).get("id")
         info = self.store.dataset_optional(dataset) if dataset else None
         if info:
             return self.sealed(info.get("symbol"), asked.get("start"), asked.get("end"))
         # nothing left to check against: numbers that cannot be placed in time are not shown
-        return not found and record.get("comparison") is not None
+        return unknown and record.get("comparison") is not None
 
     def censor_experiment(self, record: dict) -> dict:
         if not self.experiment_sealed(record):

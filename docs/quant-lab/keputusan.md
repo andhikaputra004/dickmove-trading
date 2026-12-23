@@ -80,3 +80,18 @@ Disetujui di muka (tanpa grill); base `891efcf`. Sumber: audit independen 23 Des
 | D35 | Prioritas stop-out serentak | Rugi mengambang terbesar, seri simbol; hanya bila ≥ 2 posisi | Paritas satu simbol dengan broker lama tetap |
 | D36 | Kuotasi ambigu | Portofolio menolak tanpa `fx_rate`; `fx_rate` eksplisit juga dihormati mesin tunggal; tanpa `fx_rate` mesin tunggal tetap 1 | Run lama tidak berubah |
 | D37 | Tes compare flaky | Perbaiki tes (pilih per ID), bukan produk | Akar masalah: refresh riwayat datang sesudah klik pertama; aplikasi menyimpan pilihan per ID |
+
+## Audit ulang Q1–Q10 (P0, P1 ×3, P2)
+
+Disetujui di muka (tanpa grill); base `f14d4ce`. Sumber: audit ulang independen 23 Desember 2026.
+
+| # | Pertanyaan | Keputusan | Alasan |
+|---|---|---|---|
+| D38 | Percobaan tersegel di keluarga Holm | Tetap dihitung, sebagai p = 1, hasilnya tidak dibaca | Holm naik monoton terhadap tiap p, jadi 1 memberi batas atas tanpa melihat angka tertutup. Alternatif (menahan seluruh keluarga) membuat hasil terbuka tak terbaca selamanya |
+| D39 | Studi Q7 tersimpan | p Holm dan tanda deskriptif dihitung saat **membaca**; blob tersimpan tidak diubah | Segel bisa muncul sesudah studi; kode lama tidak menulis tanda |
+| D40 | Draf asisten tersimpan | Klaim "p Holm" hanya ditampilkan selama masih sama dengan katalog sekarang | Angka itu turunan seluruh keluarga |
+| D41 | Sumber eksperimen | Disensor bila ada run yang tak bisa diperiksa, kecuali catatan masih menyebut dataset dan rentang yang dipakai keduanya | Data kedua run sama; rentang itu cukup untuk memeriksa segel |
+| D42 | Anggota keluarga | `computation_key` di view, Q7, dan `confirmatory_tests`; versi hasil migrasi tetap pembanding baru (D32) | Satu definisi di semua jalur |
+| D43 | `promotable` | Field baru `complete`; `promotable` = lengkap, terkalibrasi, dan semua verdict `review` | "Lengkap" bukan "layak disimpulkan" |
+| D44 | `t_tail` | Logaritma diambil dari x atau 1−x, mana yang kecil, dihitung langsung | Stabil di kedua ujung |
+| D45 | `instruments.py` (instrumen asing tanpa kurs = 1) | Dicatat di batasan, tidak diubah | Mengubahnya mengubah run lama (D36) dan hash mesin |

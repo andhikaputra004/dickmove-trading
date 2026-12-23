@@ -7,7 +7,7 @@ import difflib
 import os
 import time
 import uuid
-from typing import Callable, Optional
+from typing import Optional
 
 from . import selection, validation
 from .aggregate import BadRequest
@@ -238,11 +238,9 @@ def compact_counts(store, project_id: str) -> dict:
     }
 
 
-def summarize_project(project: dict, store,
-                      is_sealed_fn: Optional[Callable[[Optional[str], Optional[int], Optional[int]], bool]] = None) -> dict:
+def summarize_project(project: dict, store) -> dict:
     """Build guard-safe progress & lock summary plus attached item snapshots for one project."""
     gate = Gate(store)
-    check_sealed = is_sealed_fn or gate.sealed
     links = store.project_items(project["id"])
     run_links = [link for link in links if link["item_kind"] == "run"]
     exp_links = [link for link in links if link["item_kind"] == "experiment"]
@@ -275,13 +273,13 @@ def summarize_project(project: dict, store,
             run_info_map[run_id] = entry
             continue
         summary, legacy = meta
-        sym = summary.get("symbol")
+        sym = gate.symbol_or_none(summary)  # the same resolution the seals use: older records have no symbol
         strat = summary.get("strategy")
         if sym:
             symbols.add(sym)
         if strat:
             strategies.add(strat)
-        sealed = check_sealed(sym, summary.get("start"), summary.get("end"))
+        sealed = gate.run_sealed(summary)
         kind = summary.get("kind") or "backtest"
         if kind == "walk-forward":
             runs_wf += 1
