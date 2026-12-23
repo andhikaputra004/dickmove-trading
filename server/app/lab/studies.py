@@ -27,6 +27,8 @@ CREATE TABLE IF NOT EXISTS lab_evidence (id TEXT PRIMARY KEY, protocol_id TEXT, 
 """
 # what decides a study's numbers, on top of the attempt engine
 DESCRIPTIVE = "CI dan p bersifat deskriptif: belum lolos kalibrasi null, bukan dasar promosi."
+RETIRED = ("Dihitung dengan metode inferensi lama (batch melintasi gap): CI dan p tidak dipakai, p Holm = 1; "
+           "ulangi studi.")
 RESEARCH_FILES = ("account.py", "child.py", "factors.py", "kernels.py", "portfolio.py", "research.py", "robustness.py",
                   "studies.py")
 
@@ -227,6 +229,17 @@ class Studies:
             for row in evidence:
                 if "p_raw" in row:
                     row["p_adj"] = stats.holm([row["p_raw"]] + others)[0]
+        method = {"robustness": result.get("method"), "portfolio": result.get("paired", {}).get("method")}
+        if study["kind"] in method and method[study["kind"]] != stats.METHOD:
+            for cases in result.get("lengths", {}).values():
+                for found in cases.values():
+                    found["p_adj"] = 1.0
+            for row in evidence:
+                row["quality"] = "insufficient"
+                if "p_adj" in row:
+                    row["p_adj"] = 1.0
+            if RETIRED not in result.setdefault("warnings", []):
+                result["warnings"].append(RETIRED)
         # older studies kept this: wrong for an analytic p, and its comparison count was that of the day
         if "warnings" in result:
             result["warnings"] = [w for w in result["warnings"] if not w.startswith("Resolusi 1/(R+1)")]

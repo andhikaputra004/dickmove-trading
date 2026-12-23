@@ -230,9 +230,10 @@ def evidence(daily, spec, capital, backend=None) -> dict:
     base = pairs("base")
     run = lambda batch: stats.estimate(base["values"], base["domains"], criteria["delta_bp"], criteria["block_days"],
                                        criteria["replicates"], criteria["seed"], backend, base["folds"], batch)
+    read = stats.read_days(base["domains"], base["folds"])  # the stress gate reads the days the estimate reads
     out = {"primary": run(None),
            "sensitivity": {str(batch): run(batch) for batch in SENSITIVITY_BATCHES},
-           "stress": {case: float(np.mean(pairs(case)["values"])) for case, _ in COST_CASES[1:]},
+           "stress": {case: float(np.mean(np.asarray(pairs(case)["values"])[read])) for case, _ in COST_CASES[1:]},
            "daily_diff": [dict(date, bp=value) for date, value in zip(base["dates"], base["values"])],
            "autocorrelation": stats.autocorrelation(base["values"], base["domains"]),
            "method": "studentized batch means over paired test days (%s, descriptive)" % stats.METHOD}

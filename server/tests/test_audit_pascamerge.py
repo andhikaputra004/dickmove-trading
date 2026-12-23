@@ -2,16 +2,18 @@
 records of older code, to plant numbers or to add a seal."""
 import json
 import math
+import zlib
 
 import numpy as np
 import pytest
 
-from app.lab import assistant, service, stats
+from app.lab import assistant, runner, service, stats
 from app.storage import Store
 
 from test_audit_reaudit import MEASURABLE, numbers, plant, robustness, set_p, strong
 from test_lab_api import attempt, draft, frozen, ok, synthetic
 from test_lab_plans import approved, execute
+from test_lab_portfolio import run as portfolio, two_protocols
 from test_projects_core import run_bt, setup_run_env
 
 DAY = 86_400_000
@@ -264,7 +266,6 @@ def test_the_study_warns_nothing_about_resampling_resolution_for_an_analytic_p(c
     done = attempt(client, protocol)["attempt"]["id"]
     study = robustness(client, protocol, done)["study"]["id"]
     with Store(dirs / "data")._db() as db:  # what the older code stored
-        import zlib
         result = json.loads(zlib.decompress(db.execute("SELECT result FROM lab_studies").fetchone()[0]))
         result["warnings"].append("Resolusi 1/(R+1) terlalu kasar untuk Holm atas 7 pembanding: inkonklusif.")
         db.execute("UPDATE lab_studies SET result=?", (zlib.compress(json.dumps(result).encode()),))
@@ -323,3 +324,56 @@ def test_aliases_are_one_test_in_view_study_and_plan(client, dirs):
 
 def test_descriptive_stays_and_nothing_is_promoted():
     assert stats.CALIBRATED is False
+
+
+# ---- found by the fresh review of this diff
+
+
+@pytest.mark.parametrize("kind", ["robustness", "portfolio"])
+def test_a_study_of_the_retired_method_says_so_and_corrects_to_one(client, dirs, kind):
+    if kind == "robustness":
+        _, protocol = frozen(client, synthetic(days=80))
+        made = robustness(client, protocol, attempt(client, protocol)["attempt"]["id"])
+    else:
+        made = portfolio(client, two_protocols(client))
+    study = made["study"]["id"]
+    assert not any("metode inferensi lama" in w for w in made["result"]["warnings"])
+    with Store(dirs / "data")._db() as db:  # what the code before kept
+        result = json.loads(zlib.decompress(db.execute("SELECT result FROM lab_studies WHERE id=?",
+                                                       (study,)).fetchone()[0]))
+        if kind == "robustness":
+            del result["method"]
+        else:
+            result["paired"]["method"] = "batch-t-v1"
+        db.execute("UPDATE lab_studies SET result=? WHERE id=?", (zlib.compress(json.dumps(result).encode()), study))
+    shown = ok(client.get("/api/lab/studies/%s" % study))
+    assert any("metode inferensi lama" in w for w in shown["result"]["warnings"])
+    assert all(row["quality"] == "insufficient" and row.get("p_adj", 1.0) == 1.0 for row in shown["evidence"])
+    if kind == "robustness":
+        assert all(found["p_adj"] == 1.0 for cases in shown["result"]["lengths"].values() for found in cases.values())
+
+
+def test_an_abstention_that_read_no_evidence_is_not_withheld(client):
+    _, protocol = frozen(client, synthetic(days=80))
+    out = ok(client.post("/api/lab/drafts", json=dict(parent_id=protocol["id"], intent="shorter_wait",
+                                                      evidence_ids=[])))
+    shown = entry(client, out["id"])
+    assert shown["reason"] == "no_evidence" and "withheld" not in shown
+
+
+def test_the_stress_gate_reads_the_same_days_as_the_estimate():
+    values = np.arange(200, dtype=float)
+    assert stats.read_days([90, 10, 100], [100, 100], 20).tolist() == [True] * 90 + [False] * 10 + [True] * 100
+    assert stats.read_days([4, 16] * 10, [100, 100], 20).all()  # no batch at all: every day, as the estimate
+    daily = []
+    for arm in ("control", "bos"):
+        for case in ("base", "x1.5", "x2"):
+            equity = 10_000.0
+            for i, v in enumerate(values[:100]):
+                equity += (-50 if i >= 90 else 1) if arm == "bos" else 0
+                daily.append({"arm": arm, "cost_case": case, "fold": 1, "session_date": "d%03d" % i,
+                              "equity_close": equity, "quality": "gap" if i == 90 else "ok"})
+    spec = {"criteria": {"delta_bp": 0, "block_days": 5, "replicates": 100, "seed": 1}}
+    found = runner.evidence(daily, spec, 10_000.0)
+    assert found["primary"]["excluded_days"] == 10
+    assert found["stress"]["x1.5"] == pytest.approx(found["primary"]["estimate"]) and found["stress"]["x1.5"] > 0

@@ -214,7 +214,7 @@ def study(markets, job, progress) -> dict:
                  "ci": primary["delta_bp"]["ci"], "p_raw": primary["p"], "p_adj": primary["p_adj"],
                  "inference": "descriptive",
                  "quality": "insufficient" if len(daily) / block < 20 or primary["degenerate"] else "ok"}]
-    return {"lengths": results, "primary_length": block, "replicates": replicates, "seed": seed,
+    return {"lengths": results, "method": stats.METHOD, "primary_length": block, "replicates": replicates, "seed": seed,
             "state_as_of": "awal sesi", "state_label": "filtered",
             "draws_digest": draws_digest(base["domains"], block, replicates, seed),
             "observed": observed(base, capital), "fan": fan(base, capital, block, replicates, seed),

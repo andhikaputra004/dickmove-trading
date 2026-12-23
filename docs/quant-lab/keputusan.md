@@ -95,3 +95,19 @@ Disetujui di muka (tanpa grill); base `f14d4ce`. Sumber: audit ulang independen 
 | D43 | `promotable` | Field baru `complete`; `promotable` = lengkap, terkalibrasi, dan semua verdict `review` | "Lengkap" bukan "layak disimpulkan" |
 | D44 | `t_tail` | Logaritma diambil dari x atau 1−x, mana yang kecil, dihitung langsung | Stabil di kedua ujung |
 | D45 | `instruments.py` (instrumen asing tanpa kurs = 1) | Dicatat di batasan, tidak diubah | Mengubahnya mengubah run lama (D36) dan hash mesin |
+
+## Audit pascamerge `2e87d14`
+
+Disetujui di muka (tanpa grill); base `2e87d14`. Sumber: audit independen pascamerge 23 Desember 2026.
+
+| # | Pertanyaan | Keputusan | Alasan |
+|---|---|---|---|
+| D46 | Siapa yang mengizinkan riwayat draf dibaca? | Segel tiap sumber yang dikutip (baris bukti → percobaan → rentang efektif), saat baca. Versi mesin dan teks klaim tidak dipakai | Katalog hanya memuat mesin sekarang, jadi "tidak ada di katalog" tidak berarti boleh |
+| D47 | Isi catatan yang ditahan | Daftar-izin identitas; tanpa claims, diff, change, reason, hash input, id bukti. `action` tetap | Jawaban tidak boleh bergantung pada angka tersegel; `action` kontrak lama |
+| D48 | Domain < 20 hari | Nol batch; harinya keluar dari estimasi, SE, gerbang autokorelasi dan stres; dilaporkan | Praregistrasi v1: batch per domain, panjang ≥ L |
+| D49 | Pembobotan dan domain tanpa batch | Bobot sama per hari terpakai; tanpa batch sama sekali: rerata semua hari, tanpa CI, p = 1 | Estimasi dan sebaran memakai hari yang sama |
+| D50 | Gerbang | ≥ 4 batch per fold; ≥ 50%% hari masuk batch; gerbang acak dan autokorelasi dipertahankan | Tidak melonggarkan apa pun |
+| D51 | Versi metode | `batch-t-v2`; p v1 dibaca 1 (D31). Studi Q7/Q10 lama: peringatan, p Holm = 1, bukti `insufficient` | p lintas gap tidak boleh menurunkan koreksi |
+| D52 | Kalibrasi | Praregistrasi v2 sebelum simulasi, satu kandidat L = 20, seed 31001 dan 31002; skenario tanpa CI dianggap gagal | Tidak menala sesudah melihat hasil |
+| D53 | `t_tail` jauh | \|t\| > 1e100: logaritma x = df/t² tanpa mengkuadratkan | Berlaku untuk semua df, tidak hanya Cauchy |
+| D54 | Peringatan 1/(R+1) Q7 | Dihapus, juga dari studi tersimpan saat dibaca | p Q7 analitik (batch t); R tidak menentukan resolusinya, dan jumlah pembanding tersimpan bisa usang |

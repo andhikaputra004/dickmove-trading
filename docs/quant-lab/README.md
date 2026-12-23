@@ -37,8 +37,10 @@ Q6–Q10 (diagnosis, ketahanan, portofolio, antrean, asisten): [q6-q10.md](q6-q1
 
 - `d_t = 10.000 × (Δequity B − Δequity C) / modal awal` per hari perdagangan NY 17:00, hari datar ikut.
 - Hari tidak berpasangan → percobaan gagal, tidak diisi nol.
-- CI dan p: t batch means yang di-studentisasi (batch 20 hari per fold; sensitivitas 10 dan 40). **Deskriptif**:
-  belum lolos kalibrasi null ([kalibrasi.md](kalibrasi.md)). Domain degenerat: tanpa CI, `insufficient`.
+- CI dan p: t batch means yang di-studentisasi (`batch-t-v2`: batch ≥ 20 hari **per domain**, tidak melintasi gap atau
+  fold; sensitivitas 10 dan 40). Hari di domain yang lebih pendek dari batch tidak masuk estimasi, CI, atau gerbang stres
+  (`excluded_days`). **Deskriptif**: belum lolos kalibrasi null ([kalibrasi.md](kalibrasi.md)). Domain degenerat: tanpa
+  CI, `insufficient`.
 - Stationary bootstrap (Politis–Romano) tetap dipakai untuk lintasan drawdown di Q7.
 - p satu sisi untuk `H0: mean(d) ≤ δ`, dikoreksi Holm atas semua varian yang pernah dijalankan pada simbol itu. Satu
   komputasi = satu pengujian (alias tidak menambah). Percobaan yang periodenya tersegel tetap dihitung, sebagai p = 1,
@@ -94,7 +96,7 @@ selama belum terkalibrasi). Bukti, studi, dan verdict membawa `inference: "descr
 cargo test --workspace
 cd web && npm run typecheck && npm test && npx vite build && npx playwright test
 cd web && npx playwright test -c playwright.diag.config.ts
-cd server && ../.venv/bin/python bench_lab.py bench     # kalibrasi: calibrate_inference.py
+cd server && ../.venv/bin/python bench_lab.py bench     # kalibrasi: calibrate_inference_v2.py SEED
 ```
 
 ## Batasan
@@ -107,7 +109,12 @@ cd server && ../.venv/bin/python bench_lab.py bench     # kalibrasi: calibrate_i
   portofolio yang menolaknya. Helper umum `quote_to_account_rate` (`server/app/instruments.py`, cabang
   `pair is None`) mengembalikan 1; jaminan Q10 tidak berlaku untuk modul lain yang memakainya.
 - Percobaan yang tersegel dihitung p = 1: koreksi Holm varian lain bisa lebih keras daripada yang sebenarnya.
-- FWER inferensi masih di atas 5% pada deret AR(1) 0,5; seluruh CI dan p hanya deskriptif.
+- Kalibrasi `batch-t-v2` gagal ([kalibrasi.md](kalibrasi.md)); seluruh CI dan p hanya deskriptif.
+- Data dengan gap rapat (domain < 20 hari) hampir selalu tanpa CI, dan hari pendek yang dibuang mengubah estimand.
+- Draf asisten yang sumbernya tersegel masih menampilkan `action` (draf atau abstain). Protokol anak yang sudah
+  disimpan pengguna tetap memuat perubahannya.
+- Di keluarga campuran (satu anggota tersegel), katalog, draf baru, dan simpan ditolak untuk seluruh keluarga; riwayat
+  draf bersumber terbuka tetap terbaca.
 - Gerbang menilai rentang yang tercatat pada run/job, bukan isi berkas yang sudah diekspor sebelum freeze.
 - Holm atas eksplorasi adaptif tidak memperbaiki pemilihan; data baru tetap diperlukan.
 - Gap tak terjadwal = jeda > 75 menit selain akhir pekan; hari libur ikut memutus segmen.

@@ -214,6 +214,15 @@ def batch_spans(domains, folds, batch: int) -> list:
     return out
 
 
+def read_days(domains, folds, batch=None) -> np.ndarray:
+    """Which days an inference reads: those inside a stretch long enough for a batch, or every day when there is no
+    such stretch (the estimate is then the plain mean)."""
+    out = np.zeros(sum(folds), dtype=bool)
+    for first, days in stretches(domains, folds, batch or BATCH_DAYS):
+        out[first:first + days] = True
+    return out if out.any() else ~out
+
+
 def degeneracy(values, domains, folds, block, spans, read) -> list:
     """Why these days cannot carry an inference, or []. Audit finding E: many one-day stretches, or a series whose
     batches all agree, look certain only because nothing in them can vary."""

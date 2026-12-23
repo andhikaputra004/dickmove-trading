@@ -37,10 +37,9 @@ MAX_CLAIMS = 10
 MAX_BYTES = 8_192
 PER_HOUR = 30
 TIMEOUT_SECONDS = 30
-# what a record still says when a source of it may not be read; nothing here was computed from the data
+# what a record still says when a source of it may not be read; `action` alone still tells draft from abstention
 WITHHELD_KEEPS = ("id", "parent_id", "intent", "engine", "model", "schema", "created", "action", "reviewer", "limits",
                   "saved_protocol_id")
-DERIVED = ("evidence_ids", "claims", "diff", "change", "reason", "input_sha256")
 
 SCHEMA = """
 CREATE TABLE IF NOT EXISTS lab_drafts (id TEXT PRIMARY KEY, parent_id TEXT, created REAL, data TEXT, saved TEXT);
@@ -348,13 +347,13 @@ class Assistant:
             records = [json.loads(r[0]) for r in db.execute("SELECT data FROM lab_drafts ORDER BY created DESC LIMIT 200")]
         gate, current, out = Gate(self.store), {}, []
         for record in records:
-            if not any(key in record for key in DERIVED):  # a reservation that never got an answer
-                out.append(record)
-                continue
             claims = record.get("claims", [])
             ids = list(record.get("evidence_ids") or []) + [c["evidence_id"] for c in claims]
+            if not ids and not any(key in record for key in ("claims", "diff", "change")):
+                out.append(record)  # nothing was read: a reservation, or an abstention over no evidence
+                continue
             kinds = {e: self._source(e, gate) for e in set(ids)}
-            if not kinds or None in kinds.values():
+            if not kinds or None in kinds.values():  # numbers without a named source cannot be checked either
                 out.append(dict({k: record[k] for k in WITHHELD_KEEPS if k in record}, withheld=True))
                 continue
             if "claims" in record:

@@ -92,3 +92,35 @@ Rentang AR 0,5 (5,57–6,91%) tetap di atas 5%. `stats.CALIBRATED` tetap `False`
 
 Tanpa interval dan p = 1 bila salah satu: blok efektif per fold < 4 (fold < 80 hari); kurang dari 50% hari ada di
 rentang tak terputus ≥ L; autokorelasi harian > 0,6; antar blok tidak bervariasi.
+
+## v2: `batch-t-v2`, batch per domain (dipisah dari v1)
+
+Protokol: [kalibrasi-praregistrasi-v2.md](kalibrasi-praregistrasi-v2.md), di-commit (`90d98ca`) sebelum simulasi.
+Semua angka di atas adalah `batch-t-v1` (batch per fold) dan tidak diubah. Reproduksinya memakai commit `2e87d14`.
+
+**Hasil: GAGAL di kedua tahap.** `stats.CALIBRATED` tetap `False`; tidak ada `review` atau promosi.
+
+| seed | skenario | galat marginal | cakupan CI ± 1,96 SE | FWER ± 1,96 SE | ditahan | hasil |
+|---|---|---|---|---|---|---|
+| 31001 | iid | 5.02% | 94.96% ± 0.27 | 5.12% ± 0.61 | 0.00% | lolos |
+| 31001 | ar | 5.52% | 94.15% ± 0.29 | 5.86% ± 0.65 | 0.15% | GAGAL |
+| 31001 | hetero | 5.28% | 94.87% ± 0.28 | 4.78% ± 0.59 | 0.00% | lolos |
+| 31001 | gap | 0.00% | - | 0.00% ± 0.00 | 100.00% | GAGAL |
+| 31001 | short | 5.28% | 94.18% ± 0.30 | 4.90% ± 0.60 | 6.12% | lolos |
+| 31001 | gaplong | 5.43% | 94.62% ± 0.28 | 5.88% ± 0.65 | 0.00% | info |
+| 31001 | ar08 | 0.00% | - | 0.00% ± 0.00 | 100.00% | info |
+| 31001 | sparse | 4.76% | 95.34% ± 0.26 | 3.82% ± 0.53 | 0.00% | info |
+| 31002 | iid | 4.84% | 95.13% ± 0.27 | 4.84% ± 0.59 | 0.00% | lolos |
+| 31002 | ar | 5.50% | 94.28% ± 0.29 | 5.14% ± 0.61 | 0.13% | lolos |
+| 31002 | hetero | 4.82% | 95.18% ± 0.27 | 5.28% ± 0.62 | 0.00% | lolos |
+| 31002 | gap | 0.00% | 100.00% ± 0.00 | 0.00% ± 0.00 | 100.00% | lolos |
+| 31002 | short | 5.66% | 94.10% ± 0.30 | 5.54% ± 0.63 | 5.84% | GAGAL |
+| 31002 | gaplong | 5.14% | 94.77% ± 0.28 | 5.38% ± 0.63 | 0.00% | info |
+| 31002 | ar08 | 0.00% | - | 0.00% ± 0.00 | 100.00% | info |
+| 31002 | sparse | 4.80% | 95.68% ± 0.25 | 3.72% ± 0.52 | 0.00% | info |
+
+- Seleksi 31001 gagal di `ar` (FWER atas 6,51%) dan `gap`. Konfirmasi 31002 gagal di `short` (FWER atas 6,17%).
+- `gap` praktis selalu ditahan (domain rerata 20 hari), sesuai dugaan. "lolos" pada seed 31002 hanya formal: cakupan
+  dihitung dari segelintir kasus yang tidak ditahan. Metode ini **tidak punya inferensi** untuk data bergap rapat.
+- Tanpa gap (`iid`, `ar`, `hetero`, `short`) hitungan v2 sama dengan v1; selisih dari tabel v1 adalah seed baru.
+- `gaplong` (diagnosis): satu gap per fold, FWER 5,9% dan 5,4%.
