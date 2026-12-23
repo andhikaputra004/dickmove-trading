@@ -18,3 +18,5 @@ Sumber: [brief.md](brief.md). Andhika menyetujui P0–P2 dan di muka semua rekom
 | P12 | Inferensi | Deskriptif saja: D_d harian, rata-rata dan cakupan; tanpa CI, p, atau promosi | Sesuai mandat dan D30 Lab |
 | P13 | Rute | `/api/paper/…` (bukan `/paper/…`); `DICKMOVE_PAPER=0` mematikan | Konsisten dengan `/api/lab/` |
 | P14 | Kode berubah | Hash kode mesin masuk manifest; beda = attempt ditolak diproses (gagal tertutup) | Sama dengan pola Lab |
+| P15 | Kapan perintah berlaku | Prospektif: pada bar sejak waktu perintah diberikan (antre bila datanya belum masuk); eksplorasi: bar berikut di tape. Segel berlaku seketika | Perintah tidak boleh mengubah keputusan atas bar yang lebih lama |
+| P16 | Mutu hari | `gap` > `paused` > `warmup` > `partial` > `ok`; hanya `ok` masuk D_d. `partial` pada pergantian hari hanya bila hilang > `max_missing_minutes` | Hari yang dipilih pengguna untuk dijeda tidak boleh ikut rerata |

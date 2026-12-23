@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useState } from 'react'
+import { useCallback, useEffect, useRef, useState } from 'react'
 import { formatNumber, formatTime, parseUtc } from './format'
 import { paperApi, type PaperAttempt, type PaperCheck, type PaperDaily, type PaperEvent, type PaperProtocol } from './paperApi'
 import { Button, Callout, Input, Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from './ui'
@@ -26,22 +26,22 @@ export function describe(e: PaperEvent): string {
 
 const eventTime = (e: PaperEvent) => e.sweep_end ?? e.time ?? e.at ?? e.decision_at ?? e.to ?? null
 
-function FreezeForm({ onFrozen, fail }: { onFrozen: (p: PaperProtocol) => void; fail: (e: Error) => void }) {
+function FreezeForm({ busy, onFreeze }: { busy: boolean; onFreeze: (draft: object) => void }) {
   const [form, setForm] = useState({ source: '', rights: '', capital: '10000', units: '1000', start: '', end: '', warmup: '' })
   const set = (key: keyof typeof form) => (e: React.ChangeEvent<HTMLInputElement>) => setForm({ ...form, [key]: e.target.value })
   const start = parseUtc(form.start), end = parseUtc(form.end)
-  const freeze = () => paperApi.freeze({
+  const freeze = () => onFreeze({
     family: 'eurusd-h1-sweep-bos', hypothesis: 'Menunggu BOS M15 setelah sweep H1 searah H4 menambah ekuitas bersih dibanding langsung masuk.',
     feed: { source: form.source, rights: form.rights }, window: { start_ms: start, end_ms: end },
     account: { capital: Number(form.capital), units: Number(form.units) }, costs: { slippage_ticks: 1 },
     warmup_segments: form.warmup.split(/[\s,]+/).filter(Boolean),
-  }).then(onFrozen).catch(fail)
+  })
   const fields: [keyof typeof form, string, string][] = [['source', 'Sumber data', 'text'], ['rights', 'Hak pakai data', 'text'], ['capital', 'Modal per lengan (USD)', 'number'], ['units', 'Unit EUR per order', 'number'], ['start', 'Jendela mulai (UTC)', 'datetime-local'], ['end', 'Jendela akhir (UTC)', 'datetime-local'], ['warmup', 'SHA-256 segmen warmup sebelum freeze', 'text']]
   return (
     <div className="lab-form">
       {fields.map(([key, label, type]) => <label key={key}>{label}<Input size="small" type={type} aria-label={label} value={form[key]} onChange={set(key)} /></label>)}
       <p className="wide">EURUSD, aturan bawaan (20 H1, tunggu BOS 8 bar, keluar 24 bar, 1R), komisi 0, slippage 1 tick. Sesudah dibekukan tidak bisa diubah.</p>
-      <Button size="small" variant="primary" disabled={!form.source || !form.rights || !start || !end} onClick={() => void freeze()}>Bekukan protokol</Button>
+      <Button size="small" variant="primary" disabled={busy || !form.source || !form.rights || !start || !end} onClick={freeze}>Bekukan protokol</Button>
     </div>
   )
 }
@@ -53,11 +53,16 @@ export function PaperPanel() {
   const [events, setEvents] = useState<PaperEvent[]>([])
   const [next, setNext] = useState<number | null>(null)
   const [daily, setDaily] = useState<PaperDaily | null>(null)
-  const [check, setCheck] = useState<PaperCheck | null>(null)
+  const [checked, setChecked] = useState<{ id: string; result: PaperCheck } | null>(null)
   const [reason, setReason] = useState('')
   const [error, setError] = useState('')
   const [busy, setBusy] = useState(false)
   const attempt = attempts.find((a) => a.attempt_id === selected) ?? null
+  // answers of a request that was made for another attempt are never shown
+  const current = useRef(selected)
+  current.current = selected
+  const check = checked?.id === selected ? checked.result : null
+  const working = useRef(false)
   const fail = (e: Error) => setError(e.message)
 
   const reload = useCallback(async () => {
@@ -68,7 +73,7 @@ export function PaperPanel() {
 
   const seq = attempt?.processed_seq
   useEffect(() => {
-    setEvents([]); setNext(null); setDaily(null); setCheck(null)
+    setEvents([]); setNext(null); setDaily(null); setChecked(null)
     if (!selected) return
     let live = true
     void Promise.all([paperApi.events(selected, 0), paperApi.daily(selected)]).then(([page, table]) => {
@@ -77,9 +82,29 @@ export function PaperPanel() {
     return () => { live = false }
   }, [selected, seq])
 
+  useEffect(() => { setError(''); setReason('') }, [selected])
+
+  /** one mutation at a time; the view is read again also after a refusal (its seq may be stale) */
   async function act(work: () => Promise<unknown>) {
+    if (working.current) return
+    working.current = true
     setError(''); setBusy(true)
-    try { await work(); await reload() } catch (e) { fail(e as Error) } finally { setBusy(false) }
+    try { await work() } catch (e) { fail(e as Error) }
+    try { await reload() } catch (e) { setError((shown) => shown || (e as Error).message) }
+    working.current = false
+    setBusy(false)
+  }
+
+  async function more(id: string, after: number) {
+    if (working.current) return
+    working.current = true
+    setBusy(true)
+    try {
+      const page = await paperApi.events(id, after)
+      if (current.current === id) { setEvents((shown) => [...shown, ...page.events]); setNext(page.next_after_seq) }
+    } catch (e) { fail(e as Error) }
+    working.current = false
+    setBusy(false)
   }
 
   return (
@@ -97,7 +122,10 @@ export function PaperPanel() {
         {!attempt && (
           <>
             <h3>Bekukan protokol</h3>
-            <FreezeForm fail={fail} onFrozen={(p) => void act(async () => { const made = await paperApi.create(p.protocol_id); setSelected(made.attempt_id) })} />
+            <FreezeForm busy={busy} onFreeze={(draft) => void act(async () => {
+              const made = await paperApi.create((await paperApi.freeze(draft)).protocol_id)
+              setSelected(made.attempt_id)
+            })} />
           </>
         )}
         {attempt && (
@@ -135,7 +163,7 @@ export function PaperPanel() {
             </section>
             <section>
               <h4>Dua pertanyaan terpisah</h4>
-              <Button size="small" variant="secondary" disabled={busy} onClick={() => void act(() => paperApi.check(attempt.attempt_id).then(setCheck))}>Periksa replay</Button>
+              <Button size="small" variant="secondary" disabled={busy} onClick={() => void act(() => paperApi.check(attempt.attempt_id).then((result) => setChecked({ id: attempt.attempt_id, result })))}>Periksa replay</Button>
               <p data-testid="paper-replay">Replay konsisten: {check ? (check.consistent && check.invariants_ok ? `ya (${check.matched} input)` : 'TIDAK') : 'belum diperiksa'}</p>
               <p data-testid="paper-evidence">Bukti prospektif cukup: tidak (mode deskriptif)</p>
               {check?.first_difference && <Callout variant="danger" description={`Beda pertama di seq ${check.first_difference.seq}, ordinal ${check.first_difference.ordinal ?? '–'} (${check.first_difference.class}): tersimpan ${JSON.stringify(check.first_difference.expected)}, replay ${JSON.stringify(check.first_difference.actual)}`} />}
@@ -145,7 +173,7 @@ export function PaperPanel() {
               <ul className="paper-timeline" data-testid="paper-timeline">
                 {events.map((e) => <li key={`${e.seq}-${e.ordinal}`}>{eventTime(e) ? formatTime(eventTime(e)!) : ''} {describe(e)}</li>)}
               </ul>
-              {next !== null && <Button size="small" variant="tertiary" onClick={() => void paperApi.events(attempt.attempt_id, next).then((page) => { setEvents([...events, ...page.events]); setNext(page.next_after_seq) }).catch(fail)}>Muat berikutnya</Button>}
+              {next !== null && <Button size="small" variant="tertiary" disabled={busy} onClick={() => void more(attempt.attempt_id, next)}>Muat berikutnya</Button>}
             </section>
             {daily && (
               <section>

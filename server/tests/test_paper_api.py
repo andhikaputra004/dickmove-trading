@@ -102,3 +102,23 @@ def test_paper_has_no_order_client_and_imports_no_research_store():
 def test_no_submit_or_live_route(client):
     routes = {r.path for r in client.app.routes if r.path.startswith("/api/paper")}
     assert routes and not [r for r in routes if "order" in r or "live" in r or "submit" in r or "broker" in r]
+
+
+def test_evidence_counts_only_what_was_replayed(client, monkeypatch):
+    from app.paper import journal
+
+    attempt = start(client)
+    monkeypatch.setattr("app.paper.service.time.time", lambda: 1_900_000_000.0)
+    real, calls = journal.Journal.commit_step, []
+
+    def dying(self, *args, **kwargs):
+        calls.append(1)
+        if len(calls) == 3:
+            raise RuntimeError("crash")
+        return real(self, *args, **kwargs)
+
+    monkeypatch.setattr(journal.Journal, "commit_step", dying)
+    with pytest.raises(RuntimeError):
+        upload(client, attempt, rows()[:5000])
+    evidence = client.get("/api/paper/attempts/%s/evidence" % attempt).json()
+    assert (evidence["inputs"], evidence["pending_inputs"], evidence["replay_consistent"]) == (2880, 2120, False)

@@ -48,7 +48,13 @@ test('paper works without a dataset: freeze, import two segments, pause, check r
   await expect(page.getByTestId('paper-timeline').locator('li').first()).toBeVisible()
   await page.screenshot({ path: '../docs/paper/bukti/02-berjalan.png' })
 
+  // another tab resumes behind this page: the first press is refused, the page reloads, the second one works
+  const [attempt] = await (await page.request.get('/api/paper/attempts')).json()
+  await page.request.post(`/api/paper/attempts/${attempt.attempt_id}/commands`, { data: { name: 'resume', reason: 'tab lain', expected_seq: attempt.last_seq } })
   await page.getByLabel('Alasan perintah').fill('periksa manual')
+  await page.getByRole('button', { name: 'Pause' }).click()
+  await expect(page.getByText('Keadaan sudah berubah', { exact: false })).toBeVisible()
+  await expect(page.getByText(`${attempt.last_seq + 1} dari ${attempt.last_seq + 1}`)).toBeVisible()
   await page.getByRole('button', { name: 'Pause' }).click()
   await expect(page.getByRole('heading', { name: /^PAUSED/ })).toBeVisible()
   await page.getByRole('button', { name: 'Periksa replay' }).click()
@@ -63,5 +69,5 @@ test('paper works without a dataset: freeze, import two segments, pause, check r
   await page.getByRole('button', { name: 'Paper', exact: true }).click()
   await page.getByRole('button', { name: /· PAUSED/ }).click()
   await expect(page.getByRole('heading', { name: /^PAUSED/ })).toBeVisible()
-  expect(errors).toEqual([])
+  expect(errors.filter((e) => !e.includes('409'))).toEqual([])
 })

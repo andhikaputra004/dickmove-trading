@@ -164,7 +164,9 @@ def test_commands_are_journaled_checked_by_seq_and_idempotent(tmp_path):
     with pytest.raises(service.Conflict):
         paper.command(a, "stop", "lain", expected_seq=100, key="k1")
     assert first["status"] == "PAUSED" and paper.view(a)["last_seq"] == 101
-    assert paper.command(a, "stop", "selesai", expected_seq=101)["status"] == "SEALED"
+    # prospective: no price after the moment of the stop has arrived yet
+    assert paper.command(a, "stop", "selesai", expected_seq=101)["status"] == "STOP_PENDING"
+    assert paper.command(a, "seal", "data habis", expected_seq=102)["status"] == "SEALED"
     assert feed(paper, a, data[100:200])[0]["status"] == "quarantined"
 
 
@@ -338,3 +340,63 @@ def test_two_requests_in_one_process_do_not_steal_the_lease(tmp_path, monkeypatc
 
     monkeypatch.setattr(journal.Journal, "commit_step", nested)
     assert feed(paper, a, rows()[:300])[0]["status"] == "accepted" and seen
+
+
+# --- findings of the second review ---
+
+def test_a_missing_last_minute_within_tolerance_keeps_the_day_valid(tmp_path):
+    from app.paper import calendar
+
+    data = [r for r in walk(minutes=10 * 1440) if calendar.local(r[0]).strftime("%H:%M") != "16:59"]
+    paper, a = new(tmp_path)
+    feed(paper, a, data)
+    assert paper.daily(a)["summary"]["valid_days"] >= 5
+
+
+def test_a_prospective_command_does_not_act_on_bars_older_than_itself(tmp_path):
+    data = rows()
+    clock = [NOW]
+    paper = service.Paper(tmp_path / "p", clock=lambda: clock[0])
+    a = paper.create_attempt(paper.freeze(draft(rule={"lookback_h1": 5}))["protocol_id"])["attempt_id"]
+    clock[0] = data[-1][0] + 3_600_000
+    feed(paper, a, data[:5000])
+    clock[0] = data[7000][0]  # the user pauses now; bars before this moment arrive later
+    said = paper.command(a, "pause", "jeda", expected_seq=5000)
+    assert said["status"] == "PAUSED"
+    clock[0] = data[-1][0] + 3_600_000
+    feed(paper, a, data[5000:])
+    paused = [e["at"] for e in paper.events(a, limit=10_000)["events"]
+              if e["kind"] == "skip" and e["reason"] == "paused"]
+    assert paused and min(paused) >= data[7000][0]
+    quality = {d["date"]: d["quality"] for d in paper.daily(a)["days"]}
+    from app.paper import calendar
+    assert quality[calendar.session_date(data[8500][0])] == "paused"
+
+
+def test_a_retry_that_raced_the_first_request_gets_the_stored_answer(tmp_path, monkeypatch):
+    paper, a = new(tmp_path)
+    feed(paper, a, rows()[:100])
+    first = paper.command(a, "pause", "jeda", expected_seq=100, key="k")
+    real, calls = service.Paper._answered, []
+
+    def late(self, key, request):
+        calls.append(1)
+        return None if len(calls) == 1 else real(self, key, request)  # not there yet at the first look
+
+    monkeypatch.setattr(service.Paper, "_answered", late)
+    assert paper.command(a, "pause", "jeda", expected_seq=100, key="k") == first
+
+
+def test_opening_a_new_ledger_waits_while_another_opener_holds_it(tmp_path):
+    import threading
+
+    other = sqlite3.connect(tmp_path / "paper.db", isolation_level=None, check_same_thread=False)
+    other.execute("BEGIN IMMEDIATE")
+    other.execute("CREATE TABLE busy (x)")  # a first opener in the middle of its schema, file not yet WAL
+    release = threading.Timer(0.3, lambda: other.execute("COMMIT"))
+    release.start()
+    try:
+        assert service.Paper(tmp_path).attempts() == []
+    finally:
+        release.join()
+        other.close()

@@ -16,17 +16,19 @@ export interface PaperDaily {
 export interface PaperCheck { consistent: boolean; invariants_ok: boolean; inputs: number; matched: number; first_difference: { seq: number; ordinal: number | null; kind: string; class: string; expected: unknown; actual: unknown } | null }
 
 const base = '/paper/attempts'
+/** every mutation carries its own Idempotency-Key, so a resent request has one effect */
+const once = (init: RequestInit): RequestInit => ({ ...init, headers: { ...init.headers, 'Idempotency-Key': crypto.randomUUID() } })
 export const paperApi = {
   protocols: () => request<PaperProtocol[]>('/paper/protocols'),
-  freeze: (draft: object) => request<PaperProtocol>('/paper/protocols/freeze', json('POST', draft)),
+  freeze: (draft: object) => request<PaperProtocol>('/paper/protocols/freeze', once(json('POST', draft))),
   attempts: () => request<PaperAttempt[]>(base),
-  create: (protocol_id: string) => request<PaperAttempt>(base, json('POST', { protocol_id })),
+  create: (protocol_id: string) => request<PaperAttempt>(base, once(json('POST', { protocol_id }))),
   upload: (id: string, file: File) => {
     const body = new FormData()
     body.append('file', file)
     return request<PaperAttempt['segments'][number]>(`${base}/${id}/segments`, { method: 'POST', body })
   },
-  command: (id: string, name: string, reason: string, expected_seq: number) => request<{ status: string }>(`${base}/${id}/commands`, json('POST', { name, reason, expected_seq })),
+  command: (id: string, name: string, reason: string, expected_seq: number) => request<{ status: string }>(`${base}/${id}/commands`, once(json('POST', { name, reason, expected_seq }))),
   events: (id: string, after: number) => request<{ events: PaperEvent[]; next_after_seq: number | null }>(`${base}/${id}/events?limit=200&after_seq=${after}&kind=setup,bos,order,skip,fill,exit,order_cancelled,gap,command,censored,sealed`),
   daily: (id: string) => request<PaperDaily>(`${base}/${id}/daily`),
   check: (id: string) => request<PaperCheck>(`${base}/${id}/reconciliation`),

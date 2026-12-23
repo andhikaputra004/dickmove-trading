@@ -24,7 +24,7 @@ def setup_id(sweep_end: int, direction: int) -> str:
 
 class Reducer:
     STATE = ("partial", "m15", "h1", "h4", "count", "segment", "run", "last_ts", "accepted", "setups", "paused",
-             "degraded", "stopped", "sealed", "day", "digest")
+             "degraded", "stopped", "sealed", "queued", "day", "digest")
 
     def __init__(self, manifest: dict, backend=None):
         self.manifest, self.backend = manifest, backend
@@ -39,6 +39,7 @@ class Reducer:
         self.count, self.segment, self.run = 0, 0, 0  # M15 bars ever, gaps, M15 bars since the last gap
         self.last_ts, self.accepted, self.setups = None, None, {}
         self.paused = self.degraded = self.stopped = self.sealed = False
+        self.queued = []  # commands [name, at, eligible_at, from] given for bars that have not arrived yet
         self.day, self.digest = None, ""
 
     def dump(self) -> dict:
@@ -55,24 +56,30 @@ class Reducer:
     def status(self) -> str:
         if self.sealed:
             return "SEALED"
-        if self.stopped:
+        paused, degraded, stopped = self.paused, self.degraded, self.stopped
+        for name, *_ in self.queued:  # what was asked already counts for the status
+            stopped = stopped or name == "stop"
+            paused = name == "pause" or (paused and name != "resume")
+            degraded = degraded and name != "resume"
+        if stopped:
             return "STOP_PENDING"
-        if self.degraded:
+        if degraded:
             return "DEGRADED"
-        if self.paused:
+        if paused:
             return "PAUSED"
         warm = self.run >= WARMUP_M15 and self.last_ts is not None and self.last_ts >= self.window["start_ms"]
         return "RUNNING" if warm else "WARMING"
 
     def apply(self, item: list) -> list:
-        """`["bar", t, bid o h l c, ask o h l c]` or `["cmd", name, reason, at, eligible_at]`."""
+        """`["bar", t, bid o h l c, ask o h l c]` or `["cmd", name, reason, at, eligible_at, from]`: the command acts
+        on bars from `from` on (default `at`), its exit fills from `eligible_at` on."""
         if self.sealed:
             return []
         events = []
         if item[0] == "bar":
             self._bar(item[1:], events)
         else:
-            self._command(item[1], item[2], item[3], item[4] if len(item) > 4 else item[3], events)
+            self._command(item, events)
         arms = [[a.cash, a.equity, a.position and a.position["id"], a.order and a.order["order_id"]]
                 for a in self.arms.values()]
         summary = canonical([events, arms, self.status(), self.count, self.segment])
@@ -101,6 +108,10 @@ class Reducer:
                 self._cancel_entries("gap", events)
         self._new_day(t, events)
         self.last_ts = t
+        due = [c for c in self.queued if c[3] <= t]
+        self.queued = [c for c in self.queued if c[3] > t]
+        for name, at, eligible_at, _ in due:
+            self._act(name, at, eligible_at, events)
         for arm in self.arms.values():
             events += arm.on_bar(bar)
         self.day["bars"] += 1
@@ -115,36 +126,49 @@ class Reducer:
         if not any(a.position for a in self.arms.values()) and (self.stopped or t >= self.window["end_ms"]):
             self._seal(events)
 
-    def _command(self, name, reason, at, eligible_at, events):
+    def _command(self, item, events):
+        name, reason, at = item[1], item[2], item[3]
+        eligible_at = item[4] if len(item) > 4 else at
+        effective = item[5] if len(item) > 5 else at
+        if name not in ("pause", "resume", "stop", "seal"):
+            raise ValueError("Perintah tidak dikenal.")
         events.append({"kind": "command", "name": name, "reason": reason, "at": at})
-        if name == "pause":
-            self.paused = True
-            self._cancel_entries("paused", events)
-        elif name == "resume":
-            self.paused = self.degraded = False
-        elif name == "stop":
-            self.stopped = True
-            self._cancel_entries("stopped", events)
-            for arm in self.arms.values():
-                arm.exit_intent("stop", at, eligible_at)
-            if not any(a.position for a in self.arms.values()):
-                self._seal(events)
-        elif name == "seal":
+        if name == "seal":  # administrative: nothing is filled, so nothing can act backwards
+            self.queued = []
             self._cancel_entries("sealed", events)
             for arm_name, arm in self.arms.items():
                 if arm.position:
                     events.append({"kind": "censored", "arm": arm_name, "position": arm.position["id"],
                                    "equity": arm.equity})
             self._seal(events)
+        elif effective > (-1 if self.last_ts is None else self.last_ts) + calendar.MINUTE:
+            self.queued.append([name, at, eligible_at, effective])
         else:
-            raise ValueError("Perintah tidak dikenal.")
+            self._act(name, at, eligible_at, events)
+            if self.stopped and not any(a.position for a in self.arms.values()):
+                self._seal(events)
+
+    def _act(self, name, at, eligible_at, events):
+        if name == "resume":
+            self.paused = self.degraded = False
+            return
+        if name == "pause":
+            self.paused = True
+            self._cancel_entries("paused", events)
+        else:
+            self.stopped = True
+            self._cancel_entries("stopped", events)
+            for arm in self.arms.values():
+                arm.exit_intent("stop", at, eligible_at)
+        if self.day:
+            self.day["paused"] = True
 
     def _cancel_entries(self, reason, events):
         for arm in self.arms.values():
             events += arm.cancel(reason)
 
     def _seal(self, events):
-        self._flush_day(events)
+        self._flush_day(events, strict=True)
         self.sealed = True
         events.append({"kind": "sealed", "at": self.last_ts})
 
@@ -156,16 +180,25 @@ class Reducer:
             return
         self._flush_day(events)
         warm = self.run >= WARMUP_M15 and t >= self.window["start_ms"]
-        self.day = {"date": date, "bars": 0, "gap": self.degraded, "warm": warm,
+        self.day = {"date": date, "bars": 0, "gap": self.degraded, "paused": self.paused, "warm": warm,
                     "open": [a.equity for a in self.arms.values()]}
 
-    def _flush_day(self, events):
+    def _cut(self, date, tolerance) -> bool:
+        """More than `tolerance` open minutes of session `date` lie after the last bar."""
+        t, count = self.last_ts + calendar.MINUTE, 0
+        while count <= tolerance and calendar.session_date(t) == date:
+            count += calendar.is_open(t, self.holidays)
+            t += calendar.MINUTE
+        return count > tolerance
+
+    def _flush_day(self, events, strict=False):
         day, self.day = self.day, None
         if not day:
             return
-        cut = calendar.is_open(self.last_ts + calendar.MINUTE, self.holidays) \
-            and calendar.session_date(self.last_ts + calendar.MINUTE) == day["date"]  # sealed mid-session
-        quality = "gap" if day["gap"] else "warmup" if not day["warm"] else "partial" if cut else "ok"
+        # a seal in mid-session cuts the day; at rollover only a loss beyond the gap tolerance does
+        cut = self._cut(day["date"], 0 if strict else self.manifest["max_missing_minutes"])
+        quality = "gap" if day["gap"] else "paused" if day["paused"] else "warmup" if not day["warm"] \
+            else "partial" if cut else "ok"
         row = {"kind": "daily", "date": day["date"], "bars": day["bars"], "quality": quality}
         for (name, arm), opened in zip(self.arms.items(), day["open"]):
             row[name] = {"equity": arm.equity, "net": arm.equity - opened, "exposed": bool(arm.position)}

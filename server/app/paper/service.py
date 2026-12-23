@@ -246,17 +246,24 @@ class Paper:
             raise Refused("Perintah harus pause, resume, stop, atau seal, disertai alasan.")
 
         def work(token, engine, record):
+            stored = self._answered(key, request)  # the first request may have committed while we waited
+            if stored is not None:
+                return stored
             current = self.journal.one("SELECT COALESCE(MAX(seq),0) AS s FROM input WHERE attempt_id=?",
                                        attempt_id)["s"]
             if current != expected_seq:
                 raise Conflict("Keadaan sudah berubah (seq %d, bukan %d). Muat ulang." % (current, expected_seq))
             if engine.sealed:
                 raise Conflict("Attempt sudah disegel.")
-            now, eligible = self.clock(), self.clock()
+            now = self.clock()
+            eligible = effective = now  # prospective: it acts on bars from the moment it was given
             last = self.journal.one("SELECT MAX(ts) AS t FROM input WHERE attempt_id=?", attempt_id)["t"]
             if record["mode"] == "exploration" and last is not None:  # historical data: the next bar of the tape
-                eligible = last + calendar.MINUTE + record["manifest"]["latency_ms"]
-            item = ["cmd", name, reason, now, eligible]
+                effective = last + calendar.MINUTE
+                eligible = effective + record["manifest"]["latency_ms"]
+            elif record["mode"] == "exploration":
+                effective = 0
+            item = ["cmd", name, reason, now, eligible, effective]
             preview = self._engine(record)
             preview.load(json.loads(canonical(engine.dump())))
             preview.apply(item)

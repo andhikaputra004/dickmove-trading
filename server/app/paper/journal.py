@@ -6,6 +6,7 @@ Nothing here updates or deletes history (the checkpoint and the lease are derive
 import hashlib
 import json
 import sqlite3
+import time
 from contextlib import contextmanager
 from pathlib import Path
 
@@ -48,17 +49,32 @@ class Journal:
     def __init__(self, folder: Path):
         Path(folder).mkdir(parents=True, exist_ok=True)
         self.path = Path(folder) / "paper.db"
+        self._wal()
         with self.write() as db:
             for statement in SCHEMA.split(";"):
                 if statement.strip():
                     db.execute(statement)
+
+    def _wal(self):
+        """Switch a new file to WAL once (the mode is stored in the file). SQLite does not wait on a busy file for
+        this one statement, so two openers at once have to retry."""
+        for attempt in range(100):
+            db = sqlite3.connect(self.path, timeout=10, isolation_level=None)
+            try:
+                db.execute("PRAGMA journal_mode=WAL")
+                return
+            except sqlite3.OperationalError:
+                if attempt == 99:
+                    raise
+                time.sleep(0.02)
+            finally:
+                db.close()
 
     @contextmanager
     def write(self):
         db = sqlite3.connect(self.path, timeout=10, isolation_level=None)
         db.row_factory = sqlite3.Row
         try:
-            db.execute("PRAGMA journal_mode=WAL")
             db.execute("PRAGMA synchronous=FULL")
             db.execute("BEGIN IMMEDIATE")
             try:

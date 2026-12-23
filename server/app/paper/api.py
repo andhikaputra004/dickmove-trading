@@ -2,6 +2,7 @@
 
 Every route reads or appends to the local ledger. There is no route that sends anything anywhere."""
 import os
+import threading
 from typing import Literal, Optional
 
 from fastapi import File, Header, HTTPException, Query, UploadFile
@@ -26,13 +27,14 @@ class CommandRequest(BaseModel):
 
 
 def register(app, folder, sealed):
-    made = []
+    made, opening = [], threading.Lock()
 
     def call(function):
         if os.environ.get(ENV, "1") == "0":
             raise HTTPException(404, "Paper dimatikan (%s=0)." % ENV)
-        if not made:  # nothing is created on disk until Paper is used
-            made.append(service.Paper(folder, sealed=sealed))
+        with opening:
+            if not made:  # nothing is created on disk until Paper is used
+                made.append(service.Paper(folder, sealed=sealed))
         try:
             return function(made[0])
         except service.Missing as error:
@@ -95,10 +97,12 @@ def register(app, folder, sealed):
         """A digest-signed summary without any raw price."""
         def build(paper):
             view, check = paper.view(attempt_id), paper.reconcile(attempt_id)
+            pending = view["last_seq"] - view["processed_seq"]  # ingested, not yet reduced (e.g. after a crash)
             body = {"attempt_id": attempt_id, "protocol_id": view["protocol_id"], "mode": view["mode"],
-                    "status": view["status"], "state_digest": view["digest"], "inputs": view["last_seq"],
+                    "status": view["status"], "state_digest": view["digest"], "inputs": view["processed_seq"],
+                    "pending_inputs": pending,
                     "segments": [s["chain"] for s in view["segments"]],
-                    "replay_consistent": check["consistent"] and check["invariants_ok"],
+                    "replay_consistent": not pending and check["consistent"],
                     "first_difference": check["first_difference"] and {
                         k: check["first_difference"][k] for k in ("seq", "ordinal", "kind", "class")},
                     "prospective_evidence_sufficient": False,  # descriptive mode: never claimed
