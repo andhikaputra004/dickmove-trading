@@ -3,6 +3,8 @@ from datetime import datetime, timezone
 
 import numpy as np
 
+from app.paper import calendar
+
 MIN = 60_000
 TICK = 0.00001
 
@@ -32,10 +34,13 @@ def bar(t, bid_o, bid_h=None, bid_l=None, bid_c=None, spread=12):
 
 
 def walk(start="2027-01-11T00:00", minutes=5 * 1440, seed=7, price=110_000, step=9, spread=8):
-    """A seeded random walk, one bar per minute, weekdays only (the test starts on a Monday)."""
+    """A seeded random walk of `minutes` open-market minutes (weekends are skipped)."""
     rng = np.random.default_rng(seed)
     out, t, last = [], ms(start), price
-    for _ in range(minutes):
+    while len(out) < minutes:
+        if not calendar.is_open(t):
+            t += MIN
+            continue
         path = last + np.cumsum(rng.integers(-step, step + 1, size=4))
         o, c = last, int(path[-1])
         h, low = int(max(o, path.max())), int(min(o, path.min()))
