@@ -32,8 +32,9 @@ Sebelum diperbaiki: 4 dari 6 gagal. Tes kini mengimpor datanya sendiri, menunda 
 | Perintah | Hasil |
 |---|---|
 | `pytest server` (Rust) | 910 lulus |
-| `DICKMOVE_RUST_ENGINE=0 pytest server` | 841 lulus, 31 skip (sebelum tes freeze-di-tengah-hitungan ditambah) |
+| `DICKMOVE_RUST_ENGINE=0 pytest server` | 842 lulus, 31 skip |
 | `cargo test --offline` | 28 lulus |
+| `./test.sh` (semua di atas kecuali jalur Python dan cargo) | hijau pada kode final |
 | `npm run typecheck`, `vitest` | bersih, 137 lulus |
 | `playwright test` + konfigurasi diag | 28/28 + 1/1 |
 | Tes audit baru terhadap `891efcf` | 18 merah, 1 lulus (kontrol positif), 1 skip |

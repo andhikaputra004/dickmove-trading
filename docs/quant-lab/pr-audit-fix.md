@@ -14,7 +14,7 @@
 - Bangun ulang modul Rust (`maturin develop --release`).
 
 ## Tes
-pytest 910 (Rust), jalur Python hijau, cargo 28, vitest 137, Playwright 28 + 1, 20 ulangan K bersih.
+pytest 910 (Rust), 842 (jalur Python, 31 skip), cargo 28, vitest 137, Playwright 28 + 1, 20 ulangan K bersih.
 Detail: `docs/quant-lab/laporan-audit-fix.md`, `docs/quant-lab/kalibrasi.md`.
 
 🤖 Generated with [Claude Code](https://claude.com/claude-code)
