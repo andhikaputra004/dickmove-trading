@@ -290,9 +290,15 @@ def test_a_sealed_p_moves_no_open_number(client, dirs):
     assert rows[0] == rows[1] and rows[0]["view"][0] == pytest.approx(0.042)
 
 
+# `end` is the OPEN of the last bar: this hourly data holds the whole hour after it (findings on d65dbb6, run.last)
+HOURLY = 3_600_000
+
+
 @pytest.mark.parametrize("seal_symbol,offset,hidden", [("XAGUSD", 0, False), ("GOLD", 0, True),
-                                                       ("GOLD", 1, False), ("GOLD", None, True)],
-                         ids=["other-market", "exact-end", "one-ms-after", "dataset-gone"])
+                                                       ("GOLD", HOURLY - 1, True), ("GOLD", HOURLY, False),
+                                                       ("GOLD", None, True)],
+                         ids=["other-market", "exact-end", "inside-the-last-bar", "after-the-last-bar",
+                              "dataset-gone"])
 def test_a_legacy_export_without_a_symbol(client, dirs, seal_symbol, offset, hidden):
     ds = setup_run_env(client, dirs, days=55)
     project = ok(client.post("/api/projects", json={"name": "Indep"}))["id"]
