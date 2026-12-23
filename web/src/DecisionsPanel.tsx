@@ -1,4 +1,4 @@
-import { useEffect, useState } from 'react'
+import { useEffect, useRef, useState } from 'react'
 import { api, type DecisionItem, type DecisionSummary } from './api'
 import { formatNumber } from './format'
 import { Button, Callout, Dropdown, Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from './ui'
@@ -88,27 +88,37 @@ export function DecisionsPanel({ runId, onReplay }: { runId: string; onReplay: (
   const [open, setOpen] = useState<number | null>(null)
   const [error, setError] = useState<string | null>(null)
 
+  const request = useRef(0)
+
   const fail = (e: unknown) => { setItems([]); setSummary(null); setError((e as Error).message) }
 
   useEffect(() => {
-    let live = true
+    const session = ++request.current
+    const live = () => session === request.current
     setSummary(null); setItems([]); setNext(null); setOpen(null); setError(null)
     Promise.all([api.decisionSummary(runId), api.decisions(runId, { code: code || undefined })])
-      .then(([totals, page]) => { if (live) { setSummary(totals); setItems(page.items); setNext(page.next_after) } })
-      .catch((e) => live && fail(e))
-    return () => { live = false }
+      .then(([totals, page]) => { if (live()) { setSummary(totals); setItems(page.items); setNext(page.next_after) } })
+      .catch((e) => live() && fail(e))
+    return () => { request.current++ }
   }, [runId, code])
 
   function loadMore() {
     if (next == null) return
-    const after = next
+    const after = next, session = request.current
     setNext(null)
     api.decisions(runId, { after, code: code || undefined })
-      .then((page) => { setItems((old) => (old.length && old[old.length - 1].bar === after ? [...old, ...page.items] : old)); setNext(page.next_after) })
-      .catch(fail)
+      .then((page) => { if (session === request.current) { setItems((old) => [...old, ...page.items]); setNext(page.next_after) } })
+      .catch((e) => session === request.current && fail(e))
+  }
+
+  function replay(observed: number) {
+    const session = request.current
+    api.decisionSummary(runId)
+      .then(() => { if (session === request.current) onReplay(observed) })
+      .catch((e) => session === request.current && fail(e))
   }
 
   if (error) return <Callout variant="warning" description={error} />
   if (!summary) return <p className="note">Memuat catatan keputusan…</p>
-  return <DecisionsView summary={summary} items={items} code={code} onCode={setCode} more={next != null} onMore={loadMore} open={open} onOpen={setOpen} onReplay={onReplay} />
+  return <DecisionsView summary={summary} items={items} code={code} onCode={setCode} more={next != null} onMore={loadMore} open={open} onOpen={setOpen} onReplay={replay} />
 }
