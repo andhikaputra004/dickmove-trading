@@ -279,11 +279,20 @@ pub fn simulate(sleeves: &[Sleeve], times: &[i64], days: &[i64], account: Accoun
                 }
             }
         }
+        // what an order of this minute meets
+        let held: Vec<Option<i64>> = state.positions.iter().map(|p| p.map(|p| p.side)).collect();
         for &(j, i) in &here {
             let s = &sleeves[j];
             let Some(p) = state.positions[j] else {
                 continue;
             };
+            // an opposite order closes it first, as in the reference
+            let opposite = wanted
+                .iter()
+                .any(|&(m, index)| m == j && sleeves[m].intents[index].direction != p.side);
+            if opposite {
+                continue;
+            }
             let spread = if p.side == 1 { 0.0 } else { s.spread };
             let side = p.side as f64;
             let price = s.open[i] + spread;
@@ -324,7 +333,7 @@ pub fn simulate(sleeves: &[Sleeve], times: &[i64], days: &[i64], account: Accoun
                 };
                 if (price - intent.stop) * side as f64 <= 0.0 {
                     refuse(BREACHED_SL);
-                } else if state.positions[j].is_some() {
+                } else if held[j] == Some(side) {
                     refuse(POSITION_OPEN);
                 } else {
                     batch.push((j, side, price, intent.stop, intent.target_r, intent.tag));
@@ -382,7 +391,17 @@ pub fn simulate(sleeves: &[Sleeve], times: &[i64], days: &[i64], account: Accoun
                 ));
             }
             let need = sized.iter().fold(0.0, |total, item| total + item.7);
-            let factor = if need <= free {
+            // one order in an empty account follows the reference: refused whole when margin > balance
+            let alone = sized.len() == 1 && state.positions.iter().all(Option::is_none);
+            let factor = if alone {
+                let item = sized[0];
+                let margin = item.7 - sleeves[item.0].commission * item.6;
+                if margin <= state.balance {
+                    1.0
+                } else {
+                    0.0
+                }
+            } else if need <= free || need <= 0.0 {
                 1.0
             } else {
                 free.max(0.0) / need

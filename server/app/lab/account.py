@@ -63,6 +63,9 @@ def _simulate_python(sleeves, account, times, days):
     capital, stop_level = account["capital"], account["stop_out_level"]
     at = []  # per market: timeline position -> index of its bar, or -1
     for s in sleeves:
+        if not len(s["time"]):
+            at.append(np.full(len(times), -1))
+            continue
         found = np.searchsorted(s["time"], times)
         found = np.minimum(found, len(s["time"]) - 1)
         at.append(np.where(np.asarray(s["time"])[found] == times, found, -1))
@@ -171,9 +174,11 @@ def _simulate_python(sleeves, account, times, days):
                         market_exit(j, time, opening[j], "signal")
                 else:
                     wanted.append((j, intent))
+        held = [None if p is None else p.side for p in positions]  # what an order of this minute meets
+        opposite = {j for j, intent in wanted if held[j] is not None and int(intent["direction"]) != held[j]}
         for j in here:  # gaps through a level are known at the open
             p, s = positions[j], sleeves[j]
-            if p is None:
+            if p is None or j in opposite:  # an opposite order closes it first, as in the reference
                 continue
             spread = 0.0 if p.side == 1 else s["spread"]
             price = opening[j] + spread
@@ -193,7 +198,7 @@ def _simulate_python(sleeves, account, times, days):
                 if (price - stop) * side <= 0:
                     events.append(dict(note, reason="breached_sl"))
                     continue
-                if positions[j] is not None:
+                if held[j] == side:
                     events.append(dict(note, reason="position_open"))
                     continue
                 batch.append((j, side, price, stop, float(intent.get("target_r") or 0.0), int(intent.get("tag", 0))))
@@ -221,7 +226,12 @@ def _simulate_python(sleeves, account, times, days):
             need = 0.0
             for item in sized:
                 need += item[7]
-            factor = 1.0 if need <= free else max(free, 0.0) / need
+            alone = len(sized) == 1 and all(p is None for p in positions)
+            if alone:  # one order in an empty account: the reference rule, refused whole when margin > balance
+                margin = sized[0][7] - sleeves[sized[0][0]]["commission"] * sized[0][6]
+                factor = 1.0 if margin <= balance else 0.0
+            else:
+                factor = 1.0 if need <= free or need <= 0 else max(free, 0.0) / need
             for j, side, price, stop, target_r, tag, wanted_lots, _ in sized:
                 s = sleeves[j]
                 lots = wanted_lots if factor >= 1.0 else lots_down(wanted_lots * factor)

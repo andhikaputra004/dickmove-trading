@@ -5,13 +5,14 @@ import json
 import os
 from typing import List, Literal, Optional
 
-from fastapi import HTTPException
+from fastapi import Header, HTTPException
 from fastapi.responses import Response
 from pydantic import BaseModel, ConfigDict, Field, ValidationError, field_validator, model_validator
 
 from ..control import NO_CONTROL
 from ..storage import NotFound
 from . import factors
+from .loop import Plans
 from .service import Conflict, Lab
 from .studies import Studies
 
@@ -52,6 +53,27 @@ class FactorRequest(BaseModel):
         if any(not 1 <= h <= 96 for h in value) or len(set(value)) != len(value):
             raise ValueError("Horizon harus unik, 1..96 bar M15.")
         return sorted(value)
+
+
+class Budget(BaseModel):
+    model_config = ConfigDict(extra="forbid", allow_inf_nan=False)
+    jobs: int = Field(500, ge=1, le=10_000)
+    cpu_seconds: float = Field(7200.0, gt=0, le=86_400)
+    elapsed_seconds: float = Field(3600.0, gt=0, le=86_400)
+
+
+class PlanRequest(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    protocol_ids: List[str] = Field(min_length=1, max_length=50)
+    budget: Budget = Budget()
+
+
+class PlanSubmit(PlanRequest):
+    approval_digest: str = Field(min_length=64, max_length=64)
+
+
+class PlanRunRequest(BaseModel):
+    plan_id: str
 
 
 class RobustnessRequest(BaseModel):
@@ -104,7 +126,7 @@ def _table(rows, columns) -> str:
 
 
 def register(app, store, guard):
-    """Add the routes; returns the runner of the "lab" background job."""
+    """Add the routes; returns the runners of the background jobs."""
     lab = Lab(store, guard)
 
     def call(function, *args, **kwargs):
@@ -200,5 +222,37 @@ def register(app, store, guard):
         params = request.model_dump(exclude={"protocol_ids", "idempotency_key"})
         return call(studies.portfolio, request.protocol_ids, params, request.idempotency_key, NO_CONTROL)
 
-    # a job keeps its result in memory and serves it without asking the seals, so it only names the attempt
-    return lambda request, ctl: {"attempt_id": call(lab.run, request.protocol_id, request.idempotency_key, ctl)["attempt"]["id"]}
+    plans = Plans(lab)
+    app.state.plans = plans
+
+    @app.post("/api/lab/plans/preview")
+    def plan_preview(request: PlanRequest):
+        return call(plans.preview, request.protocol_ids, request.budget.model_dump())
+
+    @app.post("/api/lab/plans")
+    def plan_submit(request: PlanSubmit, idempotency_key: str = Header(min_length=1, max_length=80)):
+        return call(plans.submit, request.protocol_ids, request.budget.model_dump(), request.approval_digest,
+                    idempotency_key)
+
+    @app.get("/api/lab/plans")
+    def plan_list():
+        return call(plans.list)
+
+    @app.get("/api/lab/plans/{plan_id}")
+    def plan_view(plan_id: str):
+        return call(plans.view, plan_id)
+
+    @app.post("/api/lab/plans/{plan_id}/run")
+    def plan_run(plan_id: str):
+        return call(plans.run, plan_id, NO_CONTROL)
+
+    @app.post("/api/lab/plans/{plan_id}/cancel")
+    def plan_cancel(plan_id: str):
+        return call(plans.cancel, plan_id)
+
+    # a job keeps its result in memory and serves it without asking the seals, so it only names what it made
+    return {
+        "lab": lambda request, ctl: {"attempt_id": call(lab.run, request.protocol_id, request.idempotency_key,
+                                                        ctl)["attempt"]["id"]},
+        "lab-plan": lambda request, ctl: {"plan_id": call(plans.run, request.plan_id, ctl)["id"]},
+    }

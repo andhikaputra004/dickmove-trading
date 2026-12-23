@@ -186,7 +186,7 @@ class Lab:
             return "Dependensi atau mesin Rust berubah sejak dibekukan."
         return None
 
-    def run(self, protocol_id: str, idempotency_key: str, ctl) -> dict:
+    def run(self, protocol_id: str, idempotency_key: str, ctl, origin: str = "manual") -> dict:
         protocol = self.ledger.protocol(protocol_id)
         if protocol["status"] == "draft":
             raise Conflict("Bekukan protokol sebelum menjalankan.")
@@ -204,7 +204,7 @@ class Lab:
         status = "failed"
         try:
             attempt, new = self.ledger.start_attempt(protocol_id, key, idempotency_key, {
-                "origin": "manual", "snapshot": kept, "effective_range": None, "digest": frozen["digest"]})
+                "origin": origin, "snapshot": kept, "effective_range": None, "digest": frozen["digest"]})
             if not new:  # the same request arrived twice at once: the other one owns the attempt
                 status = before
                 return self.view(attempt["id"])

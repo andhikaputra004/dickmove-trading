@@ -196,3 +196,54 @@ def test_portfolio_refuses_what_it_cannot_convert_or_align(client):
     refused = client.post("/api/lab/portfolios", json={"protocol_ids": [gold["id"], gold["id"]],
                                                        "idempotency_key": "z"})
     assert refused.status_code == 422
+
+
+def hand(intents, capital=10_000, backend="python", opens=None, symbol="XAUUSD", **change):
+    one = flat_sleeve(symbol, 2000.0, 100, 10, **change)
+    for index, price in (opens or {}).items():
+        for key in ("open", "high", "low", "close"):
+            one[key] = one[key].copy()
+            one[key][index:] = price
+    one["intents"] = intents
+    return portfolio.simulate([one], {"capital": capital}, backend=backend)
+
+
+def entry(at, stop, direction=1):
+    return {"at": at, "kind": "entry", "direction": direction, "stop": stop, "target_r": 0.0}
+
+
+@pytest.mark.parametrize("backend", BACKENDS)
+def test_negative_free_margin_with_nothing_to_size_does_not_crash(backend):
+    # margin 2,000 on 2,200; the price falls so that equity is below the margin but above the stop-out level
+    out = hand([entry(5, 1000.0), entry(20, 1000.0)], capital=2200, backend=backend, opens={10: 1985.0})
+    assert [e["reason"] for e in out["events"]] == ["position_open"] and len(out["trades"]) == 1
+
+
+@pytest.mark.parametrize("backend", BACKENDS)
+def test_one_market_alone_follows_the_reference_margin_rule(backend):
+    """The reference takes the order when margin <= balance, commission not reserved, and never shrinks it."""
+    assert [t["lots"] for t in hand([entry(5, 1000.0)], capital=2000, backend=backend, commission=5.0)["trades"]] == [0.1]
+    out = hand([entry(5, 1000.0)], capital=1500, backend=backend)
+    assert not out["trades"] and [e["reason"] for e in out["events"]] == ["insufficient_margin"]
+
+
+@pytest.mark.parametrize("backend", BACKENDS)
+def test_a_same_side_order_on_a_gap_is_refused_before_the_stop_closes(backend):
+    out = hand([entry(5, 1950.0), entry(20, 1800.0)], backend=backend, opens={20: 1900.0})
+    assert [(t["reason"], t["exit_price"]) for t in out["trades"]] == [("sl", 1900.0)]
+    assert [e["reason"] for e in out["events"]] == ["position_open"]
+
+
+@pytest.mark.parametrize("backend", BACKENDS)
+def test_an_opposite_order_on_a_gap_closes_by_signal_first(backend):
+    out = hand([entry(5, 1950.0), entry(20, 2100.0, -1)], backend=backend, opens={20: 1900.0})
+    assert [t["reason"] for t in out["trades"]] == ["signal", "end"]
+
+
+@pytest.mark.parametrize("backend", BACKENDS)
+def test_a_market_without_bars_in_the_window_is_simply_quiet(backend):
+    gold, empty = flat_sleeve("XAUUSD", 2000.0, 100, 10), flat_sleeve("XAGUSD", 30.0, 5000, 10)
+    for key in ("time", "open", "high", "low", "close", "nights"):
+        empty[key] = empty[key][:0]
+    empty["intents"] = []
+    assert len(portfolio.simulate([gold, empty], {"capital": 10_000}, backend=backend)["trades"]) == 1

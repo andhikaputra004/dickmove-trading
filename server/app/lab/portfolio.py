@@ -177,8 +177,8 @@ class Book:
             sleeves[without]["intents"] = []
         return account.simulate(sleeves, acc)
 
-    def alone(self, j, window, arm, rates, acc) -> dict:
-        return account.simulate([self.sleeve(j, window, arm, 1.0, 1.0, rates[j])], acc)
+    def alone(self, j, window, arm, rates, acc, weight=1.0) -> dict:
+        return account.simulate([self.sleeve(j, window, arm, 1.0, weight, rates[j])], acc)
 
 
 def daily_returns(rows, capital) -> dict:
@@ -286,7 +286,8 @@ def study(markets, job, progress) -> dict:
             for j, symbol in enumerate(symbols):
                 runs[(arm, "without_%s" % symbol)].append(
                     (fold["fold"], book.run(fold["test"], arm, 1.0, weights, rates, acc, without=j)))
-                alone[arm] += sum(t["pnl"] for t in book.alone(j, fold["test"], arm, rates, acc)["trades"])
+                alone[arm] += sum(t["pnl"] for t in
+                                  book.alone(j, fold["test"], arm, rates, acc, float(weights[j]))["trades"])
             done += 1
         folds.append(summary)
     progress(total, total)
