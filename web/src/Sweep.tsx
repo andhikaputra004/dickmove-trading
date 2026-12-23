@@ -20,11 +20,11 @@ interface Props {
   dataset: Dataset; timeframe: string; day: Day; strategy: string
   declared: Record<string, unknown>; params: Record<string, unknown>; config: Record<string, unknown>
   start: string; end: string; mode: string; study: string
-  onRun: (result: SweepResult) => void; busy?: boolean
+  onRun: (result: SweepResult) => void; busy?: boolean; projectId?: string
 }
 
 /** Form for a one- or two-parameter grid. Every cell is a trial of the Study ID, so the DSR trial count follows by itself. */
-export function SweepPanel({ dataset, timeframe, day, strategy, declared, params, config, start, end, mode, study, onRun }: Props) {
+export function SweepPanel({ dataset, timeframe, day, strategy, declared, params, config, start, end, mode, study, onRun, projectId }: Props) {
   const numeric = Object.entries(declared).filter(([, v]) => typeof v === 'number').map(([k]) => k)
   const [x, setX] = useState('')
   const [y, setY] = useState(NONE)
@@ -53,6 +53,7 @@ export function SweepPanel({ dataset, timeframe, day, strategy, declared, params
         dataset_id: dataset.id, strategy, timeframe, params, config, ...day, start: parseUtc(start), end: parseUtc(end),
         research_mode: mode, study_id: study.trim(),
         axes: [{ param: xKey, values: xs.values }, ...(yKey === NONE ? [] : [{ param: yKey, values: ys.values }])],
+        ...(projectId ? { project_id: projectId } : {}),
       })
       if (result) onRun(result); else setNote('Sweep dibatalkan; kombinasi yang sudah selesai tetap tercatat sebagai percobaan study.')
     } catch (e) { setError((e as Error).message) }

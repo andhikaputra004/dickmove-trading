@@ -63,10 +63,10 @@ export function AuditView({ rows }: { rows: SelectionAuditRow[] }) {
   )
 }
 
-interface Props { dataset: Dataset; timeframe: string; day: Day; strategy: string; params: Record<string, unknown>; config: Record<string, unknown> }
+interface Props { dataset: Dataset; timeframe: string; day: Day; strategy: string; params: Record<string, unknown>; config: Record<string, unknown>; projectId?: string }
 
 /** Create a selection study (criteria first), run it, lock one candidate and evaluate it once on the sealed final period. */
-export function SelectionPanel({ dataset, timeframe, day, strategy, params, config }: Props) {
+export function SelectionPanel({ dataset, timeframe, day, strategy, params, config, projectId }: Props) {
   const [studies, setStudies] = useState<SelectionStudy[]>([])
   const [audit, setAudit] = useState<SelectionAuditRow[]>([])
   const [param, setParam] = useState('')
@@ -89,6 +89,7 @@ export function SelectionPanel({ dataset, timeframe, day, strategy, params, conf
   const create = () => guard(() => api.createStudy({
     dataset_id: dataset.id, strategy, timeframe, params, config, ...day, axes: [{ param, values: values.split(',').map(Number).filter(Number.isFinite) }],
     n_folds: folds, final_fraction: fraction / 100, criteria: { min_test_trades: minTrades },
+    ...(projectId ? { project_id: projectId } : {}),
   }))
   const execute = (study: SelectionStudy) => guard(() => run('selection', { study_id: study.id }))
   const showAudit = (study: SelectionStudy) => guard(async () => setAudit(await api.studyAudit(study.id)))

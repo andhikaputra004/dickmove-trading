@@ -9,6 +9,7 @@ import zlib
 
 import numpy as np
 
+from . import rust_bridge
 from .entry_exit import trade_efficiency
 
 VERSION = 1
@@ -37,6 +38,9 @@ def finding_seed(seed, finding_id) -> int:
 
 
 def bootstrap_mean_ci(values, seed, level=LEVEL, resamples=RESAMPLES):
+    native = rust_bridge.get_native("diag_bootstrap")
+    if native is not None:
+        return native.diag_bootstrap_mean_ci(values, int(seed) & 0xFFFFFFFFFFFFFFFF, float(level), int(resamples))
     values = np.asarray(values, dtype="float64")
     if len(values) < 2:
         return None

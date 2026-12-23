@@ -1,5 +1,5 @@
 import { useEffect, useState } from 'react'
-import { api, type Dataset, type Day, type Metrics, type MultiTimeframeResult, type Run, type RunSummary, type ScriptInfo, type SweepResult, type Trade, type WalkForwardRun } from './api'
+import { api, type Dataset, type Day, type Metrics, type MultiTimeframeResult, type Project, type Run, type RunSummary, type ScriptInfo, type SweepResult, type Trade, type WalkForwardRun } from './api'
 import { formatNumber, formatPrice, formatTime, parseUtc } from './format'
 import { CompareRuns } from './CompareRuns'
 import { DecisionsPanel } from './DecisionsPanel'
@@ -55,6 +55,10 @@ interface Props {
   onRun: (run: Run | null) => void
   onJump: (run: Run, time: number) => void
   onSimulate: (run: Run, from?: number) => void
+  projectsEnabled?: boolean
+  projects?: Project[]
+  activeProjectId?: string
+  onProjectsChanged?: () => void
 }
 
 export const canLogDecisions = (form: { strategy: string; mode: string; split: boolean; study: string }) =>
@@ -83,7 +87,10 @@ export function runHtfBadge(run: Pick<RunSummary, 'higher_timeframes'>): string 
   return run.higher_timeframes?.length ? `HTF: ${run.higher_timeframes.join(', ')}` : null
 }
 
-export function BacktestPanel({ dataset, timeframe, day, run, onRun, onJump, onSimulate }: Props) {
+export function BacktestPanel({
+  dataset, timeframe, day, run, onRun, onJump, onSimulate,
+  projectsEnabled = false, projects = [], activeProjectId = '', onProjectsChanged,
+}: Props) {
   const [strategies, setStrategies] = useState<ScriptInfo[]>([])
   const [name, setName] = useState('')
   const [params, setParams] = useState<Record<string, unknown>>({})
@@ -91,6 +98,9 @@ export function BacktestPanel({ dataset, timeframe, day, run, onRun, onJump, onS
   const [start, setStart] = useState('')
   const [end, setEnd] = useState('')
   const [runs, setRuns] = useState<RunSummary[]>([])
+  const [runFilter, setRunFilter] = useState('all')
+  const [autoAttach, setAutoAttach] = useState(true)
+  const [activeProjectRunIds, setActiveProjectRunIds] = useState<string[]>([])
   const [error, setError] = useState('')
   const [busy, setBusy] = useState(false)
   /** run the first 70% (train) and the last 30% (test) of the range separately */
@@ -109,15 +119,31 @@ export function BacktestPanel({ dataset, timeframe, day, run, onRun, onJump, onS
 
   const fail = (e: unknown) => setError((e as Error).message)
   const choose = (next: string, list = strategies) => { setName(next); setParams({ ...(list.find((s) => s.name === next)?.params ?? {}) }) }
+  const activeProject = projects.find((p) => p.id === activeProjectId) ?? null
+  const attachProjectId = projectsEnabled && autoAttach && activeProjectId ? activeProjectId : undefined
+
+  async function loadRuns(filter = runFilter) {
+    const query = !projectsEnabled || filter === 'all' ? undefined
+      : filter === 'unassigned' ? { unassigned: true }
+        : filter === 'active' ? (activeProjectId ? { project_id: activeProjectId } : undefined)
+          : { project_id: filter }
+    const [history, activeRuns] = await Promise.all([
+      api.runs(query),
+      projectsEnabled && activeProjectId ? api.runs({ project_id: activeProjectId }) : Promise.resolve<RunSummary[]>([]),
+    ])
+    setRuns(history)
+    setActiveProjectRunIds(activeRuns.map((r) => r.id))
+  }
 
   async function reload() {
     try {
-      const [list, history] = await Promise.all([api.scripts('strategies'), api.runs()])
-      setStrategies(list); setRuns(history)
+      const [list] = await Promise.all([api.scripts('strategies'), loadRuns()])
+      setStrategies(list)
       if (!list.some((s) => s.name === name)) choose(list[0]?.name ?? '', list)
     } catch (e) { fail(e) }
   }
   useEffect(() => { void reload() }, [])
+  useEffect(() => { void loadRuns().catch(fail) }, [runFilter, activeProjectId, projectsEnabled])
   useEffect(() => {
     // default range: the most recent year
     const text = (ms: number) => new Date(ms).toISOString().slice(0, 16)
@@ -131,7 +157,9 @@ export function BacktestPanel({ dataset, timeframe, day, run, onRun, onJump, onS
       const { stop_out_pct, ...margins } = margin
       const body = {
         dataset_id: dataset.id, strategy: name, timeframe, params, start: parseUtc(start), end: parseUtc(end), ...day,
-        config: { ...config, ...margins, stop_out_level: stop_out_pct / 100 }, research_mode: mode, ...(study.trim() ? { study_id: study.trim() } : {}),
+        config: { ...config, ...margins, stop_out_level: stop_out_pct / 100 }, research_mode: mode,
+        ...(study.trim() ? { study_id: study.trim() } : {}),
+        ...(attachProjectId ? { project_id: attachProjectId } : {}),
       }
       if (split) {
         const train = await api.backtest({ ...body, part: 'train', split: SPLIT })
@@ -141,7 +169,8 @@ export function BacktestPanel({ dataset, timeframe, day, run, onRun, onJump, onS
         const logged = logDecisions && canLogDecisions({ strategy: name, mode, split, study })
         setPair(null); onRun(await api.backtest(logged ? { ...body, decision_log: true } : body))
       }
-      setRuns(await api.runs())
+      await loadRuns()
+      if (attachProjectId) onProjectsChanged?.()
     } catch (e) { fail(e) }
     setBusy(false)
   }
@@ -180,15 +209,18 @@ export function BacktestPanel({ dataset, timeframe, day, run, onRun, onJump, onS
           <small className="note">Study ID menghitung jumlah percobaan untuk DSR.</small>
         </details>
         <WalkForwardPanel dataset={dataset} timeframe={timeframe} day={day} strategy={name} params={params} start={start} end={end} run={wf}
-          config={effectiveConfig}
-          onRun={(r) => { setWf(r); void api.runs().then(setRuns) }} />
-        <SelectionPanel dataset={dataset} timeframe={timeframe} day={day} strategy={name} params={params} config={effectiveConfig} />
+          config={effectiveConfig} projectId={attachProjectId}
+          onRun={(r) => { setWf(r); void loadRuns(); if (attachProjectId) onProjectsChanged?.() }} />
+        <SelectionPanel dataset={dataset} timeframe={timeframe} day={day} strategy={name} params={params} config={effectiveConfig} projectId={attachProjectId} />
         <SweepPanel dataset={dataset} timeframe={timeframe} day={day} strategy={name} declared={selected?.params ?? {}} params={params} start={start} end={end} mode={mode} study={study}
-          config={effectiveConfig}
-          onRun={(r) => { setSw(r); void api.runs().then(setRuns) }} />
+          config={effectiveConfig} projectId={attachProjectId}
+          onRun={(r) => { setSw(r); void loadRuns(); if (attachProjectId) onProjectsChanged?.() }} />
         <MultiTimeframePanel dataset={dataset} day={day} strategy={name} params={params} start={start} end={end} mode={mode} study={study} result={mtf}
-          config={effectiveConfig}
-          onRun={(r) => { setMtf(r); void api.runs().then(setRuns) }} />
+          config={effectiveConfig} projectId={attachProjectId}
+          onRun={(r) => { setMtf(r); void loadRuns(); if (attachProjectId) onProjectsChanged?.() }} />
+        {projectsEnabled && activeProject && (
+          <CheckBoxItem label={`Pasang otomatis ke proyek: ${activeProject.name}`} checked={autoAttach} onChange={setAutoAttach} />
+        )}
         <CheckBoxItem label={`Latih/uji ${SPLIT * 100}/${Math.round((1 - SPLIT) * 100)}`} checked={split} onChange={setSplit} />
         {canLogDecisions({ strategy: name, mode, split, study }) && <CheckBoxItem label="Catat keputusan" checked={logDecisions} onChange={setLogDecisions} />}
         <Button variant="primary" disabled={busy || !name || (mode === 'strict' && !study.trim())} onClick={execute}>{busy ? 'Berjalan…' : 'Jalankan backtest'}</Button>
@@ -206,20 +238,47 @@ export function BacktestPanel({ dataset, timeframe, day, run, onRun, onJump, onS
 
       <div className="column">
         <h3>Riwayat run</h3>
+        {projectsEnabled && (
+          <Dropdown
+            label="Filter proyek riwayat run"
+            value={runFilter}
+            options={[
+              { value: 'all', label: 'Semua run' },
+              ...(activeProject ? [{ value: 'active', label: `Proyek aktif: ${activeProject.name}` }] : []),
+              { value: 'unassigned', label: 'Tanpa proyek (Inbox)' },
+              ...projects.filter((p) => p.id !== activeProjectId).map((p) => ({ value: p.id, label: `Proyek: ${p.name}` })),
+            ]}
+            onChange={setRunFilter}
+          />
+        )}
         <Button size="small" variant="secondary" disabled={chosen.length < MIN_COMPARE} onClick={() => setComparing(true)}
           title={`Pilih ${MIN_COMPARE}–${MAX_COMPARE} run dengan kotak centang`}>Bandingkan ({chosen.length})</Button>
         <Table>
-          <TableHeader><TableRow><TableHead /><TableHead>Strategi</TableHead><TableHead>Net</TableHead><TableHead>PF</TableHead><TableHead>Trade</TableHead><TableHead /></TableRow></TableHeader>
+          <TableHeader><TableRow><TableHead /><TableHead>Strategi</TableHead><TableHead>Net</TableHead><TableHead>PF</TableHead><TableHead>Trade</TableHead>{projectsEnabled && activeProject && <TableHead>Proyek</TableHead>}<TableHead /></TableRow></TableHeader>
           <TableBody>
-            {runs.map((r) => (
+            {runs.map((r) => {
+              const inActive = activeProjectRunIds.includes(r.id)
+              return (
               <TableRow key={r.id} className={run?.id === r.id ? 'active' : ''} title={`${JSON.stringify(r.params)}\n${JSON.stringify(r.config)}`}>
                 <TableCell><CheckBoxItem label={<span className="sr-only">Pilih {r.strategy} {r.symbol}</span>} checked={chosen.includes(r.id)} disabled={!chosen.includes(r.id) && chosen.length >= MAX_COMPARE}
                   onChange={(on) => setChosen(on ? [...chosen, r.id] : chosen.filter((id) => id !== r.id))} /></TableCell>
                 <TableCell><Button size="extra-small" variant="tertiary" onClick={() => (r.kind === 'walk-forward' ? api.run(r.id).then((x) => setWf(x as unknown as WalkForwardRun)) : api.run(r.id).then(onRun)).catch(fail)}>{r.kind === 'walk-forward' ? 'WF · ' : ''}{r.strategy} {r.symbol} {r.timeframe}{r.higher_timeframes?.length ? ` · HTF ${r.higher_timeframes.join(',')}` : ''}{r.part ? ` · ${PARTS[r.part]}` : ''}</Button></TableCell>
                 <TableCell>{formatNumber(r.metrics.net_profit)}</TableCell><TableCell>{formatNumber(r.metrics.profit_factor)}</TableCell><TableCell>{r.metrics.trades}</TableCell>
-                <TableCell><Button size="extra-small" variant="tertiary" aria-label="Hapus run" onClick={() => api.deleteRun(r.id).then(() => { if (run?.id === r.id) onRun(null); setChosen((c) => c.filter((id) => id !== r.id)); return reload() }).catch(fail)}>×</Button></TableCell>
+                {projectsEnabled && activeProject && (
+                  <TableCell>
+                    <Button size="extra-small" variant="tertiary" onClick={() => (
+                      inActive
+                        ? api.detachProjectItem(activeProject.id, 'run', r.id)
+                        : api.attachProjectItem(activeProject.id, 'run', r.id)
+                    ).then(() => { onProjectsChanged?.(); return loadRuns() }).catch(fail)}>
+                      {inActive ? 'Lepas' : '+ Pasang'}
+                    </Button>
+                  </TableCell>
+                )}
+                <TableCell><Button size="extra-small" variant="tertiary" aria-label="Hapus run" onClick={() => api.deleteRun(r.id).then(() => { if (run?.id === r.id) onRun(null); setChosen((c) => c.filter((id) => id !== r.id)); onProjectsChanged?.(); return reload() }).catch(fail)}>×</Button></TableCell>
               </TableRow>
-            ))}
+              )
+            })}
           </TableBody>
         </Table>
       </div>
