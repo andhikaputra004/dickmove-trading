@@ -63,3 +63,20 @@ Sumber: [brief-q6-q10.md](brief-q6-q10.md). Semua disetujui di muka; base `origi
 | D23 | κ dipra-daftar oleh pengguna, bukan ditala di inner train; bobot train dihitung per lengan; rebalance per fold | Lebih sedikit derajat bebas; rebalance mingguan ditunda |
 | D24 | Konkurensi 1 (contoh brief: 2). Manifest menerima `protocol_ids`; digest tiap protokol dipatok di dalam manifest | Satu proses anak memudahkan pembukuan budget dan batal |
 | D25 | Niat terbatas `shorter_wait`/`longer_wait` (`wait_bars` 1–8) | Satu parameter, dapat diperiksa penuh |
+
+## Perbaikan audit Q1–Q10
+
+Disetujui di muka (tanpa grill); base `891efcf`. Sumber: audit independen 23 Desember 2026.
+
+| # | Pertanyaan | Keputusan | Alasan |
+|---|---|---|---|
+| D28 | Di mana segel diperiksa? | Satu `Gate` (`app/sealing.py`), saat **membaca**; daftar disensor dengan daftar-izin kolom identitas; cek ulang sesudah hitungan | Cache dan turunan tidak bisa mendahului freeze |
+| D29 | Hasil job inline | Rentang sumber dicatat saat submit, diperiksa saat `/result` | Tidak perlu menyimpan ulang hasil |
+| D30 | Inferensi | Praregistrasi → semua kandidat gagal → `batch-t-20` dilaporkan sebagai deskriptif, `review` mati | Toleransi tidak diubah sesudah melihat hasil |
+| D31 | p metode lama | Dibaca sebagai 1 di Holm; verdict `insufficient` | p yang terlalu kecil bisa menurunkan koreksi percobaan lain |
+| D32 | Migrasi mesin | Endpoint terpisah, draf dan batas holdout disalin, digest baru, lineage; dihitung sebagai pembanding baru | Aturan varian biasa tidak berubah; konservatif untuk Holm |
+| D33 | Status BOS | Tersedia di bar tembus; selain itu di akhir jendela tunggu (juga untuk invalidasi/gap) | Tidak pernah lebih awal dari kenyataan |
+| D34 | Identitas komputasi | Isi data + aturan efektif + periode + versi; `dataset_id` hanya asal | Alias tidak memakai budget atau keluarga Holm dua kali |
+| D35 | Prioritas stop-out serentak | Rugi mengambang terbesar, seri simbol; hanya bila ≥ 2 posisi | Paritas satu simbol dengan broker lama tetap |
+| D36 | Kuotasi ambigu | Portofolio menolak tanpa `fx_rate`; `fx_rate` eksplisit juga dihormati mesin tunggal; tanpa `fx_rate` mesin tunggal tetap 1 | Run lama tidak berubah |
+| D37 | Tes compare flaky | Perbaiki tes (pilih per ID), bukan produk | Akar masalah: refresh riwayat datang sesudah klik pertama; aplikasi menyimpan pilihan per ID |

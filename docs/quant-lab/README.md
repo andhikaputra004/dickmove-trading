@@ -37,29 +37,18 @@ Q6–Q10 (diagnosis, ketahanan, portofolio, antrean, asisten): [q6-q10.md](q6-q1
 
 - `d_t = 10.000 × (Δequity B − Δequity C) / modal awal` per hari perdagangan NY 17:00, hari datar ikut.
 - Hari tidak berpasangan → percobaan gagal, tidak diisi nol.
-- Stationary bootstrap (Politis–Romano) pada pasangan hari, dalam fold, tidak menyambung lintas gap. Seed 1729,
-  10.000 replikasi, L = 5 (sensitivitas 2 dan 10).
+- CI dan p: t batch means yang di-studentisasi (batch 20 hari per fold; sensitivitas 10 dan 40). **Deskriptif**:
+  belum lolos kalibrasi null ([kalibrasi.md](kalibrasi.md)). Domain degenerat: tanpa CI, `insufficient`.
+- Stationary bootstrap (Politis–Romano) tetap dipakai untuk lintasan drawdown di Q7.
 - p satu sisi untuk `H0: mean(d) ≤ δ`, dikoreksi Holm atas semua varian yang pernah dijalankan pada simbol itu.
 - Gerbang: fill ≥ 30 per lengan per fold, hari ≥ 20 × L per fold, batas bawah CI > δ, p Holm ≤ 0,05, efek positif
-  pada biaya 1,5×, drawdown dalam anggaran. Lolos semua = "lanjut ke tinjauan manusia", bukan bukti edge.
+  pada biaya 1,5×, drawdown dalam anggaran. Lolos semua = `descriptive`; "tinjauan manusia" (`review`) dimatikan
+  sampai kalibrasi lolos.
 
-## Kalibrasi (simulasi null sintetis)
+## Kalibrasi
 
-1.000 simulasi per baris, B = 2.000, L = 5, Holm atas 3 perbandingan independen (`bench_lab.py coverage`).
-Kurung siku = interval Monte Carlo 95%.
-
-| AR(1) phi | hari per fold x 5 | cakupan CI 95% (MC 95%) | galat keluarga Holm m=3 (MC 95%) | daya, mean 2 bp |
-|---|---|---|---|---|
-| 0.0 | 100 | 0.938 [0.921, 0.951] | 0.066 [0.052, 0.083] | 0.997 |
-| 0.0 | 250 | 0.951 [0.936, 0.963] | 0.053 [0.041, 0.069] | 1.000 |
-| 0.2 | 100 | 0.918 [0.899, 0.933] | 0.083 [0.067, 0.102] | 0.984 |
-| 0.2 | 250 | 0.935 [0.918, 0.949] | 0.056 [0.043, 0.072] | 1.000 |
-| 0.5 | 100 | 0.889 [0.868, 0.907] | 0.132 [0.112, 0.154] | 0.881 |
-| 0.5 | 250 | 0.914 [0.895, 0.930] | 0.098 [0.081, 0.118] | 0.995 |
-
-Tanpa autokorelasi metode terkalibrasi. **Dengan autokorelasi positif metode terlalu optimistis** (cakupan turun,
-galat keluarga di atas 0,05), terutama pada fold pendek. Keputusan: metode diterima untuk tinjauan manusia, bukan
-untuk klaim; hasil menampilkan peringatan bila autokorelasi lag-1 > 0,2.
+Lihat [kalibrasi.md](kalibrasi.md). Metode persentil versi Q1–Q10 gagal (FWER sampai 19%) dan sudah diganti.
+Hasil lama yang dihitung dengan metode itu kini terbaca `insufficient`.
 
 ## Integritas
 
@@ -67,6 +56,10 @@ untuk klaim; hasil menampilkan peringatan bila autokorelasi lag-1 > 0,2.
   Proses anak hanya menerima jalur dan hash-nya.
 - **Blokir**: hash dataset/partisi, kode mesin+Lab, atau dependensi berubah → percobaan gagal (terlihat di ledger).
 - **Ledger**: percobaan hanya ditambah; retry dan batal terlihat; satu `idempotency_key` = satu percobaan.
+- **Satu gerbang segel** (`server/app/sealing.py`) untuk semua jalur baca: run, ekspor, validasi, X-Ray, CSV WF,
+  daftar (disensor), eksperimen, hasil job, studi. Dicek lagi sesudah hitungan, sebelum menjawab atau menyimpan.
+- **Migrasi mesin**: tombol "Migrasi mesin" membekukan ulang protokol yang sama persis pada mesin sekarang (bukan
+  varian). Induk, segel, dan hasil lama tetap. Versi baru dihitung sebagai pembanding Holm baru.
 - **Segel dicek ulang** saat menyimpan hasil, membaca event, dan ekspor. Ejaan simbol lain (`XAU_USD`, `XAUUSD.m`,
   `GOLD`) dianggap pasar yang sama.
 
@@ -95,7 +88,8 @@ untuk klaim; hasil menampilkan peringatan bila autokorelasi lag-1 > 0,2.
 .venv/bin/pytest -q server                      # DICKMOVE_RUST_ENGINE=0 untuk jalur Python
 cargo test --workspace
 cd web && npm run typecheck && npm test && npx vite build && npx playwright test
-cd server && ../.venv/bin/python bench_lab.py bench     # dan: coverage
+cd web && npx playwright test -c playwright.diag.config.ts
+cd server && ../.venv/bin/python bench_lab.py bench     # kalibrasi: calibrate_inference.py
 ```
 
 ## Batasan
@@ -104,7 +98,9 @@ cd server && ../.venv/bin/python bench_lab.py bench     # dan: coverage
 - Holdout dijaga di aplikasi dan proses anak, bukan terhadap orang atau skrip yang membaca berkas di `DATA_DIR`.
 - Segel dicocokkan lewat nama simbol; dataset yang sama dengan nama tak berkerabat (mis. `TEST1`) tidak dikenali.
 - Run yang dibuat **sebelum** freeze tetap tersimpan; Lab menandai holdout itu "sudah pernah terlihat".
-  Endpoint lama `validate`, Portfolio X-Ray, dan ekspor walk-forward tidak memeriksa segel (sudah begitu sebelum Lab).
+- Mesin backtest tunggal masih menganggap simbol tak dikenal tanpa `fx_rate` berkuotasi mata uang akun; hanya
+  portofolio yang menolaknya.
+- Gerbang menilai rentang yang tercatat pada run/job, bukan isi berkas yang sudah diekspor sebelum freeze.
 - Holm atas eksplorasi adaptif tidak memperbaiki pemilihan; data baru tetap diperlukan.
 - Gap tak terjadwal = jeda > 75 menit selain akhir pekan; hari libur ikut memutus segmen.
 - Screenshot di `bukti/` memakai data sintetis.
