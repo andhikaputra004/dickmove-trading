@@ -68,6 +68,10 @@ Hasil lama yang dihitung dengan metode itu kini terbaca `insufficient`.
   simpan, katalog bukti, percobaan, event, CSV, manifest, studi). Antrean FIFO; lewat 60 detik menjadi 503.
 - **Migrasi mesin**: tombol "Migrasi mesin" membekukan ulang protokol yang sama persis pada mesin sekarang (bukan
   varian). Induk, segel, dan hasil lama tetap. Versi baru dihitung sebagai pembanding Holm baru.
+- **Akhir rentang run** = bar data terakhir yang dipakai (`last` + panjang bar), bukan `end` (open candle terakhir).
+  Arsip tanpa `last` dibatasi akhir candle-nya; bila tidak bisa dipastikan, rentangnya dianggap terbuka.
+- **Paper**: attempt yang segmennya menyentuh segel disensor di daftar; detail, daily, events, reconciliation, evidence,
+  dan perintah dijawab 403. Cek segel dan commit segmen berjalan di bawah kunci segel.
 - **Segel dicek ulang** saat menyimpan hasil, membaca event, dan ekspor. Ejaan simbol lain (`XAU_USD`, `XAUUSD.m`,
   `GOLD`) dianggap pasar yang sama.
 
@@ -121,8 +125,9 @@ cd server && ../.venv/bin/python bench_lab.py bench     # kalibrasi: calibrate_i
 - Route di luar Lab tidak memegang kunci: body-nya diperiksa sesudah selesai, dan ditolak 409 bila ada segel baru
   (segel pasar mana pun). Permintaan tulis yang ditolak mungkin sudah tersimpan (`stored_id` disebut bila ada).
 - Antrean FIFO hanya berlaku dalam satu `Store` (satu proses server). Antarproses, antrean SQLite tidak FIFO.
-- Cek tumpang tindih freeze ↔ study seleksi masih di luar kunci.
-- Teks error di luar Lab (job backtest/sweep, eksperimen gagal, audit seleksi `run_failed`) tidak disensor sesudah segel.
+- Teks error di luar Lab (job backtest/sweep, eksperimen gagal) tidak disensor sesudah segel yang sudah ada.
+- Riwayat candle sebelum `start` run tidak dinilai: run yang mulai sesudah `final_end` sebuah segel masih melihat
+  periode itu sebagai pemanasan indikator.
 - Byte jawaban yang sedang terkirim saat freeze tidak bisa ditarik lagi.
 - Draf dan bukti p buatan kode lama tidak mencatat keluarga koreksinya: p-nya tidak diulang lagi.
 - Di keluarga campuran (satu anggota tersegel), katalog, draf baru, dan simpan ditolak untuk seluruh keluarga; riwayat
