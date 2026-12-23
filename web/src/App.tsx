@@ -10,6 +10,7 @@ import { FLOATING, TOOLS } from './overlays'
 import { FloatingToolbar } from './FloatingToolbar'
 import { ParamsForm } from './ParamsForm'
 import { LabPanel } from './LabPanel'
+import { PaperPanel } from './PaperPanel'
 import { ReplayController } from './replay'
 import { nextEvent } from './simulation'
 import { SimulationBar } from './SimulationBar'
@@ -42,6 +43,7 @@ export function App() {
   const [activeProjectId, setActiveProjectId] = useState(() => stored('activeProject', ''))
   const [activeProjectDetail, setActiveProjectDetail] = useState<ProjectDetail | null>(null)
   const [showLab, setShowLab] = useState(false)
+  const [showPaper, setShowPaper] = useState(false)
   /** a lab opportunity to replay once the chart shows its dataset on M15 */
   const pendingLab = useRef<{ datasetId: string; time: number } | null>(null)
   const [labRequest, setLabRequest] = useState(0)
@@ -370,8 +372,9 @@ export function App() {
             Proyek{activeProjectId ? ' •' : ''}
           </Button>
         )}
-        <Button size="small" variant={showBacktest ? 'primary' : 'secondary'} onClick={() => { setShowBacktest(!showBacktest); setShowLab(false) }}>Backtest</Button>
-        <Button size="small" variant={showLab ? 'primary' : 'secondary'} onClick={() => { setShowLab(!showLab); setShowBacktest(false) }}>Lab</Button>
+        <Button size="small" variant={showBacktest ? 'primary' : 'secondary'} onClick={() => { setShowBacktest(!showBacktest); setShowLab(false); setShowPaper(false) }}>Backtest</Button>
+        <Button size="small" variant={showLab ? 'primary' : 'secondary'} onClick={() => { setShowLab(!showLab); setShowBacktest(false); setShowPaper(false) }}>Lab</Button>
+        <Button size="small" variant={showPaper ? 'primary' : 'secondary'} onClick={() => { setShowPaper(!showPaper); setShowBacktest(false); setShowLab(false) }}>Paper</Button>
       </nav>
 
       {projectsEnabled && (
@@ -461,7 +464,7 @@ export function App() {
           onSelectActive={setActiveProjectId}
           onChanged={() => void reloadProjects()}
           onOpenRun={(id) => {
-            setShowBacktest(true)
+            setShowBacktest(true); setShowPaper(false)
             void api.run(id).then(showRun).catch(fail)
           }}
           onClose={() => setShowProjects(false)}
@@ -483,6 +486,7 @@ export function App() {
         />
       )}
       {showLab && dataset && <LabPanel dataset={dataset} onReplay={replayLab} onSealed={() => { exitReplay(); setLabRequest((n) => n + 1) }} />}
+      {showPaper && <PaperPanel />}
       {showData && <ImportDialog datasets={datasets} onClose={() => setShowData(false)} onChanged={reloadDatasets} />}
     </div>
   )
