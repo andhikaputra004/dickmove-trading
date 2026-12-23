@@ -10,7 +10,7 @@ from ..storage import NotFound
 SCHEMA = """
 CREATE TABLE IF NOT EXISTS lab_protocols (id TEXT PRIMARY KEY, family_id TEXT, created REAL, status TEXT, data TEXT);
 CREATE TABLE IF NOT EXISTS lab_attempts (id TEXT PRIMARY KEY, protocol_id TEXT, trial_key TEXT, attempt_no INTEGER,
-    idempotency_key TEXT UNIQUE, created REAL, status TEXT, data TEXT, result BLOB);
+    idempotency_key TEXT, created REAL, status TEXT, data TEXT, result BLOB, UNIQUE (protocol_id, idempotency_key));
 CREATE TABLE IF NOT EXISTS lab_audit (seq INTEGER PRIMARY KEY AUTOINCREMENT, protocol_id TEXT, ts REAL, action TEXT, detail TEXT);
 """
 
@@ -102,7 +102,8 @@ class Ledger:
                             json.dumps(record)))
         except sqlite3.IntegrityError:
             with self.store._db() as db:
-                row = db.execute("SELECT id FROM lab_attempts WHERE idempotency_key=?", (idempotency_key,)).fetchone()
+                row = db.execute("SELECT id FROM lab_attempts WHERE protocol_id=? AND idempotency_key=?",
+                                 (protocol_id, idempotency_key)).fetchone()
             return self.attempt(row[0]), False
         self.audit(protocol_id, "attempt_started", {"attempt_id": attempt_id, "attempt_no": record["attempt_no"]})
         return dict(record, status="running"), True

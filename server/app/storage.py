@@ -43,13 +43,20 @@ SYMBOL_ALIASES = {"GOLD": "XAUUSD", "SILVER": "XAGUSD"}
 
 
 def canonical_symbol(symbol) -> str:
-    """One name per market, so a re-import under a broker spelling (XAUUSD.m, XAUUSDm, GOLD) stays under the seal."""
-    text = str(symbol or "").upper()
-    head = re.split(r"[._#-]", text.replace("/", ""), maxsplit=1)[0]
+    """One name per market, so a re-import under a broker spelling (XAUUSD.m, XAU_USD, US30.cash, GOLD) stays under
+    the seal. Erring on the side of "same market" only makes a seal stricter."""
+    text = str(symbol or "").upper().replace("/", "")
+    split = re.match(r"^([A-Z]{3})[._-]([A-Z]{3})(?![A-Z])", text)
+    if split and parse_pair(split.group(1) + split.group(2)):
+        return split.group(1) + split.group(2)
+    head = re.split(r"[._#-]", text, maxsplit=1)[0]
     if head in SYMBOL_ALIASES:
         return SYMBOL_ALIASES[head]
-    pair = parse_pair(head[:6])
-    return head[:6] if pair else SYMBOL_ALIASES.get(head.rstrip("M"), text)
+    if parse_pair(head[:6]):
+        return head[:6]
+    if len(head) > 3 and head.endswith("M"):  # the broker's "mini/micro" suffix
+        head = head[:-1]
+    return SYMBOL_ALIASES.get(head, head)
 
 
 class Store:

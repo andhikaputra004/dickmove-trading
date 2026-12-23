@@ -3,12 +3,12 @@
 Every read of results goes through the period seals again, so a seal that appeared after a run still closes it."""
 import importlib.util
 import json
-import os
 import platform
-import selectors
+import queue
 import subprocess
 import sys
 import tempfile
+import threading
 import time
 from pathlib import Path
 
@@ -94,7 +94,12 @@ class Lab:
         info = self.store.dataset(draft["dataset_id"])
         symbol = canonical_symbol(info["symbol"])
         boundary = data.holdout_boundary(info["start"], info["end"], draft["holdout_fraction"])
-        sealed = [seal["final_start"] for seal in self.store.seals(symbol)]
+        seals = self.store.seals(symbol)
+        studies = [s["study_id"] for s in seals if not s["study_id"].startswith("lab:")]
+        if studies:
+            raise Conflict("Study seleksi %s masih menyegel %s; selesaikan evaluasi final-nya dulu, supaya holdout Lab "
+                           "tidak menguncinya selamanya." % (studies[0], symbol))
+        sealed = [seal["final_start"] for seal in seals]
         boundary = min([boundary] + sealed)
         if boundary <= info["start"]:
             raise BadRequest("Seluruh dataset berada di dalam periode yang disegel.")
@@ -111,13 +116,13 @@ class Lab:
         tick = draft["tick"] or spec.default_tick(symbol)
         return {"symbol": symbol, "holdout_start": boundary, "holdout_end": info["end"], "tick": tick,
                 "changed": changed, "seen_before": {"runs": touched, "final_evaluations": opened},
-                "suggested_contract_size": contract_size(symbol),
-                "family_trials": len(self._family_trials(protocol["family_id"]))}
+                "suggested_contract_size": contract_size(symbol), "family_trials": len(self._trials(symbol))}
 
     def preview(self, protocol_id: str) -> dict:
         protocol = self.ledger.protocol(protocol_id)
         if protocol["status"] != "draft":
-            return dict(protocol["frozen"]["plan"], family_trials=len(self._family_trials(protocol["family_id"])))
+            plan = protocol["frozen"]["plan"]
+            return dict(plan, family_trials=len(self._trials(plan["symbol"])))
         plan = self._plan(protocol)
         source = self.store.candle_path(protocol["draft"]["dataset_id"])
         market = Market(data.read_before(source, plan["holdout_start"]))
@@ -192,12 +197,18 @@ class Lab:
         frozen = protocol["frozen"]
         kept, plan = frozen["snapshot"], frozen["plan"]
         key = spec.digest([frozen["digest"], kept["partition_sha256"], kept["engine_sha256"]])
+        # before anything opens the partition: a seal made since the freeze may cover part of it
+        self.guard(plan["symbol"], kept["partition"]["start"], kept["partition"]["end"], "partisi pengembangan Lab")
+        before = protocol["status"]
         if not self.ledger.set_status(protocol_id, ("frozen", "reviewed", "failed"), "running"):
             raise Conflict("Protokol ini sedang berjalan.")
         status = "failed"
         try:
-            attempt, _ = self.ledger.start_attempt(protocol_id, key, idempotency_key, {
+            attempt, new = self.ledger.start_attempt(protocol_id, key, idempotency_key, {
                 "origin": "manual", "snapshot": kept, "effective_range": None, "digest": frozen["digest"]})
+            if not new:  # the same request arrived twice at once: the other one owns the attempt
+                status = before
+                return self.view(attempt["id"])
             try:
                 reason = self._blocked(protocol)
                 if reason:
@@ -213,7 +224,7 @@ class Lab:
                 status = "reviewed"
             except Cancelled:
                 self.ledger.finish_attempt(attempt, "cancelled")
-                status = "frozen"
+                status = before
                 raise
             except BaseException as error:
                 self.ledger.finish_attempt(attempt, "failed", error=str(getattr(error, "detail", error))[-2000:])
@@ -234,30 +245,36 @@ class Lab:
             with open(Path(folder, "err.txt"), "w+b") as errors:
                 child = subprocess.Popen([sys.executable, "-m", "app.lab.runner", str(job_file), str(out_file)],
                                          cwd=str(SERVER_DIR), stdout=subprocess.PIPE, stderr=errors)
-                deadline, pending = time.monotonic() + TIMEOUT_SECONDS, b""
+                deadline, lines = time.monotonic() + TIMEOUT_SECONDS, queue.Queue()
+
+                def read():
+                    for line in child.stdout:
+                        lines.put(line)
+                    lines.put(None)
+
+                reader = threading.Thread(target=read, daemon=True)
+                reader.start()
                 try:
-                    with selectors.DefaultSelector() as ready:
-                        ready.register(child.stdout, selectors.EVENT_READ)
-                        while True:
-                            if ctl.event.is_set():
-                                raise Cancelled()
-                            if time.monotonic() > deadline:
-                                raise BadRequest("Percobaan melebihi batas waktu.")
-                            if not ready.select(0.1):
-                                continue
-                            chunk = os.read(child.stdout.fileno(), 4096)
-                            if not chunk:
-                                break
-                            *lines, pending = (pending + chunk).split(b"\n")
-                            for line in lines:
-                                word = line.split()
-                                if len(word) == 3 and word[0] == b"PROGRESS":
-                                    ctl.progress(int(word[1]), int(word[2]), "Menjalankan fold")
+                    while True:
+                        if ctl.event.is_set():
+                            raise Cancelled()
+                        if time.monotonic() > deadline:
+                            raise BadRequest("Percobaan melebihi batas waktu.")
+                        try:
+                            line = lines.get(timeout=0.1)
+                        except queue.Empty:
+                            continue
+                        if line is None:
+                            break
+                        word = line.split()
+                        if len(word) == 3 and word[0] == b"PROGRESS":
+                            ctl.progress(int(word[1]), int(word[2]), "Menjalankan fold")
                     child.wait(timeout=30)
                 finally:
                     if child.poll() is None:
                         child.kill()
                         child.wait()
+                    reader.join(timeout=5)
                     child.stdout.close()
                 errors.seek(0)
                 tail = errors.read().decode(errors="replace")[-1000:]
@@ -270,11 +287,13 @@ class Lab:
 
     # ---- reading
 
-    def _family_trials(self, family_id: str) -> dict:
-        """digest -> p of every distinct variant of the family that was ever run (a failure counts as p = 1)."""
-        protocols = self.ledger.family(family_id)
+    def _trials(self, symbol: str) -> dict:
+        """digest -> p of every distinct variant ever run on this market, however its draft was made (a failure
+        counts as p = 1). Starting a fresh draft does not start the multiple-testing count over."""
+        protocols = [p["id"] for p in self.ledger.protocols()
+                     if p["status"] != "draft" and p["frozen"]["plan"]["symbol"] == symbol]
         trials = {}
-        for attempt in self.ledger.attempts([p["id"] for p in protocols]):
+        for attempt in self.ledger.attempts(protocols) if protocols else []:
             trials.setdefault(attempt["digest"], 1.0)
             if attempt["status"] == "succeeded":
                 trials[attempt["digest"]] = self.ledger.result(attempt["id"])["evidence"]["primary"]["p"]
@@ -294,7 +313,7 @@ class Lab:
             return {"attempt": attempt, "evidence": None}
         attempt, protocol, result = self._readable(attempt_id, "hasil Lab")
         found, criteria = result["evidence"], protocol["draft"]["criteria"]
-        trials = self._family_trials(protocol["family_id"])
+        trials = self._trials(protocol["frozen"]["plan"]["symbol"])
         digests = list(trials)
         adjusted = stats.holm([trials[d] for d in digests])[digests.index(attempt["digest"])]
         folds = result["folds"]

@@ -1085,6 +1085,9 @@ def create_app(data_dir, strategies_dir, indicators_dir, script_timeout: float =
                  "strategy_sha256": snapshot.file_sha256(path),
                  "dataset_sha256": snapshot.file_sha256(store.candle_path(request.dataset_id)),
                  "contamination": touched, "ranking": None, "overfitting": None, "locked": None, "final": None}
+        if any(seal["study_id"].startswith("lab:") and selection.intersects(start, end, seal["final_start"], seal["final_end"])
+               for seal in store.seals(symbol)):
+            raise HTTPException(409, "Rentang study menyentuh holdout Quant Lab pada %s; batasi end sebelum holdout." % symbol)
         if not store.add_study(study, {"symbol": symbol, "final_start": final_start, "final_end": end}):
             raise HTTPException(409, "Simbol %s sudah punya study dengan periode final yang masih disegel." % symbol)
         store.audit_add(study["id"], "created", {"symbol": symbol, "final_start": final_start, "final_end": end,

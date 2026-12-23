@@ -113,4 +113,5 @@ def register(app, store, guard):
     def daily_csv(attempt_id: str):
         return download(_table(call(lab.daily, attempt_id), DAILY_COLUMNS), "text/csv", "daily-%s.csv" % attempt_id)
 
-    return lambda request, ctl: call(lab.run, request.protocol_id, request.idempotency_key, ctl)
+    # a job keeps its result in memory and serves it without asking the seals, so it only names the attempt
+    return lambda request, ctl: {"attempt_id": call(lab.run, request.protocol_id, request.idempotency_key, ctl)["attempt"]["id"]}

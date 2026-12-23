@@ -16,9 +16,10 @@ jadi tiap baris di bawah dipilih oleh worker dan langsung berlaku. Base: `origin
 | D8 | Kunci 24 bar | Setup baru ditolak selama `i0 - i0_terakhir <= 24` | Satu slot order: keluar waktu dan masuk baru tidak boleh di bar yang sama |
 | D9 | RNG bootstrap | Counter-based SplitMix64(seed, replikasi, posisi) | Paritas bit Python (numpy) vs Rust, aman paralel |
 | D10 | Stres biaya | Jalankan ulang kedua lengan pada 1,5x dan 2x spread/slippage/komisi; swap dilaporkan terpisah | Perubahan biaya bisa mengubah fill |
-| D11 | Perbandingan Holm | Semua varian (digest) berbeda dalam satu keluarga yang pernah dijalankan; gagal = p 1 | Semua percobaan konfirmatori dihitung |
+| D11 | Perbandingan Holm | Semua varian (digest) berbeda pada **simbol yang sama** yang pernah dijalankan, apa pun keluarganya; gagal = p 1 | Draf baru tidak boleh mereset koreksi (temuan review) |
 | D12 | Anak protokol | Tepat satu perubahan semantik dari induk, `family_id` tetap | Sesuai K5 |
 | D13 | AI, aksi final, Q6+ | Tidak dibuat | Di luar cakupan |
+| D15 | Segel Lab dan segel K6 pada simbol yang sama | Tidak ditumpuk: freeze Lab ditolak selama study K6 belum dievaluasi final; study K6 ditolak bila rentangnya menyentuh holdout Lab | Segel Lab tidak pernah dilepas, jadi penumpukan mengunci evaluasi final selamanya |
 | D14 | Decision Log MTF | Dipertahankan apa adanya; Lab punya tabel event sendiri | Brief melarang log opsional jadi bagian kunci trial |
 
 ## Kartu grill singkat

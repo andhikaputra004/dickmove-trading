@@ -232,3 +232,69 @@ def test_segments_break_on_outages_but_not_on_the_weekend_or_the_daily_break():
     friday, sunday = ms("2024-03-08 21:45"), ms("2024-03-10 21:00")
     times = np.array([friday - bar, friday, sunday, sunday + bar, sunday + 6 * bar, sunday + 20 * bar])
     assert runner.segments(times).tolist() == [0, 0, 0, 0, 0, 1]
+
+
+@pytest.mark.parametrize("name,market", [("XAU_USD", "XAUUSD"), ("XAU-USD", "XAUUSD"), ("XAU.USD", "XAUUSD"),
+                                         ("XAUUSDm", "XAUUSD"), ("US30.CASH", "US30"), ("US30M", "US30"),
+                                         ("BTCUSD.X", "BTCUSD"), ("BTCUSDM", "BTCUSD"), ("GOLD.PRO", "XAUUSD")])
+def test_symbol_spellings_share_one_seal(name, market):
+    from app.storage import canonical_symbol
+    assert canonical_symbol(name) == market
+
+
+def test_a_reused_idempotency_key_stays_within_its_protocol(client):
+    _, first = frozen(client)
+    _, second = frozen(client, symbol="EURUSD")
+    one, two = attempt(client, first, "same"), attempt(client, second, "same")
+    assert two["attempt"]["protocol_id"] == second["id"] and one["attempt"]["id"] != two["attempt"]["id"]
+
+
+def study(dataset_id):
+    return {"dataset_id": dataset_id, "strategy": "s", "timeframe": "M15", "axes": [{"param": "n", "values": [1]}],
+            "criteria": {"min_test_trades": 1}}
+
+
+SCRIPT = "PARAMS = {'n': 1}\n\ndef on_bar(ctx):\n    pass\n"
+
+
+def test_lab_and_selection_holdouts_do_not_stack_on_one_symbol(client, dirs):
+    (dirs / "strategies" / "s.py").write_text(SCRIPT)
+    dataset = ok(upload(client, synthetic(), "XAUUSD"))
+    ok(client.post("/api/selection", json=study(dataset["id"])))
+    protocol = ok(client.post("/api/lab/protocols", json=draft(dataset["id"])))
+    refused = client.post("/api/lab/protocols/%s/freeze" % protocol["id"])
+    assert refused.status_code == 409 and "evaluasi final" in refused.text
+    other = ok(upload(client, synthetic(), "EURUSD"))
+    second = ok(client.post("/api/lab/protocols", json=draft(other["id"])))
+    ok(client.post("/api/lab/protocols/%s/freeze" % second["id"]))
+    refused = client.post("/api/selection", json=study(other["id"]))
+    assert refused.status_code == 409 and "Lab" in refused.text
+
+
+def test_a_partition_that_runs_into_a_newer_seal_is_never_opened(client, monkeypatch):
+    dataset, wide = frozen(client)
+    narrow = ok(client.post("/api/lab/protocols", json=draft(dataset["id"], holdout_fraction=0.5)))
+    ok(client.post("/api/lab/protocols/%s/freeze" % narrow["id"]))
+    monkeypatch.setattr(service.subprocess, "Popen", lambda *a, **k: pytest.fail("child must not start"))
+    refused = client.post("/api/lab/protocols/%s/attempts" % wide["id"], json={"idempotency_key": "x"})
+    assert refused.status_code == 403
+    listed = {p["id"]: p for p in ok(client.get("/api/lab/protocols"))}
+    assert listed[wide["id"]]["attempts"] == [] and listed[wide["id"]]["status"] == "frozen"
+
+
+def test_a_job_result_carries_no_numbers(client):
+    _, protocol = frozen(client)
+    job = client.post("/api/jobs", json={"kind": "lab", "request": {"protocol_id": protocol["id"], "idempotency_key": "j"}}).json()
+    for _ in range(600):
+        if ok(client.get("/api/jobs/%s" % job["id"]))["status"] == "succeeded":
+            break
+        time.sleep(0.05)
+    assert list(ok(client.get("/api/jobs/%s/result" % job["id"]))) == ["attempt_id"]
+
+
+def test_a_fresh_draft_on_the_same_symbol_still_counts_in_holm(client):
+    dataset, first = frozen(client)
+    attempt(client, first)
+    other = ok(client.post("/api/lab/protocols", json=draft(dataset["id"], rule={"wait_bars": 4})))
+    other = ok(client.post("/api/lab/protocols/%s/freeze" % other["id"]))
+    assert attempt(client, other, "b")["evidence"]["comparisons"] == 2
