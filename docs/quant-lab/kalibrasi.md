@@ -136,3 +136,58 @@ Semua angka di atas adalah `batch-t-v1` (batch per fold) dan tidak diubah. Repro
 
 Replikasi auditor menghitung cakupan **per CI**; bedanya kecil (mis. `short` seed 31002: 94,116% per CI, 94,10% per
 keluarga) dan tidak mengubah putusan. Praregistrasi v1 dan v2 tidak diubah.
+
+## v3: `prewhite-hac-v3` (dipisah dari v1 dan v2)
+
+Protokol: [kalibrasi-praregistrasi-v3.md](kalibrasi-praregistrasi-v3.md), di-commit (`5e6e73a`) sebelum simulasi.
+Angka v1 dan v2 di atas tidak diubah. v2 pada seed 31001 dan 31002 dijalankan ulang dan identik baris demi baris dengan
+tabel auditor. Ulangi: `cd server && ../.venv/bin/python calibrate_inference_v3.py 31001` (lalu `31002`, `31003`).
+
+**Hasil: LOLOS semua skenario wajib di 31001 dan 31002 (dan di pemeriksaan tambahan 31003).**
+**Tidak diaktifkan:** produksi tetap `batch-t-v2`, `stats.CALIBRATED = False`. Rekomendasi: jangan aktifkan dulu.
+Diagnosis `ar2` menunjukkan FWER 9,1–9,5% begitu ketergantungannya bukan AR(1), jadi kelulusan ini hanya berlaku untuk
+keluarga skenario yang diuji. `ma5` seluruhnya ditahan gerbang autokorelasi (lag-1 0,83).
+
+| seed | skenario | galat marginal | cakupan CI ± 1,96 SE | FWER ± 1,96 SE | ditahan | hasil |
+|---|---|---|---|---|---|---|
+| 31001 | iid | 5.09% | 95.05% ± 0.27 | 5.04% ± 0.61 | 0.00% | lolos |
+| 31001 | ar | 4.83% | 95.25% ± 0.26 | 4.66% ± 0.58 | 0.15% | lolos |
+| 31001 | hetero | 5.19% | 95.01% ± 0.27 | 4.56% ± 0.58 | 0.00% | lolos |
+| 31001 | gap | 4.94% | 95.08% ± 0.27 | 4.70% ± 0.59 | 0.00% | lolos |
+| 31001 | short | 4.38% | 95.71% ± 0.26 | 4.14% ± 0.55 | 6.12% | lolos |
+| 31001 | gaplong | 5.06% | 95.15% ± 0.27 | 5.02% ± 0.61 | 0.00% | info |
+| 31001 | ar08 | 0.00% | - | 0.00% ± 0.00 | 100.00% | info |
+| 31001 | sparse | 4.77% | 95.41% ± 0.26 | 3.70% ± 0.52 | 0.00% | info |
+| 31001 | ma5 | 0.00% | - | 0.00% ± 0.00 | 100.00% | info |
+| 31001 | ar2 | 7.14% | 91.99% ± 0.34 | 9.24% ± 0.80 | 0.00% | info |
+| 31001 | gapindep | 4.30% | 95.86% ± 0.25 | 3.78% ± 0.53 | 0.01% | info |
+| 31002 | iid | 4.84% | 95.16% ± 0.27 | 4.48% ± 0.57 | 0.00% | lolos |
+| 31002 | ar | 4.64% | 95.45% ± 0.26 | 3.86% ± 0.53 | 0.13% | lolos |
+| 31002 | hetero | 4.74% | 95.25% ± 0.27 | 5.12% ± 0.61 | 0.00% | lolos |
+| 31002 | gap | 4.88% | 95.02% ± 0.27 | 4.86% ± 0.60 | 0.00% | lolos |
+| 31002 | short | 4.46% | 95.65% ± 0.26 | 3.62% ± 0.52 | 5.84% | lolos |
+| 31002 | gaplong | 4.76% | 95.31% ± 0.26 | 4.74% ± 0.59 | 0.00% | info |
+| 31002 | ar08 | 0.00% | - | 0.00% ± 0.00 | 100.00% | info |
+| 31002 | sparse | 4.83% | 95.68% ± 0.25 | 3.42% ± 0.50 | 0.00% | info |
+| 31002 | ma5 | 0.00% | - | 0.00% ± 0.00 | 100.00% | info |
+| 31002 | ar2 | 7.04% | 92.06% ± 0.34 | 9.54% ± 0.81 | 0.00% | info |
+| 31002 | gapindep | 4.08% | 96.12% ± 0.24 | 3.14% ± 0.48 | 0.02% | info |
+| 31003 | iid | 5.08% | 94.90% ± 0.27 | 4.82% ± 0.59 | 0.00% | lolos |
+| 31003 | ar | 4.78% | 95.45% ± 0.26 | 4.02% ± 0.54 | 0.12% | lolos |
+| 31003 | hetero | 4.77% | 95.05% ± 0.27 | 4.44% ± 0.57 | 0.00% | lolos |
+| 31003 | gap | 4.93% | 95.23% ± 0.26 | 4.30% ± 0.56 | 0.00% | lolos |
+| 31003 | short | 4.30% | 95.59% ± 0.26 | 3.66% ± 0.52 | 6.00% | lolos |
+| 31003 | gaplong | 5.20% | 95.16% ± 0.27 | 4.88% ± 0.60 | 0.00% | info |
+| 31003 | ar08 | 0.00% | - | 0.00% ± 0.00 | 100.00% | info |
+| 31003 | sparse | 4.87% | 95.56% ± 0.25 | 3.58% ± 0.51 | 0.00% | info |
+| 31003 | ma5 | 0.00% | - | 0.00% ± 0.00 | 100.00% | info |
+| 31003 | ar2 | 7.09% | 92.26% ± 0.33 | 9.14% ± 0.80 | 0.00% | info |
+| 31003 | gapindep | 4.43% | 95.93% ± 0.24 | 4.12% ± 0.55 | 0.01% | info |
+
+- Kriteria tidak diubah. SE MC FWER ±0,31%, jadi satu baris bisa gagal karena kebetulan bahkan untuk metode yang tepat;
+  di sini tidak ada yang gagal.
+- `short` agak konservatif (FWER 3,6–4,1%).
+- Data seed 31001/31002 sudah dilihat saat mendiagnosis v2; 31003 belum.
+- Rust tidak dipakai: satu seed v3 selesai dalam hitungan menit dengan numpy, jadi tidak ada paritas yang perlu dijaga.
+- Keputusan untuk Andhika: memakai v3 di produksi berarti mengubah `stats.py`, yang membuat semua protokol beku perlu
+  "Migrasi". Saran sebelum itu: praregistrasi lanjutan dengan ketergantungan di luar AR(1) sebagai skenario wajib.
