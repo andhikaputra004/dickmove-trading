@@ -12,6 +12,9 @@ Behaviour changes: frozen protocols need "Migrasi mesin" (engine hash changed); 
 
 Report: `docs/quant-lab/laporan-audit-pascamerge.md`.
 
-Tests: pytest 980 (Rust) and 912 + 31 skipped (Python engine), cargo 28, Vitest 137, Playwright 28 + 1.
+Pre-merge audit: p values are censored by their whole correction family, one neutral status for withheld drafts,
+the study list keeps no hash of a sealed series, and the estimate population is shown everywhere.
+
+Tests: pytest 1068 (Rust) and 1000 + 31 skipped (Python engine), cargo 28, Vitest 141, Playwright 29 + 1.
 
 🤖 Generated with [Claude Code](https://claude.com/claude-code)

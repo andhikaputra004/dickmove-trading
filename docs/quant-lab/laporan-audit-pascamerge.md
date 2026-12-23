@@ -25,7 +25,13 @@ UI diperiksa lewat baca kode. Tiga perbaikan atas temuannya tidak direview ulang
 
 | Perintah | Hasil |
 |---|---|
-@@TESTS@@
+| `pytest server` (Rust) | 1068 lulus |
+| `pytest server` (`DICKMOVE_RUST_ENGINE=0`) | 1000 lulus, 31 dilewati |
+| `cargo test -p dickmove-core` | 28 lulus |
+| typecheck, Vitest, Vite build | lulus, 141 lulus, lulus |
+| Playwright umum / diag | 29 lulus / 1 lulus |
+
+Kode yang diuji: `d94f643cd0310f24bb2a2b992842195b1fedf20a`; commit sesudahnya hanya dokumen.
 
 ## Audit pascamerge `2e87d14`
 
