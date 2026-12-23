@@ -7,6 +7,7 @@ pub mod aggregate;
 pub mod broker;
 pub mod importer;
 pub mod instruments;
+pub mod lab;
 pub mod market;
 pub mod metrics;
 pub mod parquet_io;
