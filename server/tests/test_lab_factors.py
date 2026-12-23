@@ -132,3 +132,19 @@ def test_the_evidence_interval_belongs_to_the_median_it_is_printed_with(client):
     cell = out["result"]["ic"]["sweep_depth"]["8"]
     row = next(e for e in out["evidence"] if e["name"] == "ic.sweep_depth.8")
     assert row["value"] == cell["median"] and row["ci"] == cell["median_ci"]
+
+
+def test_a_study_also_runs_as_a_job_that_only_names_the_study(client):
+    import time
+    _, protocol = frozen(client)
+    body = {"study": "factors", "body": {"protocol_id": protocol["id"], "replicates": 200, "idempotency_key": "job"}}
+    job = client.post("/api/jobs", json={"kind": "lab-study", "request": body})
+    assert job.status_code == 202, job.text
+    for _ in range(600):
+        if ok(client.get("/api/jobs/%s" % job.json()["id"]))["status"] == "succeeded":
+            break
+        time.sleep(0.05)
+    result = ok(client.get("/api/jobs/%s/result" % job.json()["id"]))
+    assert list(result) == ["study_id"]
+    bad = {"study": "factors", "body": {"protocol_id": protocol["id"], "idempotency_key": "x", "horizons": [0]}}
+    assert client.post("/api/jobs", json={"kind": "lab-study", "request": bad}).status_code == 422

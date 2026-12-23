@@ -4,6 +4,7 @@ The default engine is a fixed rule. An optional model may be used when it listen
 (DICKMOVE_LAB_MODEL_URL); it is told only enums and numbers, has no tools and cannot write, run or approve anything.
 Either way the answer must pass `validate`, and every sentence and number shown is rendered here from the evidence.
 Saving creates a draft, and only when the person asks."""
+import http.client
 import json
 import os
 import time
@@ -53,10 +54,24 @@ def _constant(_):
     raise Rejected("angka tak hingga")
 
 
-def validate(text: str, parent: dict, allowed: dict) -> dict:
+def evidence_gate(allowed: dict):
+    """Why no draft may come from this evidence, whichever engine answers; None when one may."""
+    if not allowed:
+        return "no_evidence"
+    usable = [e for e in allowed.values() if rules_quality(e) == "ok"]
+    if not usable:
+        return "insufficient_evidence"
+    signs = {1 if e["ci"][0] > 0 else -1 if e["ci"][1] < 0 else 0 for e in usable if e["kind"] == "delta_bp"}
+    return "contradictory_evidence" if {1, -1} <= signs else None
+
+
+def validate(text: str, parent: dict, allowed: dict, intent: str = None) -> dict:
     """`parent` = {wait_bars, hold_bars}; `allowed` = the evidence of this request by id."""
-    if not isinstance(text, str) or len(text.encode()) > MAX_BYTES:
-        raise Rejected("jawaban terlalu besar")
+    try:
+        if not isinstance(text, str) or len(text.encode()) > MAX_BYTES:
+            raise Rejected("jawaban terlalu besar")
+    except UnicodeError:
+        raise Rejected("teks tidak valid")
     try:
         data = json.loads(text, object_pairs_hook=_pairs, parse_constant=_constant)
     except (ValueError, RecursionError) as error:
@@ -77,6 +92,10 @@ def validate(text: str, parent: dict, allowed: dict) -> dict:
     value = change["wait_bars"]
     if not WAIT_RANGE[0] <= value <= WAIT_RANGE[1] or value >= parent["hold_bars"] or value == parent["wait_bars"]:
         raise Rejected("wait_bars di luar rentang atau sama dengan induk")
+    if intent and (value < parent["wait_bars"]) != (intent == "shorter_wait"):
+        raise Rejected("arah perubahan berlawanan dengan niat")
+    if evidence_gate(allowed):
+        raise Rejected("bukti tidak cukup untuk draf")
     claims = data["claims"]
     if not isinstance(claims, list) or not 1 <= len(claims) <= MAX_CLAIMS:
         raise Rejected("jumlah klaim")
@@ -90,6 +109,8 @@ def validate(text: str, parent: dict, allowed: dict) -> dict:
             raise Rejected("bukti tidak diminta atau tidak ada")
         if claim["kind"] != found["kind"] or FIELDS.get(claim["kind"]) != claim["field"]:
             raise Rejected("klaim tidak cocok dengan bukti (metrik, lengan atau field)")
+        if rules_quality(found) != "ok":
+            raise Rejected("klaim memakai bukti yang mutunya kurang")
         if claim["evidence_id"] in seen:
             raise Rejected("klaim ganda")
         seen.add(claim["evidence_id"])
@@ -117,14 +138,10 @@ def rules_quality(item: dict) -> str:
 def rules_engine(intent: str, parent: dict, allowed: dict) -> str:
     """The deterministic form: evidence in, one step of two bars or an abstention."""
     abstain = lambda reason: json.dumps({"action": "abstain", "reason": reason})
-    if not allowed:
-        return abstain("no_evidence")
+    reason = evidence_gate(allowed)
+    if reason:
+        return abstain(reason)
     usable = [e for e in allowed.values() if rules_quality(e) == "ok"]
-    if not usable:
-        return abstain("insufficient_evidence")
-    signs = {1 if e["ci"][0] > 0 else -1 if e["ci"][1] < 0 else 0 for e in usable if e["kind"] == "delta_bp"}
-    if {1, -1} <= signs:
-        return abstain("contradictory_evidence")
     step = -2 if intent == "shorter_wait" else 2
     value = max(WAIT_RANGE[0], min(WAIT_RANGE[1], parent["wait_bars"] + step))
     if value == parent["wait_bars"] or value >= parent["hold_bars"]:
@@ -160,7 +177,7 @@ def call_local_model(url: str, context: dict) -> str:
         with opener.open(request, timeout=TIMEOUT_SECONDS) as response:
             raw = response.read(MAX_BYTES * 4)
         return str(json.loads(raw)["response"])
-    except (OSError, ValueError, KeyError) as error:
+    except (OSError, ValueError, KeyError, TypeError, RecursionError, http.client.HTTPException) as error:
         raise BadRequest("Model lokal tidak menjawab dengan benar: %s" % type(error).__name__)
 
 
@@ -209,10 +226,6 @@ class Assistant:
         parent = self.lab.ledger.protocol(parent_id)
         if parent["status"] == "draft":
             raise Conflict("Induk harus sudah beku.")
-        with self.store._db() as db:
-            recent = db.execute("SELECT COUNT(*) FROM lab_drafts WHERE created>?", (time.time() - 3600,)).fetchone()[0]
-        if recent >= PER_HOUR:
-            raise Conflict("Batas %d draf per jam tercapai." % PER_HOUR)
         catalog = {row["id"]: row for row in self.catalog(parent_id)}  # re-reads the seals
         unknown = [e for e in evidence_ids if e not in catalog]
         if unknown:
@@ -223,8 +236,11 @@ class Assistant:
         context = {"intent": intent, "parent": rule,
                    "evidence": [{k: row[k] for k in ("id", "kind", "arm", "n", "value", "ci", "quality")}
                                 for row in allowed.values()]}
-        model = None
-        if engine == "local-model":
+        model, draft_id = None, self._reserve(parent_id)  # counted even when the call fails
+        gate = evidence_gate(allowed)
+        if engine == "local-model" and gate:
+            text = json.dumps({"action": "abstain", "reason": gate})  # the model is not even asked
+        elif engine == "local-model":
             url = os.environ.get(URL_ENV)
             if not url:
                 raise Conflict("Model lokal belum diatur (%s); pakai engine rules." % URL_ENV)
@@ -235,12 +251,12 @@ class Assistant:
                 raise Conflict(str(error))
         else:
             text = rules_engine(intent, rule, allowed)
-        record = {"id": uuid.uuid4().hex[:12], "parent_id": parent_id, "intent": intent, "engine": engine,
+        record = {"id": draft_id, "parent_id": parent_id, "intent": intent, "engine": engine,
                   "model": model, "schema": SCHEMA_VERSION, "input_sha256": spec.digest(context),
                   "created": int(time.time() * 1000), "evidence_ids": evidence_ids, "reviewer": None,
                   "limits": "Hipotesis eksploratif dari data pengembangan. Bukan bukti edge, bukan saran transaksi."}
         try:
-            answer = validate(text, rule, allowed)
+            answer = validate(text, rule, allowed, intent)
         except Rejected as error:
             record.update(action="rejected", reason=str(error))
         else:
@@ -251,10 +267,21 @@ class Assistant:
                 record.update(change=answer["change"], claims=render(answer["claims"], allowed),
                               diff={"rule.wait_bars": [rule["wait_bars"], answer["change"]["wait_bars"]]})
         with self.store._db() as db:
-            db.execute("INSERT INTO lab_drafts VALUES (?,?,?,?,NULL)",
-                       (record["id"], parent_id, time.time(), json.dumps(record)))
+            db.execute("UPDATE lab_drafts SET data=? WHERE id=?", (json.dumps(record), record["id"]))
         self.lab.ledger.audit(parent_id, "assist_" + record["action"], {"draft_id": record["id"], "engine": engine})
         return record
+
+    def _reserve(self, parent_id: str) -> str:
+        draft_id = uuid.uuid4().hex[:12]
+        record = {"id": draft_id, "parent_id": parent_id, "action": "failed", "created": int(time.time() * 1000)}
+        with self.store._db() as db:
+            db.execute("BEGIN IMMEDIATE")  # count and insert as one, so parallel calls cannot slip past the limit
+            recent = db.execute("SELECT COUNT(*) FROM lab_drafts WHERE created>?", (time.time() - 3600,)).fetchone()[0]
+            if recent >= PER_HOUR:
+                raise Conflict("Batas %d draf per jam tercapai." % PER_HOUR)
+            db.execute("INSERT INTO lab_drafts VALUES (?,?,?,?,NULL)",
+                       (draft_id, parent_id, time.time(), json.dumps(record)))
+        return draft_id
 
     def save(self, draft_id: str) -> dict:
         """The person's own action: a child *draft* with that one change. It is neither frozen nor run."""

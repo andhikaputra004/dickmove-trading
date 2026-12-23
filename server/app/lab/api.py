@@ -85,6 +85,18 @@ class DraftRequest(BaseModel):
     engine: Literal["rules", "local-model"] = "rules"
 
 
+class StudyJobRequest(BaseModel):
+    """A study as a background job: progress and cancel. `body` is that study's own request."""
+    model_config = ConfigDict(extra="forbid")
+    study: Literal["factors", "robustness", "portfolios"]
+    body: dict
+
+    @model_validator(mode="after")
+    def valid_body(self):
+        STUDY_MODELS[self.study].model_validate(self.body)
+        return self
+
+
 class RobustnessRequest(BaseModel):
     model_config = ConfigDict(extra="forbid")
     attempt_id: str
@@ -124,6 +136,9 @@ class PortfolioRequest(BaseModel):
         if self.cap * len(self.protocol_ids) < 1:
             raise ValueError("Cap bobot terlalu kecil untuk jumlah aset.")
         return self
+
+
+STUDY_MODELS = {"factors": FactorRequest, "robustness": RobustnessRequest, "portfolios": PortfolioRequest}
 
 
 def _table(rows, columns) -> str:
@@ -216,20 +231,31 @@ def register(app, store, guard):
     def study_view(study_id: str):
         return call(studies.view, study_id)
 
+    def factors_run(request: FactorRequest, ctl):
+        params = request.model_dump(exclude={"protocol_id", "idempotency_key"})
+        return call(studies.run, "factors", [request.protocol_id], params, request.idempotency_key, ctl)
+
     @app.post("/api/lab/factors")
     def factor_study(request: FactorRequest):
-        params = request.model_dump(exclude={"protocol_id", "idempotency_key"})
-        return call(studies.run, "factors", [request.protocol_id], params, request.idempotency_key, NO_CONTROL)
+        return factors_run(request, NO_CONTROL)
+
+    def robustness_run(request: RobustnessRequest, ctl):
+        params = request.model_dump(exclude={"attempt_id", "idempotency_key"})
+        return call(studies.robustness, request.attempt_id, params, request.idempotency_key, ctl)
 
     @app.post("/api/lab/robustness")
     def robustness_study(request: RobustnessRequest):
-        params = request.model_dump(exclude={"attempt_id", "idempotency_key"})
-        return call(studies.robustness, request.attempt_id, params, request.idempotency_key, NO_CONTROL)
+        return robustness_run(request, NO_CONTROL)
+
+    def portfolios_run(request: PortfolioRequest, ctl):
+        params = request.model_dump(exclude={"protocol_ids", "idempotency_key"})
+        return call(studies.portfolio, request.protocol_ids, params, request.idempotency_key, ctl)
 
     @app.post("/api/lab/portfolios")
     def portfolio_study(request: PortfolioRequest):
-        params = request.model_dump(exclude={"protocol_ids", "idempotency_key"})
-        return call(studies.portfolio, request.protocol_ids, params, request.idempotency_key, NO_CONTROL)
+        return portfolios_run(request, NO_CONTROL)
+
+    runs = {"factors": factors_run, "robustness": robustness_run, "portfolios": portfolios_run}
 
     assistant = Assistant(lab)
 
@@ -281,5 +307,8 @@ def register(app, store, guard):
     return {
         "lab": lambda request, ctl: {"attempt_id": call(lab.run, request.protocol_id, request.idempotency_key,
                                                         ctl)["attempt"]["id"]},
+        # only the id: the numbers are read again through the seals
+        "lab-study": lambda request, ctl: {"study_id": runs[request.study](
+            STUDY_MODELS[request.study].model_validate(request.body), ctl)["study"]["id"]},
         "lab-plan": lambda request, ctl: {"plan_id": call(plans.run, request.plan_id, ctl)["id"]},
     }

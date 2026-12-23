@@ -164,13 +164,42 @@ class Plans:
                 "SELECT position, status, data FROM lab_plan_items WHERE plan_id=? ORDER BY position", (plan_id,))]
 
     def claim_item(self, plan_id: str, position: int):
+        """Take a reserved item: the try and its jobs are on disk before anything is computed."""
         token = uuid.uuid4().hex
         with self.store._db() as db:
-            if db.execute("UPDATE lab_plan_items SET status='running', token=? WHERE plan_id=? AND position=? "
-                          "AND status='reserved'", (token, plan_id, position)).rowcount != 1:
+            db.execute("BEGIN IMMEDIATE")
+            row = db.execute("SELECT data FROM lab_plan_items WHERE plan_id=? AND position=? AND status='reserved'",
+                             (plan_id, position)).fetchone()
+            if row is None:
                 return None
-            self._event(db, plan_id, position, "running")
+            data = json.loads(row[0])
+            data["tries"] += 1
+            db.execute("UPDATE lab_plan_items SET status='running', token=?, data=? WHERE plan_id=? AND position=?",
+                       (token, json.dumps(data), plan_id, position))
+            self._charge(db, plan_id, data["jobs"])
+            self._event(db, plan_id, position, "running", {"try": data["tries"]})
         return token
+
+    def _charge(self, db, plan_id, jobs):
+        plan = json.loads(db.execute("SELECT data FROM lab_plans WHERE id=?", (plan_id,)).fetchone()[0])
+        plan["spent"]["jobs"] += jobs
+        db.execute("UPDATE lab_plans SET data=? WHERE id=?", (json.dumps(plan), plan_id))
+
+    def release_item(self, plan_id: str, position: int, token: str, reason: str, refund: bool = False):
+        """Back to the queue: for a retry (the try stays counted) or because nothing could run (refunded)."""
+        with self.store._db() as db:
+            db.execute("BEGIN IMMEDIATE")
+            row = db.execute("SELECT data FROM lab_plan_items WHERE plan_id=? AND position=? AND token=? "
+                             "AND status='running'", (plan_id, position, token)).fetchone()
+            if row is None:
+                return
+            data = dict(json.loads(row[0]), reason=reason)
+            if refund:
+                data["tries"] -= 1
+                self._charge(db, plan_id, -data["jobs"])
+            db.execute("UPDATE lab_plan_items SET status='reserved', token=NULL, data=? WHERE plan_id=? AND position=?",
+                       (json.dumps(data), plan_id, position))
+            self._event(db, plan_id, position, "busy" if refund else "retry", {"reason": reason})
 
     def commit_item(self, plan_id: str, position: int, token: str, status: str, change: dict) -> bool:
         """Only the holder of the current token may move a running item on."""
@@ -237,6 +266,7 @@ class Plans:
                     if stop:
                         break
                     outcome = self._attempt(plan_id, item, ctl, budget["elapsed_seconds"] - elapsed(), spent)
+                    spent["jobs"] = self._plan(plan_id)["spent"]["jobs"]
                     spent["elapsed_seconds"] = elapsed()
                     self._save(plan, "running")
                     if outcome in ("retry", "infra"):  # every physical failure counts, retried or not
@@ -247,6 +277,8 @@ class Plans:
                             continue
                     elif outcome == "denied":
                         stop = "akses ditolak (segel periode atau input berubah)"
+                    elif outcome == "timeout":
+                        stop = "budget waktu habis"
                     elif outcome == "ok":
                         infra = 0
                     break
@@ -259,68 +291,81 @@ class Plans:
             self._close_open(plan_id, "expired", stop)
         plan["stopped_because"] = stop
         states = [i["status"] for i in self._items(plan_id)]
-        status = "stopped" if stop else "succeeded" if "failed" not in states else "failed"
+        status = ("stopped" if stop else "interrupted" if "reserved" in states  # a busy protocol: run again later
+                  else "failed" if {"failed", "expired"} & set(states) else "succeeded")
         self._save(plan, status)  # a plan cancelled meanwhile stays cancelled
         return self.view(plan_id)
 
     def _attempt(self, plan_id, item, ctl, time_left, spent) -> str:
-        """One physical attempt of one item -> "ok" | "retry" | "infra" | "failed" | "denied" | "lost"."""
+        """One physical attempt of one item -> "ok" | "retry" | "infra" | "failed" | "denied" | "timeout" | "lost"
+        | "busy"."""
         position = item["position"]
-        current = next(i for i in self._items(plan_id) if i["position"] == position)
-        token = self.claim_item(plan_id, position)
-        if token is None:
-            return "lost"
-        protocol = self.lab.ledger.protocol(item["protocol_id"])
-        published = self._succeeded(self._keys(protocol)[0])
-        if published:  # computed before a crash, or by hand meanwhile: not computed again
-            self.commit_item(plan_id, position, token, "succeeded", {"attempt_id": published, "dedup_of": published})
-            return "ok"
-        tries = current["tries"] + 1
         control = Control()
-        self._running[plan_id] = control
+        self._running[plan_id] = control  # before the claim, so a cancel can never miss the attempt
         finished = threading.Event()
+        try:
+            token = self.claim_item(plan_id, position)
+            if token is None:
+                return "lost"
+            tries = next(i for i in self._items(plan_id) if i["position"] == position).get("tries")
+            if tries is None or self._plan(plan_id)["status"] != "running":
+                return "lost"  # cancelled between the claim and the start: the cancel already closed the item
+            protocol = self.lab.ledger.protocol(item["protocol_id"])
+            published = self._succeeded(self._keys(protocol)[0])
+            if published:  # computed before a crash, or by hand meanwhile: not computed again
+                self.commit_item(plan_id, position, token, "succeeded", {"attempt_id": published,
+                                                                         "dedup_of": published})
+                return "ok"
+            if tries > MAX_TRIES:
+                self.commit_item(plan_id, position, token, "failed", {"reason": "jatah percobaan habis"})
+                return "failed"
+            return self._execute(plan_id, item, token, tries, ctl, control, finished, time_left, spent)
+        finally:
+            finished.set()
+            self._running.pop(plan_id, None)
 
-        def watch():  # the outer job's cancel, the owner's cancel and the time budget all stop the child
-            deadline = time.monotonic() + time_left
+    def _execute(self, plan_id, item, token, tries, ctl, control, finished, time_left, spent) -> str:
+        position = item["position"]
+        deadline = time.monotonic() + time_left
+
+        def watch():  # the outer job's cancel and the time budget stop the child too
             while not finished.wait(0.1):
                 if ctl.event.is_set() or time.monotonic() > deadline:
                     control.event.set()
 
         watcher = threading.Thread(target=watch, daemon=True)
         watcher.start()
-        spent["jobs"] += item["jobs"]
         used = cpu_seconds()
         try:
             view = self.lab.run(item["protocol_id"], "plan-%s-%d-%d" % (plan_id, position, tries), control, "plan")
             ok = view["attempt"]["status"] == "succeeded"
             self.commit_item(plan_id, position, token, "succeeded" if ok else "failed",
-                             {"tries": tries, "attempt_id": view["attempt"]["id"]})
+                             {"attempt_id": view["attempt"]["id"]})
             return "ok" if ok else "failed"
         except Cancelled:
             ctl.check()
-            self.commit_item(plan_id, position, token, "expired", {"tries": tries, "reason": "budget waktu habis"})
+            if time.monotonic() > deadline:
+                self.commit_item(plan_id, position, token, "expired", {"reason": "budget waktu habis"})
+                return "timeout"
             return "lost"
         except HTTPException as error:
-            self.commit_item(plan_id, position, token, "failed", {"tries": tries, "reason": str(error.detail)})
+            self.commit_item(plan_id, position, token, "failed", {"reason": str(error.detail)})
             return "denied"
         except Exception as error:
             text = str(getattr(error, "detail", error))[-500:]
+            if isinstance(error, Conflict) and "sedang berjalan" in text:  # someone is running it by hand
+                self.release_item(plan_id, position, token, text, refund=True)
+                return "busy"
             infra = isinstance(error, OSError) or (isinstance(error, BadRequest) and any(m in text for m in INFRA_MARKS))
             if infra and tries < MAX_TRIES:
-                with self.store._db() as db:  # back to the queue, keeping the count of tries
-                    data = dict(current, tries=tries, reason=text)
-                    data.pop("status"), data.pop("position")
-                    db.execute("UPDATE lab_plan_items SET status='reserved', token=NULL, data=? WHERE plan_id=? AND "
-                               "position=? AND token=?", (json.dumps(data), plan_id, position, token))
-                    self._event(db, plan_id, position, "retry", {"reason": text})
+                self.release_item(plan_id, position, token, text)
                 return "retry"
-            self.commit_item(plan_id, position, token, "failed", {"tries": tries, "reason": text})
+            self.commit_item(plan_id, position, token, "failed", {"reason": text})
             return "infra" if infra else "denied" if isinstance(error, Conflict) else "failed"
         finally:
             spent["cpu_seconds"] += cpu_seconds() - used
             finished.set()
             watcher.join(timeout=2)
-            self._running.pop(plan_id, None)
 
     # ---- reading
 
@@ -345,7 +390,11 @@ class Plans:
                   "physical_attempts": len(attempts),
                   "manual_attempts": sum(a.get("origin") == "manual" for a in attempts),
                   "confirmatory_tests": len({a["digest"] for a in attempts})}
-        complete = all(i["status"] == "succeeded" or (i["status"] == "duplicate" and i["dedup_of"]) for i in items)
+        # a duplicate only counts when the computation it points to really exists
+        with self.store._db() as db:
+            keys = dict(db.execute("SELECT position, trial_key FROM lab_plan_items WHERE plan_id=?", (plan_id,)))
+        complete = all(i["status"] == "succeeded"
+                       or (i["status"] == "duplicate" and self._succeeded(keys[i["position"]])) for i in items)
         return dict(plan, items=items, events=events, counts=counts,
                     reserved_jobs=sum(i["jobs"] for i in items if i["status"] not in ("rejected", "duplicate")),
                     promotable=plan["status"] == "succeeded" and complete)

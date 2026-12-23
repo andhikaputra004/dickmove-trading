@@ -179,3 +179,63 @@ def test_a_stale_worker_cannot_publish(client):
 def test_there_is_no_final_action(client):
     routes = [r.path for r in client.app.routes if r.path.startswith("/api/lab")]
     assert routes and not [r for r in routes if "final" in r or "unseal" in r or "release" in r]
+
+
+def test_a_crash_keeps_the_count_of_tries_and_the_spend(client, dirs):
+    _, protocols = variants(client, 1)
+    plan = approved(client, protocols)
+    plans = client.app.state.plans
+    assert plans._save(plans._plan(plan["id"]), "running", ("approved",))
+    assert plans.claim_item(plan["id"], 0)  # ... and the server dies here
+    from app.lab import loop as module
+    again = module.Plans(plans.lab)
+    view = again.view(plan["id"])
+    assert view["status"] == "interrupted" and view["items"][0]["tries"] == 1 and view["spent"]["jobs"] == 16
+    done = execute(client, view)
+    assert done["status"] == "succeeded" and done["spent"]["jobs"] == 32 and done["items"][0]["tries"] == 2
+
+
+def test_a_duplicate_of_an_unrun_item_is_not_promotable(client):
+    _, protocols = variants(client, 1)
+    approved(client, protocols, "a")
+    other = execute(client, approved(client, protocols, "b"))
+    assert states(other) == ["duplicate"] and not other["promotable"]
+
+
+def test_running_out_of_time_is_not_success(client, monkeypatch):
+    _, protocols = variants(client, 1)
+    plan = approved(client, protocols, elapsed_seconds=0.5)
+    real = child.subprocess.Popen
+    monkeypatch.setattr(child.subprocess, "Popen",
+                        lambda a, **k: real([a[0], "-c", "import time; time.sleep(30)"], **k))
+    plan = execute(client, plan)
+    assert plan["status"] == "stopped" and states(plan) == ["expired"] and "waktu" in plan["stopped_because"]
+    assert not plan["promotable"]
+
+
+def test_a_cancel_between_claim_and_start_still_stops_the_child(client, monkeypatch):
+    _, protocols = variants(client, 1)
+    plan = approved(client, protocols)
+    plans = client.app.state.plans
+    real = plans.claim_item
+
+    def claim_then_cancel(plan_id, position):
+        token = real(plan_id, position)
+        plans.cancel(plan_id)
+        return token
+
+    monkeypatch.setattr(plans, "claim_item", claim_then_cancel)
+    monkeypatch.setattr(child.subprocess, "Popen", lambda *a, **k: pytest.fail("child must not start"))
+    plan = execute(client, plan)
+    assert plan["status"] == "cancelled" and states(plan) == ["cancelled"]
+
+
+def test_a_busy_protocol_leaves_the_item_for_later_and_charges_nothing(client):
+    _, protocols = variants(client, 1)
+    plan = approved(client, protocols)
+    ledger = client.app.state.plans.lab.ledger
+    assert ledger.set_status(protocols[0]["id"], ("frozen",), "running")
+    view = execute(client, plan)
+    assert view["status"] == "interrupted" and states(view) == ["reserved"] and view["spent"]["jobs"] == 0
+    assert ledger.set_status(protocols[0]["id"], ("running",), "frozen")
+    assert execute(client, view)["status"] == "succeeded"

@@ -142,3 +142,6 @@ td.mtf-error { white-space: normal; min-width: 220px; }
 .lab-panel .level-4 line { stroke: #1baf7a; }
 .export-links a { margin-right: 12px; }
 .lab-actions { display: flex; gap: 8px; flex-wrap: wrap; }
+.lab-panel .band { fill: #2a78d6; opacity: 0.16; }
+.lab-panel .badge { border: 1px solid currentColor; border-radius: 4px; padding: 0 6px; }
+.lab-panel circle.hit { cursor: pointer; }

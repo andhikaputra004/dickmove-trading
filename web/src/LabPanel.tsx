@@ -3,6 +3,7 @@ import { api, type Candle, type Dataset, type LabAuditRow, type LabDraft, type L
 import { formatNumber, formatPrice, formatTime } from './format'
 import { JobProgress } from './JobProgress'
 import { useJob } from './jobs'
+import { LabResearch, VIEWS, type LabViewName } from './LabResearch'
 import { CumulativeDiff, FoldDiagram, SetupChart } from './LabCharts'
 import { Button, Callout, Dropdown, Input, Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from './ui'
 
@@ -206,6 +207,7 @@ export function LabPanel({ dataset, onReplay, onSealed }: { dataset: Dataset; on
   const [audit, setAudit] = useState<LabAuditRow[]>([])
   const [error, setError] = useState('')
   const [busy, setBusy] = useState(false)
+  const [tab, setTab] = useState<LabViewName>('experiment')
   const { job, run, cancel } = useJob()
   const current = protocols.find((p) => p.id === selected) ?? null
   const latest = useRef<string | null>(null)
@@ -279,8 +281,12 @@ export function LabPanel({ dataset, onReplay, onSealed }: { dataset: Dataset; on
       </aside>
       <div className="lab-main">
         <h4>Quant Lab {current && <span data-testid="lab-status">· {LAB_STATUS[current.status]}</span>}</h4>
+        <nav className="lab-actions" aria-label="Bagian Lab">
+          {VIEWS.map(([value, text]) => <Button key={value} size="extra-small" variant={tab === value ? 'primary' : 'tertiary'} aria-pressed={tab === value} onClick={() => { setTab(value); if (value !== 'experiment') void reload() }}>{text}</Button>)}
+        </nav>
         {error && <Callout variant="danger" description={error} />}
-        {(!current || current.status === 'draft') ? (
+        {tab !== 'experiment' ? <LabResearch view={tab} protocols={protocols} onChanged={() => void reload()} />
+        : (!current || current.status === 'draft') ? (
           <>
             <DraftForm key={form} draft={draft} onChange={(next) => { scope.current++; setDraft(next); setPlan(null) }} />
             <Button size="small" variant="secondary" disabled={busy} onClick={inspect}>Simpan &amp; periksa spesifikasi</Button>

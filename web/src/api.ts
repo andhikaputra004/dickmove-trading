@@ -124,7 +124,7 @@ export interface MultiTimeframeResult {
   failed: number
   rows: MultiTimeframeRow[]
 }
-export type JobKind = 'backtest' | 'walk-forward' | 'sweep' | 'cost-sensitivity' | 'multi-timeframe' | 'entry-variants' | 'experiment' | 'selection' | 'lab'
+export type JobKind = 'backtest' | 'walk-forward' | 'sweep' | 'cost-sensitivity' | 'multi-timeframe' | 'entry-variants' | 'experiment' | 'selection' | 'lab' | 'lab-plan' | 'lab-study'
 export interface Job {
   id: string; kind: JobKind; status: 'queued' | 'running' | 'succeeded' | 'failed' | 'cancelled'
   progress: { done: number; total: number; message: string }; cancel_requested: boolean
@@ -392,6 +392,17 @@ export const api = {
   labAttempt: (id: string) => request<LabView>(`/lab/attempts/${id}`),
   labEvents: (id: string) => request<LabEvent[]>(`/lab/attempts/${id}/events`),
   labAudit: (id: string) => request<LabAuditRow[]>(`/lab/protocols/${id}/audit`),
+  labStudy: <T>(id: string) => request<T>(`/lab/studies/${id}`),
+  labEvidence: <T>(protocolId: string) => request<T>(`/lab/evidence?${query({ protocol_id: protocolId })}`),
+  labDraftAsk: <T>(body: object) => request<T>('/lab/drafts', json('POST', body)),
+  labDraftSave: (id: string) => request<LabProtocol>(`/lab/drafts/${id}/save`, { method: 'POST' }),
+  labPlans: <T>() => request<T>('/lab/plans'),
+  labPlanPreview: <T>(body: object) => request<T>('/lab/plans/preview', json('POST', body)),
+  labPlanSubmit: <T>(body: object, key: string) => {
+    const init = json('POST', body)
+    return request<T>('/lab/plans', { ...init, headers: { ...init.headers, 'Idempotency-Key': key } })
+  },
+  labPlanCancel: <T>(id: string) => request<T>(`/lab/plans/${id}/cancel`, { method: 'POST' }),
   datasets: () => request<Dataset[]>('/datasets'),
   preview: (file: File) => request<{ mapping: Mapping; rows: string[][] }>('/preview', form({ file: file.slice(0, 65536) })),
   importCsv: (file: File, symbol: string, timezone: string, mapping: Mapping) =>

@@ -181,6 +181,7 @@ def test_foreign_and_sealed_evidence_is_refused(client):
 
 def test_without_a_local_model_the_engine_says_so_and_a_bad_answer_is_logged(client, monkeypatch):
     parent, catalog = ready(client)
+    monkeypatch.setattr(assistant, "rules_quality", lambda item: "ok")  # short synthetic data is never enough
     monkeypatch.delenv(assistant.URL_ENV, raising=False)
     assert ask(client, parent, [catalog[0]["id"]], engine="local-model").status_code == 409
     monkeypatch.setenv(assistant.URL_ENV, "http://127.0.0.1:9/api/generate")
@@ -198,3 +199,27 @@ def test_without_a_local_model_the_engine_says_so_and_a_bad_answer_is_logged(cli
     log = ok(client.get("/api/lab/drafts"))
     assert log[0]["action"] == "rejected" and len(log[0]["input_sha256"]) == 64
     assert client.post("/api/lab/drafts/%s/save" % out["id"]).status_code == 409
+
+
+@pytest.mark.parametrize("quality,intent,wait", [("insufficient", "shorter_wait", 4), ("ok", "longer_wait", 4),
+                                                 ("ok", "shorter_wait", 8)])
+def test_a_model_draft_obeys_the_evidence_and_the_intent(quality, intent, wait):
+    allowed = {"e_sample_size": dict(ALLOWED["e_sample_size"], quality=quality)}
+    with pytest.raises(assistant.Rejected):
+        assistant.validate(answer({"wait_bars": wait}), PARENT, allowed, intent)
+
+
+@pytest.mark.parametrize("text", ['"\ud800"', "[" * 5000 + "]" * 5000, '{"action":"abstain","reason":["no_evidence"]}'])
+def test_hostile_replies_are_rejections_not_crashes(text):
+    with pytest.raises(assistant.Rejected):
+        assistant.validate(text, PARENT, ALLOWED)
+
+
+def test_every_call_counts_against_the_hourly_limit(client, monkeypatch):
+    parent, catalog = ready(client)
+    monkeypatch.setattr(assistant, "PER_HOUR", 2)
+    monkeypatch.setenv(assistant.URL_ENV, "http://127.0.0.1:9/api/generate")
+    monkeypatch.setattr(assistant, "rules_quality", lambda item: "ok")
+    assert ask(client, parent, [catalog[0]["id"]], engine="local-model").status_code == 400  # nothing listens
+    assert ask(client, parent, []).status_code == 200
+    assert ask(client, parent, []).status_code == 409
