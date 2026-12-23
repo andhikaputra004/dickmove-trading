@@ -39,6 +39,7 @@ CREATE INDEX IF NOT EXISTS project_hypotheses_by_project ON project_hypotheses (
 CREATE TABLE IF NOT EXISTS project_hypothesis_revisions (hypothesis_id TEXT, rev INTEGER, created REAL, data TEXT, PRIMARY KEY (hypothesis_id, rev));
 """
 CACHE_SIZE = 12
+SEAL_WAIT_SECONDS = 60
 
 
 class NotFound(LookupError):
@@ -85,6 +86,18 @@ class Store:
 
     def candle_path(self, dataset_id: str) -> Path:
         return self.root / "candles" / ("%s.parquet" % dataset_id)
+
+    @contextmanager
+    def seal_lock(self):
+        """While held no seal can be added, by this process or another one on the same data. Every writer of a seal
+        takes it, and so does every answer that must not be older than the seals it was checked against. It is a
+        database of its own, so the holder may still write to app.db. Not reentrant."""
+        connection = sqlite3.connect(str(self.root / "seals.lock"), timeout=SEAL_WAIT_SECONDS, isolation_level=None)
+        try:
+            connection.execute("BEGIN IMMEDIATE")
+            yield
+        finally:
+            connection.close()  # drops the lock
 
     # datasets
 
@@ -267,7 +280,7 @@ class Store:
     def add_study(self, study: dict, seal: dict) -> bool:
         """Insert the study and its seal together; False when the symbol already has an active seal (also under a race)."""
         try:
-            with self._lock, self._db() as db:
+            with self.seal_lock(), self._lock, self._db() as db:
                 db.execute("INSERT INTO seals VALUES (?,?,?,?,0)",
                            (study["id"], seal["symbol"], seal["final_start"], seal["final_end"]))
                 db.execute("INSERT INTO selection_studies VALUES (?,?,?)", (study["id"], study["created"], json.dumps(study)))

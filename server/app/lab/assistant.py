@@ -37,9 +37,10 @@ MAX_CLAIMS = 10
 MAX_BYTES = 8_192
 PER_HOUR = 30
 TIMEOUT_SECONDS = 30
-# what a record still says when a source of it may not be read: what was asked, never how it came out. `model` (not
-# asked when the evidence is weak), `reviewer` and the saved child (only a draft can be saved) would tell
-WITHHELD_KEEPS = ("id", "parent_id", "intent", "engine", "schema", "created", "limits")
+# what a record still says when a source of it may not be read: which request it was, never how it came out. `model`
+# (not asked when the evidence is weak), `reviewer` and the saved child (only a draft can be saved) would tell. What was
+# asked is left out too: a reservation of older code does not have it, and its shape must not differ from the others
+WITHHELD_KEEPS = ("id", "parent_id", "created")
 WITHHELD = "withheld"  # the one status every outside view gives such a record
 
 SCHEMA = """
@@ -251,6 +252,11 @@ class Assistant:
                            (row["id"], row["protocol_id"], row["source_id"], json.dumps(row)))
         return rows
 
+    def evidence(self, protocol_id: str) -> list:
+        """The catalog as an answer: no seal can appear between reading it and handing it out."""
+        with self.store.seal_lock():
+            return self.catalog(protocol_id)
+
     def draft(self, parent_id: str, intent: str, evidence_ids: list, engine: str) -> dict:
         parent = self.lab.ledger.protocol(parent_id)
         if parent["status"] == "draft":
@@ -285,6 +291,10 @@ class Assistant:
                     raise Conflict(str(error))
             except Exception:
                 self.lab.ledger.audit(parent_id, "assist_failed", {"draft_id": draft_id, "engine": engine})
+                # a source sealed meanwhile: that the model was asked at all would say the evidence was enough
+                closed = self._released(dict(asked, id=draft_id, action="failed"))
+                if closed.get("withheld"):
+                    return closed
                 raise
         else:
             text = rules_engine(intent, rule, allowed)
@@ -303,7 +313,13 @@ class Assistant:
         with self.store._db() as db:
             db.execute("UPDATE lab_drafts SET data=? WHERE id=?", (json.dumps(record), record["id"]))
         self.lab.ledger.audit(parent_id, "assist_" + record["action"], {"draft_id": record["id"], "engine": engine})
-        return record
+        return self._released(record)
+
+    def _released(self, record: dict) -> dict:
+        """What may be handed out of a record now that it is ready. The seals were read when the request came in; they
+        are read again here, and a freeze that runs at the same time is either seen or waits."""
+        with self.store.seal_lock():
+            return self._access(record, Gate(self.store))[0]
 
     def _reserve(self, asked: dict) -> str:
         draft_id, parent_id = uuid.uuid4().hex[:12], asked["parent_id"]
@@ -319,6 +335,10 @@ class Assistant:
 
     def save(self, draft_id: str) -> dict:
         """The person's own action: a child *draft* with that one change. It is neither frozen nor run."""
+        with self.store.seal_lock():  # checked and made as one: a freeze comes before both or after both
+            return self._save(draft_id)
+
+    def _save(self, draft_id: str) -> dict:
         with self.store._db() as db:
             row = db.execute("SELECT data, saved FROM lab_drafts WHERE id=?", (draft_id,)).fetchone()
         if not row:
@@ -375,7 +395,8 @@ class Assistant:
         or the other would itself tell something about a sealed number."""
         claims = record.get("claims", [])
         ids = list(record.get("evidence_ids") or []) + [c["evidence_id"] for c in claims]
-        if not ids and not any(key in record for key in ("claims", "diff", "change")):
+        # a reservation of older code has no list of sources at all: that is not the same as having read none
+        if "evidence_ids" in record and not ids and not any(key in record for key in ("claims", "diff", "change")):
             return record, {}, set()  # nothing was read: asked over no evidence
         rows = {e: self._source(e, gate) for e in set(ids)}
         closed_p = set()
@@ -397,6 +418,10 @@ class Assistant:
         return record, rows, closed_p
 
     def log(self) -> list:
+        with self.store.seal_lock():
+            return self._log()
+
+    def _log(self) -> list:
         """The records. Every source a record depends on is authorised now, whatever engine computed it: the attempt
         of each piece of evidence and, for a p, the whole family its correction read. A p of open sources is still
         only repeated while it is the current one."""
@@ -418,14 +443,27 @@ class Assistant:
         return out
 
     def audit_rows(self, protocol_id: str) -> list:
-        """The protocol's audit trail as it may be read from outside; the table itself keeps what happened."""
-        gate, out = Gate(self.store), []
-        for row in self.lab.ledger.audit_rows(protocol_id):
-            if row["action"].startswith("assist_"):
-                draft_id = row["detail"].get("draft_id")
-                with self.store._db() as db:
-                    stored = db.execute("SELECT data FROM lab_drafts WHERE id=?", (draft_id,)).fetchone()
-                if not stored or self._access(json.loads(stored[0]), gate)[0].get("withheld"):
-                    row = dict(row, action="assist_" + WITHHELD)
-            out.append(row)
-        return out
+        """The protocol's audit trail as it may be read from outside; the table itself keeps what happened.
+
+        A withheld request shows one entry of one shape, whether or not the table has one for it (older code wrote
+        none for a failed model call). Entries are numbered within this view: a number of the table would leave a gap
+        where one is missing."""
+        with self.store.seal_lock():
+            gate = Gate(self.store)
+            with self.store._db() as db:
+                stored = {i: json.loads(data) for i, data in db.execute(
+                    "SELECT id, data FROM lab_drafts WHERE parent_id=? ORDER BY created", (protocol_id,))}
+            hidden = {i: {"ts": r["created"] / 1000, "action": "assist_" + WITHHELD, "detail": {"draft_id": i}}
+                      for i, r in stored.items() if self._access(r, gate)[0].get("withheld")}
+            out, seen = [], set()
+            for row in self.lab.ledger.audit_rows(protocol_id):
+                if row["action"].startswith("assist_"):
+                    draft_id = row["detail"].get("draft_id")
+                    seen.add(draft_id)
+                    if draft_id not in stored:  # its record is gone: nothing can be checked
+                        row = dict(row, action="assist_" + WITHHELD, detail={"draft_id": draft_id})
+                    row = hidden.get(draft_id, row)
+                out.append(row)
+            out += [row for i, row in hidden.items() if i not in seen]
+        out.sort(key=lambda row: row["ts"])  # stable: the table's own order among equal times
+        return [{"seq": n, "ts": r["ts"], "action": r["action"], "detail": r["detail"]} for n, r in enumerate(out, 1)]

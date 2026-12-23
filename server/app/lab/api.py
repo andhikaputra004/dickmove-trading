@@ -271,7 +271,7 @@ def register(app, store, guard):
 
     @app.get("/api/lab/evidence")
     def evidence_catalog(protocol_id: str):
-        return call(assistant.catalog, protocol_id)
+        return call(assistant.evidence, protocol_id)
 
     @app.post("/api/lab/drafts")
     def assist(request: DraftRequest):

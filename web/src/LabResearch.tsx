@@ -311,7 +311,7 @@ function Queue({ protocols, onChanged }: { protocols: LabProtocol[]; onChanged: 
 
 interface Evidence { id: string; kind: string; arm: string; n: number; quality: string; source_id: string; value: number; unit: string; population?: LabPopulation }
 interface Draft {
-  id: string; action: 'draft' | 'abstain' | 'rejected'; reason?: string; engine: string; limits: string
+  id: string; action: 'draft' | 'abstain' | 'rejected' | 'withheld'; reason?: string; engine: string; limits: string
   claims?: { evidence_id: string; text: string }[]; diff?: Record<string, [number, number]>
 }
 const MAX_PICKED = 10 // the server's limit per draft
@@ -349,6 +349,7 @@ function Assist({ protocols, onChanged }: { protocols: LabProtocol[]; onChanged:
       {draft && (
         <div data-testid="assist-result">
           {draft.action === 'abstain' && <Callout variant="info" description={`Abstain: ${ABSTAIN[draft.reason ?? ''] ?? draft.reason}`} />}
+          {draft.action === 'withheld' && <Callout variant="info" description="Hasil disembunyikan: sumber buktinya tidak boleh dibaca lagi (periode disegel)." />}
           {draft.action === 'rejected' && <Callout variant="danger" description={`Jawaban ditolak validator: ${draft.reason}`} />}
           {draft.action === 'draft' && (
             <>

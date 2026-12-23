@@ -125,3 +125,28 @@ Disetujui di muka (tanpa grill). Sumber: audit independen pra-merge 23 Desember 
 | D59 | Panggilan model gagal | Reservasi memuat permintaan dan id bukti; gagal dicatat `assist_failed` | Supaya segel bisa menahannya sama seperti abstain tanpa model |
 | D60 | Daftar studi | `sources` dan `error` dibuang bila partisi salah satu protokol tersegel atau tak terverifikasi | `daily_sha256` adalah hash deret tersegel |
 | D61 | Populasi estimasi | `population` (total, dipakai, dikecualikan, rerata semua hari, rerata hari dipakai, fallback) di percobaan, Q7, Q8, Q10, manifest, UI. `n` bukti = hari di balik estimasi | Hari yang dibuang bisa membalik tanda |
+
+## Audit lanjutan 173db6b (2026-12-23)
+
+Semua keputusan di bawah adalah rekomendasi yang disetujui otomatis oleh Andhika (brief tugas).
+
+1. **Kunci segel (P0).** `Store.seal_lock()` adalah kunci tulis pada database terpisah `data/seals.lock`, jadi berlaku
+   juga antar proses. Penulis segel (freeze, migrasi, study seleksi) memegangnya. Jawaban draf diperiksa ulang di
+   bawahnya sesaat sebelum dikembalikan; simpan diperiksa dan dibuat di bawahnya; katalog bukti, riwayat draf dan
+   audit dibaca di bawahnya. Titik urutnya adalah pemeriksaan terakhir: freeze yang selesai lebih dulu selalu terlihat,
+   freeze yang menunggu terjadi sesudah jawaban terbentuk. Byte yang sedang dikirim tidak bisa ditarik lagi.
+2. **Gagal model sesudah segel.** Bila sumber tertutup saat model gagal, jawabannya proyeksi `withheld` (200), bukan
+   error: error hanya muncul bila model ditanya, jadi ia memberi tahu bahwa ambang mutu dilewati.
+3. **Proyeksi tersensor diperkecil (P1)** menjadi `id`, `parent_id`, `created`, `action`, `withheld`. `intent`, `engine`,
+   `schema`, `limits` dibuang karena reservasi 434cceb tidak memilikinya.
+4. **Reservasi lama tanpa daftar sumber** (tanpa kunci `evidence_ids`) disensor selalu, juga sebelum segel: asalnya
+   tidak bisa dibuktikan. Tidak ada baris yang ditulis ulang (dipilih sensor, bukan migrasi data).
+5. **Audit publik** menampilkan satu entri `assist_withheld` berdetail `draft_id` saja untuk tiap permintaan yang
+   disensor, juga bila tabel tidak punya entri. `seq` publik adalah nomor urut dalam tampilan itu, bukan nomor tabel.
+6. **Anak tersimpan (P2): relasi dipertahankan, bukan kerahasiaan penuh.** Yang boleh tetap terlihat sesudah segel:
+   `parent_id`/`family_id`, isi draf anak (termasuk perubahan aturannya) dan namanya. Yang tidak boleh: bahwa asisten
+   yang mengusulkan, id draf, id bukti, hash masukan, klaim, `reviewer`, tautan draf → anak. Alasan: anak adalah
+   tindakan pemilik yang dibuat saat sumber masih terbuka, identik dengan duplikasi manual, dan relasi itu dasar hitungan
+   multiplisitas keluarga (menyembunyikannya melemahkan koreksi dan aturan freeze "satu perubahan").
+   **Sisa yang diterima:** adanya anak yang berbeda dua bar dari induknya memberi petunjuk bahwa pemilik pernah
+   menerima draf, artinya bukti saat itu cukup.
