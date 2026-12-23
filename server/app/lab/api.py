@@ -164,6 +164,12 @@ def register(app, store, guard):
             raise HTTPException(422, "; ".join("%s: %s" % (".".join(map(str, e["loc"])), e["msg"])
                                                for e in error.errors()))
 
+    def ready(function, *args):
+        """An answer with numbers: read under the seal lock, so no freeze can finish between its check of the seals
+        and the moment it is complete."""
+        with lab.store.seal_lock():
+            return call(function, *args)
+
     def download(text, media, name):
         return Response(text, media_type=media, headers={"Content-Disposition": 'attachment; filename="%s"' % name})
 
@@ -198,44 +204,45 @@ def register(app, store, guard):
 
     @app.post("/api/lab/protocols/{protocol_id}/attempts")
     def attempt(protocol_id: str, request: AttemptRequest):
-        return call(lab.run, protocol_id, request.idempotency_key, NO_CONTROL)
+        made = call(lab.run, protocol_id, request.idempotency_key, NO_CONTROL)
+        return ready(lab.view, made["attempt"]["id"])  # computed without the lock, handed out under it
 
     @app.get("/api/lab/attempts/{attempt_id}")
     def view(attempt_id: str):
-        return call(lab.view, attempt_id)
+        return ready(lab.view, attempt_id)
 
     @app.get("/api/lab/attempts/{attempt_id}/events")
     def events(attempt_id: str, as_of_ms: Optional[int] = None, fold: Optional[int] = None,
                arm: Optional[str] = None, reason: Optional[str] = None):
-        return call(lab.events, attempt_id, as_of_ms, fold, arm, reason)
+        return ready(lab.events, attempt_id, as_of_ms, fold, arm, reason)
 
     @app.get("/api/lab/attempts/{attempt_id}/manifest.json")
     def manifest(attempt_id: str):
-        body = call(lab.manifest, attempt_id)
+        body = ready(lab.manifest, attempt_id)
         return download(json.dumps(body, indent=1, allow_nan=False), "application/json", "lab-%s.json" % attempt_id)
 
     @app.get("/api/lab/attempts/{attempt_id}/events.csv")
     def events_csv(attempt_id: str):
-        return download(_table(call(lab.events, attempt_id), EVENT_COLUMNS), "text/csv", "events-%s.csv" % attempt_id)
+        return download(_table(ready(lab.events, attempt_id), EVENT_COLUMNS), "text/csv", "events-%s.csv" % attempt_id)
 
     @app.get("/api/lab/attempts/{attempt_id}/daily.csv")
     def daily_csv(attempt_id: str):
-        return download(_table(call(lab.daily, attempt_id), DAILY_COLUMNS), "text/csv", "daily-%s.csv" % attempt_id)
+        return download(_table(ready(lab.daily, attempt_id), DAILY_COLUMNS), "text/csv", "daily-%s.csv" % attempt_id)
 
     studies = Studies(lab)
 
     @app.get("/api/lab/studies")
     def study_list():
-        return call(studies.list)
+        return ready(studies.list)
 
     @app.get("/api/lab/studies/{study_id}/rows")
     def study_rows(study_id: str, as_of_ms: int):
         """The factor rows as they could be known at `as_of_ms`; what was not yet settled is unknown."""
-        return call(lambda: factors.as_of(studies.view(study_id)["result"].get("rows") or [], as_of_ms))
+        return ready(lambda: factors.as_of(studies.view(study_id)["result"].get("rows") or [], as_of_ms))
 
     @app.get("/api/lab/studies/{study_id}")
     def study_view(study_id: str):
-        return call(studies.view, study_id)
+        return ready(studies.view, study_id)
 
     def factors_run(request: FactorRequest, ctl):
         params = request.model_dump(exclude={"protocol_id", "idempotency_key"})
@@ -243,7 +250,7 @@ def register(app, store, guard):
 
     @app.post("/api/lab/factors")
     def factor_study(request: FactorRequest):
-        return factors_run(request, NO_CONTROL)
+        return ready(studies.view, factors_run(request, NO_CONTROL)["study"]["id"])
 
     def robustness_run(request: RobustnessRequest, ctl):
         params = request.model_dump(exclude={"attempt_id", "idempotency_key"})
@@ -251,7 +258,7 @@ def register(app, store, guard):
 
     @app.post("/api/lab/robustness")
     def robustness_study(request: RobustnessRequest):
-        return robustness_run(request, NO_CONTROL)
+        return ready(studies.view, robustness_run(request, NO_CONTROL)["study"]["id"])
 
     def portfolios_run(request: PortfolioRequest, ctl):
         params = request.model_dump(exclude={"protocol_ids", "idempotency_key"})
@@ -259,7 +266,7 @@ def register(app, store, guard):
 
     @app.post("/api/lab/portfolios")
     def portfolio_study(request: PortfolioRequest):
-        return portfolios_run(request, NO_CONTROL)
+        return ready(studies.view, portfolios_run(request, NO_CONTROL)["study"]["id"])
 
     runs = {"factors": factors_run, "robustness": robustness_run, "portfolios": portfolios_run}
 

@@ -64,6 +64,8 @@ Hasil lama yang dihitung dengan metode itu kini terbaca `insufficient`.
 - **Ledger**: percobaan hanya ditambah; retry dan batal terlihat; satu `idempotency_key` = satu percobaan.
 - **Satu gerbang segel** (`server/app/sealing.py`) untuk semua jalur baca: run, ekspor, validasi, X-Ray, CSV WF,
   daftar (disensor), eksperimen, hasil job, studi. Dicek lagi sesudah hitungan, sebelum menjawab atau menyimpan.
+- **Kunci segel**: di Lab, freeze dan study seleksi antre pada kunci yang sama dengan jawaban yang membawa angka (draf,
+  simpan, katalog bukti, percobaan, event, CSV, manifest, studi). Antrean FIFO; lewat 60 detik menjadi 503.
 - **Migrasi mesin**: tombol "Migrasi mesin" membekukan ulang protokol yang sama persis pada mesin sekarang (bukan
   varian). Induk, segel, dan hasil lama tetap. Versi baru dihitung sebagai pembanding Holm baru.
 - **Segel dicek ulang** saat menyimpan hasil, membaca event, dan ekspor. Ejaan simbol lain (`XAU_USD`, `XAUUSD.m`,
@@ -111,9 +113,15 @@ cd server && ../.venv/bin/python bench_lab.py bench     # kalibrasi: calibrate_i
   portofolio yang menolaknya. Helper umum `quote_to_account_rate` (`server/app/instruments.py`, cabang
   `pair is None`) mengembalikan 1; jaminan Q10 tidak berlaku untuk modul lain yang memakainya.
 - Percobaan yang tersegel dihitung p = 1: koreksi Holm varian lain bisa lebih keras daripada yang sebenarnya.
-- Kalibrasi `batch-t-v2` gagal ([kalibrasi.md](kalibrasi.md)); seluruh CI dan p hanya deskriptif.
+- Kalibrasi `batch-t-v2` (metode produksi) gagal ([kalibrasi.md](kalibrasi.md)); seluruh CI dan p hanya deskriptif.
+  `prewhite-hac-v3` lolos skenario wajib tetapi tidak dipakai: FWER-nya ±9% pada AR(2).
 - Data dengan gap rapat (domain < 20 hari) hampir selalu tanpa CI, dan hari pendek yang dibuang mengubah estimand.
-- Protokol anak yang sudah disimpan pengguna dari sebuah draf tetap ada dan memuat perubahannya.
+- Protokol anak yang sudah disimpan pengguna dari sebuah draf tetap ada dan memuat perubahannya (diterima, lihat
+  [keputusan.md](keputusan.md)).
+- Kunci segel hanya melindungi route Lab. Baca run, eksperimen, dan study seleksi di luar Lab masih bisa lolos bila
+  freeze selesai di tengah permintaan. Cek tumpang tindih freeze ↔ study seleksi juga masih di luar kunci.
+- `GET /api/lab/protocols/{id}/audit` meneruskan teks `error` entri `study_failed` sesudah segel.
+- Byte jawaban yang sedang terkirim saat freeze tidak bisa ditarik lagi.
 - Draf dan bukti p buatan kode lama tidak mencatat keluarga koreksinya: p-nya tidak diulang lagi.
 - Di keluarga campuran (satu anggota tersegel), katalog, draf baru, dan simpan ditolak untuk seluruh keluarga; riwayat
   draf bersumber terbuka tetap terbaca.

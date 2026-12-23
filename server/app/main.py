@@ -28,7 +28,7 @@ from .paper import api as paper_api
 from .aggregate import TIMEFRAMES, BadRequest, check_day, to_candles, truncated
 from .backtest import DEFAULT_CONFIG, TEXT_CONFIG
 from .control import NO_CONTROL
-from .storage import NotFound, Store
+from .storage import NotFound, SealBusy, Store
 
 LOOPBACK = ["127.0.0.1", "localhost", "testserver"]
 DAY_TZ = "America/New_York"
@@ -341,7 +341,8 @@ def create_app(data_dir, strategies_dir, indicators_dir, script_timeout: float =
             return JSONResponse({"detail": "Permintaan dari situs lain ditolak."}, status_code=403)
         return await call_next(request)
 
-    for error, status in ((NotFound, 404), (BadRequest, 400), (importer.ImportFailed, 400)):
+    for error, status in ((NotFound, 404), (BadRequest, 400), (importer.ImportFailed, 400),
+                          (SealBusy, 503)):
         def handler(_request, exc, status=status):
             return JSONResponse({"detail": str(exc)}, status_code=status)
 

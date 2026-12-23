@@ -66,12 +66,40 @@ def canonical_symbol(symbol) -> str:
     return SYMBOL_ALIASES.get(head, head)
 
 
+class SealBusy(Exception):
+    pass
+
+
+class _Turns:
+    """A lock that is handed out in the order it was asked for, so that a stream of readers cannot starve a freeze
+    (SQLite's own wait is a sleep and retry, which is not a queue)."""
+
+    def __init__(self):
+        self.changed, self.waiting = threading.Condition(), []
+
+    def acquire(self, timeout: float) -> bool:
+        mine = object()
+        with self.changed:
+            self.waiting.append(mine)
+            if self.changed.wait_for(lambda: self.waiting[0] is mine, timeout):
+                return True
+            self.waiting.remove(mine)
+            self.changed.notify_all()
+            return False
+
+    def release(self):
+        with self.changed:
+            self.waiting.pop(0)
+            self.changed.notify_all()
+
+
 class Store:
     def __init__(self, root: Path):
         self.root = Path(root)
         (self.root / "candles").mkdir(parents=True, exist_ok=True)
         self._cache = OrderedDict()
         self._lock = threading.RLock()
+        self._seal_turns = _Turns()
         with self._db() as db:
             db.executescript(SCHEMA)
 
@@ -92,12 +120,22 @@ class Store:
         """While held no seal can be added, by this process or another one on the same data. Every writer of a seal
         takes it, and so does every answer that must not be older than the seals it was checked against. It is a
         database of its own, so the holder may still write to app.db. Not reentrant."""
-        connection = sqlite3.connect(str(self.root / "seals.lock"), timeout=SEAL_WAIT_SECONDS, isolation_level=None)
+        busy = "Server sedang sibuk memeriksa segel; coba lagi."
+        if not self._seal_turns.acquire(SEAL_WAIT_SECONDS):
+            raise SealBusy(busy)
         try:
-            connection.execute("BEGIN IMMEDIATE")
-            yield
+            connection = sqlite3.connect(str(self.root / "seals.lock"), timeout=SEAL_WAIT_SECONDS,
+                                         isolation_level=None)
+            try:
+                try:
+                    connection.execute("BEGIN IMMEDIATE")
+                except sqlite3.OperationalError:  # another process has it
+                    raise SealBusy(busy)
+                yield
+            finally:
+                connection.close()  # drops the lock
         finally:
-            connection.close()  # drops the lock
+            self._seal_turns.release()
 
     # datasets
 

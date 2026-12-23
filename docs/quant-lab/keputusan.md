@@ -150,3 +150,7 @@ Semua keputusan di bawah adalah rekomendasi yang disetujui otomatis oleh Andhika
    multiplisitas keluarga (menyembunyikannya melemahkan koreksi dan aturan freeze "satu perubahan").
    **Sisa yang diterima:** adanya anak yang berbeda dua bar dari induknya memberi petunjuk bahwa pemilik pernah
    menerima draf, artinya bukti saat itu cukup.
+7. **Route angka Lab lain ikut dikunci** (temuan reviewer, direproduksi pada `GET /attempts/{id}`). Hitungan berjalan
+   tanpa kunci, lalu jawabannya dibaca ulang di bawah kunci. Route di luar Lab tidak diubah (di luar cakupan).
+8. **Antrean FIFO dan 503** untuk kunci segel, supaya pembacaan beruntun tidak membuat freeze gagal.
+9. **Kalibrasi v3 tidak diaktifkan** walau lolos kriteria wajib: `stats.py` tidak diubah, `CALIBRATED = False`.

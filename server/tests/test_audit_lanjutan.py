@@ -10,12 +10,13 @@ from contextlib import contextmanager
 
 import pytest
 
-from app.lab import assistant, service
+from app import storage
+from app.lab import assistant, service, studies
 from app.storage import Store
 
 from test_audit_pascamerge import DAY, catalog_of, drafted, entry, quality_ok, seal, seen
 from test_audit_premerge import in_new_database
-from test_audit_reaudit import plant, strong
+from test_audit_reaudit import plant, set_p, strong
 from test_lab_api import attempt, draft, frozen, ok, synthetic
 
 NUMBERS = ("claims", "diff", "change", "reason", "input_sha256", "evidence_ids", "model", "reviewer", "p_withheld")
@@ -164,6 +165,88 @@ def test_the_other_reads_of_the_assistant_are_ordered_with_a_freeze(client, monk
         response, first = overlapped(client, monkeypatch, pool, owner, slow,
                                      lambda: client.get(path.replace("%s", protocol["id"])), freeze, after)
     assert not first and response.status_code == 200
+
+
+def test_a_seal_over_another_member_of_the_holm_family_takes_the_p_out_of_the_answer(client, dirs, monkeypatch):
+    quality_ok(monkeypatch)
+    made = []
+    for days, p in ((80, .001), (70, .021)):
+        _, protocol = frozen(client, synthetic(days=days))
+        with Store(dirs / "data")._db() as db:  # only the seal added below may close a source
+            db.execute("DELETE FROM lab_seals WHERE protocol_id=?", (protocol["id"],))
+        done = attempt(client, protocol)["attempt"]["id"]
+        plant(dirs, done, strong)
+        set_p(dirs, done, p)
+        made.append((protocol, done))
+    protocol, rows = made[1][0], catalog_of(client, made[1][0])
+    start, end = seen(client, made[1][1])["end"] + 1, seen(client, made[0][1])["end"]
+    with ThreadPoolExecutor(2) as pool:
+        response, _ = overlapped(client, monkeypatch, pool, assistant, "rules_engine",
+                                 lambda: client.post("/api/lab/drafts", json=body(protocol, rows)),
+                                 lambda: seal(dirs, start, end) or client.get("/api/lab/studies"))
+    out = ok(response)
+    assert out["p_withheld"] and "input_sha256" not in out and "p Holm" not in json.dumps(out["claims"])
+    assert len(out["evidence_ids"]) == len(out["claims"])
+
+
+# ---- the same race on the other Lab answers that carry numbers (found by the review of this fix)
+
+
+@pytest.mark.parametrize("path", ["/api/lab/attempts/%s", "/api/lab/attempts/%s/events",
+                                  "/api/lab/attempts/%s/daily.csv", "/api/lab/attempts/%s/manifest.json"])
+def test_a_read_of_an_attempt_is_ordered_with_a_freeze(client, monkeypatch, path):
+    dataset, _, done = wide(client)
+    freeze = narrower(client, dataset)
+    with ThreadPoolExecutor(2) as pool:
+        response, first = overlapped(client, monkeypatch, pool, service.Lab, "_readable",
+                                     lambda: client.get(path % done), freeze, after=True)
+    assert not first and response.status_code == 200
+    assert client.get(path % done).status_code == 403
+
+
+def test_a_run_whose_holdout_is_narrowed_while_it_answers_gives_no_numbers(client, monkeypatch):
+    dataset, protocol = frozen(client, synthetic(days=880), folds=dict(n_folds=1, train_ratio=.1),
+                               criteria=dict(block_days=5, min_fills=1, replicates=300))
+    freeze = narrower(client, dataset)
+    with ThreadPoolExecutor(2) as pool:  # the seal arrives after the result was built, before it left the server
+        response, first = overlapped(client, monkeypatch, pool, service.Lab, "run", lambda: client.post(
+            "/api/lab/protocols/%s/attempts" % protocol["id"], json={"idempotency_key": "k1"}), freeze, after=True)
+    assert first and response.status_code == 403
+
+
+def test_a_study_answer_is_read_again_when_it_is_ready(client, monkeypatch):
+    dataset, protocol, _ = wide(client)
+    freeze = narrower(client, dataset)
+    with ThreadPoolExecutor(2) as pool:
+        response, first = overlapped(client, monkeypatch, pool, studies.Studies, "run", lambda: client.post(
+            "/api/lab/factors", json={"protocol_id": protocol["id"], "idempotency_key": "f1", "replicates": 200}),
+            freeze, after=True)
+    assert first and response.status_code == 403
+
+
+def test_waiters_for_the_seal_lock_are_served_in_turn(dirs):
+    store, order = Store(dirs / "data"), []
+
+    def busy(n):
+        for _ in range(3):
+            with store.seal_lock():
+                order.append(n)
+                time.sleep(.05)
+
+    with ThreadPoolExecutor(4) as pool:
+        readers = [pool.submit(busy, n) for n in range(3)]
+        time.sleep(.02)
+        with store.seal_lock():
+            before = len(order)
+        [r.result(30) for r in readers]
+    assert before <= 3  # it waited for those that were there first, not for all their later turns
+
+
+def test_a_seal_lock_that_cannot_be_had_is_a_503_not_a_crash(client, dirs, monkeypatch):
+    _, protocol = frozen(client)
+    monkeypatch.setattr(storage, "SEAL_WAIT_SECONDS", .2)
+    with Store(dirs / "data").seal_lock():
+        assert client.get("/api/lab/drafts").status_code == 503
 
 
 def test_a_selection_study_seals_under_the_same_lock(dirs):
