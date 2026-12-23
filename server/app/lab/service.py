@@ -114,7 +114,7 @@ class Lab:
         gate = Gate(self.store)
         touched = [run["id"] for run in self.store.runs()
                    if canonical_symbol(gate.symbol_or_none(run)) == symbol
-                   and selection.intersects(run.get("start"), run.get("end"), boundary, info["end"])]
+                   and selection.intersects(run.get("start"), gate.data_end(run), boundary, info["end"])]
         opened = [study["id"] for study in self.store.studies()
                   if canonical_symbol(study.get("symbol")) == symbol and study.get("status") == "final_evaluated"
                   and study["final_period"]["end"] >= boundary]
@@ -142,6 +142,12 @@ class Lab:
         return plan
 
     def freeze(self, protocol_id: str) -> dict:
+        """The status, the plan against the seals as they are now, the partition and the seal are one step, also
+        against another process: a second freeze reads what the first one stored."""
+        with self.store.seal_lock():
+            return self._frozen(protocol_id)
+
+    def _frozen(self, protocol_id: str) -> dict:
         protocol = self.ledger.protocol(protocol_id)
         if protocol["status"] != "draft":
             raise Conflict("Protokol sudah beku.")
@@ -155,6 +161,16 @@ class Lab:
         draft = protocol["draft"]
         source = self.store.candle_path(draft["dataset_id"])
         target = self.partition_path(protocol_id)
+        try:
+            return self._store_frozen(protocol, plan, source, target)
+        except BaseException:
+            # only a partition nothing refers to: once the freeze is stored (a later audit entry failed), it stays
+            if self.ledger.protocol(protocol_id)["status"] == "draft":
+                target.unlink(missing_ok=True)
+            raise
+
+    def _store_frozen(self, protocol: dict, plan: dict, source: Path, target: Path) -> dict:
+        protocol_id, draft = protocol["id"], protocol["draft"]
         written = data.write_partition(source, target, plan["holdout_start"])
         snapshot = {"dataset_id": draft["dataset_id"], "dataset_sha256": file_sha256(source),
                     "partition_sha256": file_sha256(target), "partition": written,
@@ -199,6 +215,7 @@ class Lab:
             if (other.get("lineage") or {}).get("migrated_from") == protocol_id and other["status"] != "draft" \
                     and other["frozen"]["snapshot"]["engine_sha256"] == engine \
                     and other["frozen"]["snapshot"]["deps"] == current:
+                self._note_migration(protocol_id, other)  # an entry that failed after the commit is written now
                 return other
         self.guard(plan["symbol"], kept["partition"]["start"], kept["partition"]["end"], "migrasi protokol Lab")
         source = self.store.candle_path(kept["dataset_id"])
@@ -215,8 +232,7 @@ class Lab:
         except BaseException:
             # only what nothing refers to: once the child is stored (a later audit entry failed), its partition stays
             if not self.ledger.stored(child["id"]):
-                for path in (target, target.with_suffix(".tmp")):
-                    path.unlink(missing_ok=True)
+                target.unlink(missing_ok=True)
             raise
         return child
 
@@ -234,8 +250,15 @@ class Lab:
             digest=spec.digest([frozen["digest"], engine, current])))
         seal = {"symbol": plan["symbol"], "final_start": plan["holdout_start"], "final_end": plan["holdout_end"]}
         self.ledger.add_frozen(child, seal)
-        self.ledger.audit(protocol_id, "migrated", {"to": child["id"]})
-        self.ledger.audit(child["id"], "migrated_from", lineage)
+        self._note_migration(protocol_id, child)
+
+    def _note_migration(self, parent_id: str, child: dict):
+        for protocol_id, action, detail in ((child["id"], "created", {"parent_id": child["parent_id"]}),
+                                            (parent_id, "migrated", {"to": child["id"]}),
+                                            (child["id"], "migrated_from", child["lineage"])):
+            if not any(row["action"] == action and row["detail"] == detail
+                       for row in self.ledger.audit_rows(protocol_id)):
+                self.ledger.audit(protocol_id, action, detail)
 
     # ---- attempts
 

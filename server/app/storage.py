@@ -335,13 +335,18 @@ class Store:
 
     # selection studies: criteria, the sealed final period, the audit trail and the one-shot final claim
 
-    def add_study(self, study: dict, seal: dict) -> bool:
-        """Insert the study and its seal together; False when the symbol already has an active seal (also under a race)."""
+    def add_study(self, study: dict, seal: dict, check=None) -> bool:
+        """Insert the study and its seal together; False when the symbol already has an active seal (also under a race).
+        `check()` raises to refuse; it runs under the seal lock, so no seal can appear between it and the insert."""
         try:
-            with self.seal_lock(), self._lock, self._db() as db:
-                db.execute("INSERT INTO seals VALUES (?,?,?,?,0)",
-                           (study["id"], seal["symbol"], seal["final_start"], seal["final_end"]))
-                db.execute("INSERT INTO selection_studies VALUES (?,?,?)", (study["id"], study["created"], json.dumps(study)))
+            with self.seal_lock():
+                if check:
+                    check()
+                with self._lock, self._db() as db:
+                    db.execute("INSERT INTO seals VALUES (?,?,?,?,0)",
+                               (study["id"], seal["symbol"], seal["final_start"], seal["final_end"]))
+                    db.execute("INSERT INTO selection_studies VALUES (?,?,?)",
+                               (study["id"], study["created"], json.dumps(study)))
         except sqlite3.IntegrityError:
             return False
         seal_made(study["id"])

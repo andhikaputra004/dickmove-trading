@@ -16,6 +16,7 @@ from urllib.parse import urlsplit
 import numpy as np
 from fastapi import FastAPI, File, Form, HTTPException, Query, UploadFile
 from fastapi.concurrency import run_in_threadpool
+from fastapi.encoders import jsonable_encoder
 from fastapi.responses import JSONResponse, Response
 from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel, Field, field_validator, model_validator
@@ -29,7 +30,7 @@ from .paper import api as paper_api
 from .aggregate import TIMEFRAMES, BadRequest, check_day, to_candles, truncated
 from .backtest import DEFAULT_CONFIG, TEXT_CONFIG
 from .control import NO_CONTROL
-from .storage import ANSWER, NotFound, SealBusy, Store
+from .storage import ANSWER, NotFound, SealBusy, Store, body_is_final
 
 LOOPBACK = ["127.0.0.1", "localhost", "testserver"]
 DAY_TZ = "America/New_York"
@@ -369,7 +370,8 @@ def create_app(data_dir, strategies_dir, indicators_dir, script_timeout: float =
     async def not_overtaken_by_a_seal(request, call_next):
         """A route reads the seals when it takes its data; the body is written later (cutting candles into rows, CSV,
         JSON). A body that was not built under the seal lock is checked again once it is complete: if a seal appeared
-        meanwhile it is thrown away, and asking again gives what may be seen now."""
+        meanwhile it is thrown away, and asking again gives what may be seen now. An error answer of any write is
+        checked too: its free text may come from a computation on data that was sealed while it ran."""
         if not request.url.path.startswith("/api/"):
             return await call_next(request)
         answer = {"own": set(), "final": False}
@@ -378,7 +380,8 @@ def create_app(data_dir, strategies_dir, indicators_dir, script_timeout: float =
         response = await call_next(request)
         chunks = [chunk async for chunk in response.body_iterator]
         # a 403 is already a refusal by the gate itself
-        if not answer["final"] and response.status_code != 403 and carries_results(request) \
+        if not answer["final"] and response.status_code != 403 \
+                and (response.status_code >= 400 or carries_results(request)) \
                 and await run_in_threadpool(store.seal_ids) - before - answer["own"]:
             return JSONResponse(overtaken(request.method, b"".join(chunks)), status_code=409)
 
@@ -422,13 +425,13 @@ def create_app(data_dir, strategies_dir, indicators_dir, script_timeout: float =
         store.delete_dataset(dataset_id)
         return {"deleted": dataset_id}
 
-    def clipped(dataset_id, timeframe, bars):
+    def clipped(dataset_id, bars):
         """Candles that reach into a sealed final period are not shown (the candle that crosses the boundary included)."""
         seals = store.seals(store.dataset(dataset_id)["symbol"])
         if not seals:
             return bars
         cut = min(seal["final_start"] for seal in seals)
-        keep = int(np.searchsorted(bars["time"] + TIMEFRAMES[timeframe] * 1000, cut, side="right"))
+        keep = int(np.searchsorted(bars["end"], cut, side="right"))  # a DST candle is longer than its name says
         return {key: value[:keep] for key, value in bars.items()}
 
     @app.get("/api/datasets/{dataset_id}/candles")
@@ -437,7 +440,7 @@ def create_app(data_dir, strategies_dir, indicators_dir, script_timeout: float =
                 day_tz: str = DAY_TZ, day_hour: int = DAY_HOUR):
         full = store.candles(dataset_id, timeframe, day_tz, day_hour)
         bars = truncated(store.base(dataset_id), full, until, timeframe, day_tz, day_hour)
-        bars = clipped(dataset_id, timeframe, bars)
+        bars = clipped(dataset_id, bars)
         total, size = len(bars["time"]), max(1, min(limit, 50_000))
         if after is not None:
             start = int(np.searchsorted(bars["time"], after, side="right"))
@@ -600,7 +603,7 @@ def create_app(data_dir, strategies_dir, indicators_dir, script_timeout: float =
         summary = {"strategy": request.strategy, "symbol": symbol, "dataset_id": request.dataset_id,
                    "timeframe": request.timeframe, "day_tz": request.day_tz, "day_hour": request.day_hour,
                    "part": request.part, "split": request.split}
-        for key in ("params", "config", "start", "end", "metrics"):
+        for key in ("params", "config", "start", "end", "last", "metrics"):
             summary[key] = result[key]
         summary["higher_timeframes"] = result.get("higher_timeframes") or []
         log = result.pop("decision_log", None)
@@ -889,7 +892,7 @@ def create_app(data_dir, strategies_dir, indicators_dir, script_timeout: float =
         except ValueError as error:
             raise BadRequest(str(error))
 
-        folds, pnl = [], []
+        folds, pnl, used = [], [], []
         total = 2 * len(splits)
         ctl.progress(0, total, "Walk-forward")
         with scripts.batch_session():
@@ -907,6 +910,7 @@ def create_app(data_dir, strategies_dir, indicators_dir, script_timeout: float =
                 fold = dict(split)
                 for part in ("train", "test"):
                     result = window(split[part + "_start"], split[part + "_end"])
+                    used.append(result["last"])
                     fold[part] = {name: result["metrics"].get(name) for name in WALK_FORWARD_FIELDS}
                     fold[part + "_start_time"] = int(times[low + split[part + "_start"]])
                     fold[part + "_end_time"] = int(times[low + split[part + "_end"] - 1])
@@ -923,7 +927,7 @@ def create_app(data_dir, strategies_dir, indicators_dir, script_timeout: float =
         summary = {"kind": "walk-forward", "strategy": request.strategy, "symbol": symbol,
                    "dataset_id": request.dataset_id, "timeframe": request.timeframe, "day_tz": request.day_tz,
                    "day_hour": request.day_hour, "params": request.params, "config": request.config,
-                   "start": int(times[low]), "end": int(times[high - 1]), "metrics": metrics,
+                   "start": int(times[low]), "end": int(times[high - 1]), "last": max(used), "metrics": metrics,
                    "n_folds": request.n_folds, "train_ratio": request.train_ratio,
                    "embargo_bars": request.embargo_bars}
         guard_request(request, "walk-forward (dicek ulang sebelum disimpan)")
@@ -956,6 +960,10 @@ def create_app(data_dir, strategies_dir, indicators_dir, script_timeout: float =
     def download(body: str, media_type: str, name: str, ext: str, run_id: str, **headers):
         return Response(body, media_type=media_type, headers={
             "Content-Disposition": 'attachment; filename="%s-%s.%s"' % (name, run_id, ext), **headers})
+
+    def bounded(run: dict) -> dict:
+        """What looks past a trade stops where the run's own data did."""
+        return run if run.get("last") is not None else dict(run, last=gate.data_end(run))
 
     def diagnosable(run_id: str, htf: Optional[str], min_sample: int):
         if not diagnosis.tab_enabled():
@@ -990,7 +998,7 @@ def create_app(data_dir, strategies_dir, indicators_dir, script_timeout: float =
         if capture.summary(run)["legacy"]:
             raise HTTPException(409, "Run ini dibuat sebelum data capture ada: jalankan ulang backtest.")
         try:
-            report = replay_sl.replay(run, store.base(run["dataset_id"]), n, include_trail)
+            report = replay_sl.replay(bounded(run), store.base(run["dataset_id"]), n, include_trail)
         except ValueError as error:
             raise BadRequest(str(error))
         guard_run(run, "replay SL (dicek ulang)")
@@ -1031,7 +1039,7 @@ def create_app(data_dir, strategies_dir, indicators_dir, script_timeout: float =
     def do_entry_variants(request, ctl):
         run = entry_exit_run(request.run_id)
         try:
-            found = entry_exit.entry_variants(run, store.base(run["dataset_id"]), request.max_trades, ctl)
+            found = entry_exit.entry_variants(bounded(run), store.base(run["dataset_id"]), request.max_trades, ctl)
         except entry_exit.MissingCapture as error:
             raise HTTPException(409, str(error))
         guard_run(run, "variasi entry (dicek ulang)")
@@ -1063,7 +1071,7 @@ def create_app(data_dir, strategies_dir, indicators_dir, script_timeout: float =
         except diagnosis.DatasetChanged as error:
             raise HTTPException(409, str(error))
         found = validation.finite_safe(findings.build(
-            run, report, replay_sl.replay(run, base), entry_exit.efficiency(run["trades"]), entry_exit.cost_bridge(run), seed))
+            run, report, replay_sl.replay(bounded(run), base), entry_exit.efficiency(run["trades"]), entry_exit.cost_bridge(run), seed))
         guard_run(run, "temuan (dicek ulang)")
         return found
 
@@ -1224,7 +1232,7 @@ def create_app(data_dir, strategies_dir, indicators_dir, script_timeout: float =
                 fold[part + "_end_time"] = int(times[low + fold[part + "_end"] - 1])
         symbol = info["symbol"]
         touched = [run["id"] for run in store.runs() if gate.symbol_or_none(run) == symbol and selection.intersects(
-            run.get("start"), run.get("end"), final_start, end)]
+            run.get("start"), gate.data_end(run), final_start, end)]
         study = {"id": uuid.uuid4().hex[:12], "created": saved_at, "status": "created", "name": request.name,
                  "version": selection.VERSION, "symbol": symbol, "dataset_id": request.dataset_id,
                  "strategy": request.strategy, "timeframe": request.timeframe, "day_tz": request.day_tz,
@@ -1237,10 +1245,14 @@ def create_app(data_dir, strategies_dir, indicators_dir, script_timeout: float =
                  "strategy_sha256": snapshot.file_sha256(path),
                  "dataset_sha256": snapshot.file_sha256(store.candle_path(request.dataset_id)),
                  "contamination": touched, "ranking": None, "overfitting": None, "locked": None, "final": None}
-        if any(seal["study_id"].startswith("lab:") and selection.intersects(start, end, seal["final_start"], seal["final_end"])
-               for seal in store.seals(symbol)):
-            raise HTTPException(409, "Rentang study menyentuh holdout Quant Lab pada %s; batasi end sebelum holdout." % symbol)
-        if not store.add_study(study, {"symbol": symbol, "final_start": final_start, "final_end": end}):
+        def clear_of_the_lab():
+            if any(seal["study_id"].startswith("lab:")
+                   and selection.intersects(start, end, seal["final_start"], seal["final_end"])
+                   for seal in store.seals(symbol)):
+                raise HTTPException(409, "Rentang study menyentuh holdout Quant Lab pada %s; batasi end sebelum holdout."
+                                    % symbol)
+
+        if not store.add_study(study, {"symbol": symbol, "final_start": final_start, "final_end": end}, clear_of_the_lab):
             raise HTTPException(409, "Simbol %s sudah punya study dengan periode final yang masih disegel." % symbol)
         store.audit_add(study["id"], "created", {"symbol": symbol, "final_start": final_start, "final_end": end,
                                                  "candidates": len(grid), "contamination": touched})
@@ -1402,10 +1414,10 @@ def create_app(data_dir, strategies_dir, indicators_dir, script_timeout: float =
                 return [store.dataset(body.dataset_id)["symbol"], body.start, body.end]
             if kind in ("cost-sensitivity", "entry-variants", "experiment"):
                 run = store.run(body.run_id)
-                return [gate.symbol_of(run), run.get("start"), run.get("end")]
+                return [gate.symbol_of(run), run.get("start"), gate.data_end(run)]
             if kind == "selection":
                 study = store.study(body.study_id)
-                return [study["symbol"], study["development"]["start"], study["development"]["end"]]
+                return [study["symbol"], study["development"]["start"], gate.development_end(study)]
         except NotFound:
             return None  # the job will fail for the same reason
         return None
@@ -1445,7 +1457,11 @@ def create_app(data_dir, strategies_dir, indicators_dir, script_timeout: float =
 
     @app.post("/api/jobs/{job_id}/cancel")
     def cancel_job(job_id: str):
-        return shown_job(jobs.cancel(job_id))
+        jobs.cancel(job_id)
+        with store.seal_lock():  # the answer may repeat an error message: judged and written before any later seal
+            out = JSONResponse(jsonable_encoder(shown_job(jobs.view(jobs.get(job_id)))))
+            body_is_final()
+        return out
 
     @app.get("/api/backtests")
     def backtests(project_id: Optional[str] = None, unassigned: bool = False):
@@ -1622,7 +1638,7 @@ def create_app(data_dir, strategies_dir, indicators_dir, script_timeout: float =
             "X-Content-Type-Options": "nosniff",
         })
 
-    paper_api.register(app, Path(data_dir) / "paper", gate.sealed)
+    paper_api.register(app, Path(data_dir) / "paper", gate.sealed, store.seal_lock, body_is_final)
 
     if web_dir and Path(web_dir).is_dir():
         app.mount("/", StaticFiles(directory=str(web_dir), html=True), name="web")

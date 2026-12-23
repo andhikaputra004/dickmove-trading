@@ -8,6 +8,7 @@ import io
 import json
 import time
 import uuid
+from contextlib import nullcontext
 from datetime import date, datetime, timedelta, timezone
 
 from ..lab.spec import canonical
@@ -26,6 +27,13 @@ class Refused(ValueError):
 
 class Conflict(RuntimeError):
     pass
+
+
+class Sealed(RuntimeError):
+    """The attempt was computed from a period that is sealed now."""
+
+
+SEALED_NOTE = "Periode final disegel: hasil attempt ini disembunyikan."
 
 
 class Missing(KeyError):
@@ -79,9 +87,11 @@ def parse_segment(data: bytes, holidays=()) -> list:
 
 
 class Paper:
-    def __init__(self, folder, sealed=None, clock=None, backend=None):
+    def __init__(self, folder, sealed=None, clock=None, backend=None, lock=None, committed=None):
+        """`lock()` is held while no seal can be added; `committed()` is told, under it, that the answer is decided."""
         self.journal = ledger.Journal(folder)
         self.sealed = sealed or (lambda symbol, start, end: False)
+        self.lock, self.committed = lock or nullcontext, committed or (lambda: None)
         self.clock = clock or (lambda: int(time.time() * 1000))
         self.backend = backend
 
@@ -113,8 +123,24 @@ class Paper:
         return self.view(attempt_id)
 
     def attempts(self) -> list:
-        return [self.view(r["attempt_id"]) for r in
-                self.journal.rows("SELECT attempt_id FROM attempt ORDER BY created DESC, attempt_id")]
+        return [self._hidden(r["attempt_id"]) if self._closed(r["attempt_id"]) else self.view(r["attempt_id"])
+                for r in self.journal.rows("SELECT attempt_id FROM attempt ORDER BY created DESC, attempt_id")]
+
+    def _closed(self, attempt_id: str) -> bool:
+        return any(self.sealed(SYMBOL, s["start"], s["stop"] - 1) for s in
+                   self.journal.rows("SELECT start, stop FROM segment WHERE attempt_id=?", attempt_id))
+
+    def _open(self, attempt_id: str):
+        if self._closed(attempt_id):
+            raise Sealed(SEALED_NOTE)
+
+    def _hidden(self, attempt_id: str) -> dict:
+        """Which attempt it is, never anything that came out of its data."""
+        row, record = self._attempt(attempt_id)
+        return {"attempt_id": attempt_id, "protocol_id": row["protocol_id"], "mode": record["mode"],
+                "frozen_at": record["frozen_at"], "sealed": True, "sealed_note": SEALED_NOTE, "status": "TERSEGEL",
+                "last_seq": 0, "processed_seq": 0, "digest": "", "last_bar": None, "last_gap": None, "setups": 0,
+                "arms": {}, "segments": []}
 
     def _attempt(self, attempt_id: str) -> tuple:
         row = self.journal.one("SELECT * FROM attempt WHERE attempt_id=?", attempt_id)
@@ -130,6 +156,7 @@ class Paper:
 
     def view(self, attempt_id: str) -> dict:
         row, record = self._attempt(attempt_id)
+        self._open(attempt_id)
         last = self.journal.one("SELECT COALESCE(MAX(seq),0) AS s FROM input WHERE attempt_id=?", attempt_id)["s"]
         stored = self.journal.one("SELECT seq, state FROM checkpoint WHERE attempt_id=?", attempt_id)
         out = {"attempt_id": attempt_id, "protocol_id": row["protocol_id"], "mode": record["mode"],
@@ -234,8 +261,12 @@ class Paper:
                        "chain": ledger.sha((previous["chain"] if previous else "") + digest),
                        "applied": 0 if reason else len(fresh), "received_at": self.clock(),
                        "status": "quarantined" if reason else "accepted", "reason": reason}
-            self.journal.append_inputs(attempt_id, token, [] if reason else [["bar"] + b for b in fresh],
-                                       segment["received_at"], segment)
+            with self.lock():  # asked again where it counts: no seal can appear between this and the commit
+                if self.sealed(SYMBOL, start, stop - 1):
+                    raise Refused("Segmen menyentuh periode yang disegel Lab/seleksi.")
+                self.journal.append_inputs(attempt_id, token, [] if reason else [["bar"] + b for b in fresh],
+                                           segment["received_at"], segment)
+                self.committed()
             self._process(attempt_id, token, engine)
             return segment
 
@@ -268,12 +299,16 @@ class Paper:
             preview.load(json.loads(canonical(engine.dump())))
             preview.apply(item)
             response = {"seq": current + 1, "status": preview.status()}
-            self.journal.append_inputs(attempt_id, token, [item], now,
-                                       request=key and (key, ledger.sha(canonical(request)), canonical(response)))
+            with self.lock():
+                self._open(attempt_id)
+                self.journal.append_inputs(attempt_id, token, [item], now,
+                                           request=key and (key, ledger.sha(canonical(request)), canonical(response)))
+                self.committed()
             self._process(attempt_id, token, engine)
             return response
 
         request = ["command", attempt_id, name, reason, expected_seq]
+        self._open(attempt_id)  # its answer says what state the data led to
         found = self._answered(key, request)
         return found if found is not None else self._locked(attempt_id, work)
 
@@ -302,6 +337,7 @@ class Paper:
     def events(self, attempt_id: str, after_seq: int = 0, limit: int = 500, kinds=None) -> dict:
         """Events of whole inputs after `after_seq`, oldest first; `next_after_seq` continues from there."""
         self._attempt(attempt_id)
+        self._open(attempt_id)
         where, args = "attempt_id=? AND seq>?", [attempt_id, after_seq]
         if kinds:
             where += " AND kind IN (%s)" % ",".join("?" * len(kinds))
@@ -318,6 +354,7 @@ class Paper:
 
     def daily(self, attempt_id: str) -> dict:
         _, record = self._attempt(attempt_id)
+        self._open(attempt_id)
         holidays = record["manifest"]["holidays"]
         rows = [json.loads(r["payload"]) for r in self.journal.rows(
             "SELECT payload FROM event WHERE attempt_id=? AND kind='daily' ORDER BY seq, ordinal", attempt_id)]
@@ -342,4 +379,5 @@ class Paper:
 
     def reconcile(self, attempt_id: str) -> dict:
         self._attempt(attempt_id)
+        self._open(attempt_id)
         return shadow.compare(self.journal.path, attempt_id, backend=self.backend)

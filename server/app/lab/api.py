@@ -310,8 +310,9 @@ def register(app, store, guard):
 
     @app.post("/api/lab/plans")
     def plan_submit(request: PlanSubmit, idempotency_key: str = Header(min_length=1, max_length=80)):
-        return call(plans.submit, request.protocol_ids, request.budget.model_dump(), request.approval_digest,
+        made = call(plans.submit, request.protocol_ids, request.budget.model_dump(), request.approval_digest,
                     idempotency_key)
+        return ready(plans.view, made["id"])  # reasons of failures: judged and written under the lock
 
     @app.get("/api/lab/plans")
     def plan_list():
@@ -323,11 +324,13 @@ def register(app, store, guard):
 
     @app.post("/api/lab/plans/{plan_id}/run")
     def plan_run(plan_id: str):
-        return call(plans.run, plan_id, NO_CONTROL)
+        call(plans.run, plan_id, NO_CONTROL)
+        return ready(plans.view, plan_id)
 
     @app.post("/api/lab/plans/{plan_id}/cancel")
     def plan_cancel(plan_id: str):
-        return call(plans.cancel, plan_id)
+        call(plans.cancel, plan_id)
+        return ready(plans.view, plan_id)
 
     def job_sources(kind, request):
         """The protocols a lab job computes from, kept with the job so that its error text can be judged later."""

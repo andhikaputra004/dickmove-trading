@@ -79,8 +79,9 @@ class Ledger:
                               (json.dumps(protocol), protocol["id"])).rowcount == 1
 
     def freeze(self, protocol: dict, seal: dict) -> bool:
-        """Store the frozen protocol and its holdout seal together; False when it is no longer a draft."""
-        with self.store.seal_lock(), self.store._db() as db:
+        """Store the frozen protocol and its holdout seal together; False when it is no longer a draft. The caller
+        holds the seal lock."""
+        with self.store._db() as db:
             changed = db.execute("UPDATE lab_protocols SET status='frozen', data=? WHERE id=? AND status='draft'",
                                  (json.dumps(protocol), protocol["id"])).rowcount
             if changed:

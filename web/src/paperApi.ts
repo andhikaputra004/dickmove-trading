@@ -4,6 +4,8 @@ export interface PaperProtocol { protocol_id: string; mode: string; frozen_at: n
 export interface PaperArm { cash: number; equity: number; position: { side: number; units: number; price: number; sl: number | null; tp: number | null } | null; order: { side: number; decision_at: number } | null }
 export interface PaperAttempt {
   attempt_id: string; protocol_id: string; mode: string; status: string; reason?: string; digest: string
+  /** its data touches a sealed period: only the identity is sent, every figure is empty */
+  sealed?: boolean; sealed_note?: string
   last_seq: number; processed_seq: number; last_bar: number | null; last_gap: { from: number; to: number; minutes: number } | null
   arms: Partial<Record<'control' | 'bos', PaperArm>>
   segments: { no: number; rows: number; applied: number; status: string; reason: string | null; start: number; stop: number; sha256: string }[]

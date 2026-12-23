@@ -26,6 +26,16 @@ export function describe(e: PaperEvent): string {
 
 const eventTime = (e: PaperEvent) => e.sweep_end ?? e.time ?? e.at ?? e.decision_at ?? e.to ?? null
 
+/** What is shown instead of an attempt whose data is sealed: the empty fields the server sends are not figures. */
+export function SealedAttempt({ note }: { note?: string }) {
+  return (
+    <>
+      <h3>TERSEGEL</h3>
+      <Callout variant="danger" description={note ?? 'Periode final disegel.'} />
+    </>
+  )
+}
+
 function FreezeForm({ busy, onFreeze }: { busy: boolean; onFreeze: (draft: object) => void }) {
   const [form, setForm] = useState({ source: '', rights: '', capital: '10000', units: '1000', start: '', end: '', warmup: '' })
   const set = (key: keyof typeof form) => (e: React.ChangeEvent<HTMLInputElement>) => setForm({ ...form, [key]: e.target.value })
@@ -72,15 +82,16 @@ export function PaperPanel() {
   useEffect(() => { void reload().catch(fail) }, [reload])
 
   const seq = attempt?.processed_seq
+  const sealed = attempt?.sealed === true
   useEffect(() => {
     setEvents([]); setNext(null); setDaily(null); setChecked(null)
-    if (!selected) return
+    if (!selected || sealed) return
     let live = true
     void Promise.all([paperApi.events(selected, 0), paperApi.daily(selected)]).then(([page, table]) => {
       if (live) { setEvents(page.events); setNext(page.next_after_seq); setDaily(table) }
     }).catch(fail)
     return () => { live = false }
-  }, [selected, seq])
+  }, [selected, seq, sealed])
 
   useEffect(() => { setError(''); setReason('') }, [selected])
 
@@ -128,7 +139,8 @@ export function PaperPanel() {
             })} />
           </>
         )}
-        {attempt && (
+        {attempt && sealed && <SealedAttempt note={attempt.sealed_note} />}
+        {attempt && !sealed && (
           <>
             <h3>{attempt.status} · {MODE[attempt.mode] ?? attempt.mode}</h3>
             {attempt.reason && <Callout variant="danger" description={attempt.reason} />}

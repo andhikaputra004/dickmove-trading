@@ -345,9 +345,20 @@ def narrow_freeze(client, dirs, dataset, fraction=.5):
     return lambda: lab_of(dirs).freeze(protocol["id"])
 
 
+def from_elsewhere(freeze):
+    """In a thread of its own, as another request: a seal made on the request's own thread would count as its own."""
+    def run():
+        worker = threading.Thread(target=freeze)
+        worker.start()
+        worker.join(30)
+        assert not worker.is_alive()
+
+    return run
+
+
 def failing_spawn(monkeypatch, owner, before=lambda: None):
     def spawn(*args, **kwargs):
-        before()
+        from_elsewhere(before)()
         raise BadRequest("Percobaan gagal: %s" % MARK)
 
     monkeypatch.setattr(owner, "spawn", spawn)

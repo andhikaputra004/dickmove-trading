@@ -26,7 +26,7 @@ class CommandRequest(BaseModel):
     expected_seq: int = Field(ge=0)
 
 
-def register(app, folder, sealed):
+def register(app, folder, sealed, lock, committed):
     made, opening = [], threading.Lock()
 
     def call(function):
@@ -34,13 +34,15 @@ def register(app, folder, sealed):
             raise HTTPException(404, "Paper dimatikan (%s=0)." % ENV)
         with opening:
             if not made:  # nothing is created on disk until Paper is used
-                made.append(service.Paper(folder, sealed=sealed))
+                made.append(service.Paper(folder, sealed=sealed, lock=lock, committed=committed))
         try:
             return function(made[0])
         except service.Missing as error:
             raise HTTPException(404, str(error))
         except (service.Conflict, journal.Busy, journal.Corrupt) as error:
             raise HTTPException(409, str(error))
+        except service.Sealed as error:
+            raise HTTPException(403, str(error))
         except service.Refused as error:
             raise HTTPException(422, str(error))
         except ValidationError as error:

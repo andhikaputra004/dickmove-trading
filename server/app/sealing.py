@@ -3,15 +3,34 @@
 A seal closes a period of a market. Anything computed from data of that period is a result of it, however and
 whenever it was made: a stored run, a cached job result, an export, a comparison built from two runs. So the gate
 is asked at the moment of reading, before anything is computed or written, and lists are censored row by row."""
+import numpy as np
 from fastapi import HTTPException
 
 from . import selection
+from .aggregate import FIELDS, TIMEFRAMES, BadRequest, aggregate, check_day
 from .storage import NotFound
 
 # what a censored run still says: which run it is, never what came out of it
 RUN_IDENTITY = ("id", "created", "kind", "strategy", "symbol", "dataset_id", "timeframe", "day_tz", "day_hour",
                 "start", "end", "part", "higher_timeframes")
 SEALED_NOTE = "Periode final disegel: hasil disembunyikan."
+
+
+def candle_end(opened, timeframe, day_tz, day_hour):
+    """The last minute a candle that opens at `opened` can hold, or None when that cannot be told."""
+    if opened is None or timeframe not in TIMEFRAMES:
+        return None
+    if TIMEFRAMES[timeframe] <= TIMEFRAMES["H1"]:
+        return int(opened) + TIMEFRAMES[timeframe] * 1000 - 1
+    if day_tz is None or day_hour is None:
+        return None
+    try:
+        check_day(day_tz, int(day_hour))
+    except (BadRequest, TypeError, ValueError):
+        return None
+    one = {field: np.array([int(opened)] if field == "time" else [1.0], dtype="int64" if field == "time" else "float64")
+           for field in FIELDS}
+    return int(aggregate(one, timeframe, day_tz, int(day_hour))["end"][0]) - 1
 
 
 class Gate:
@@ -44,8 +63,35 @@ class Gate:
         except (KeyError, NotFound):
             return None
 
+    def data_end(self, run: dict):
+        """The last minute the result of a run was computed from. `end` is only the OPEN of its last candle; `last` is
+        the last base minute it used. A list summary of an older run has no `last`, so the whole record is read; a
+        record without one is bounded by the end of its last candle (and by the end that was asked for, where the data
+        was cut). None: it cannot be told, so the range is open ended and any later seal closes it."""
+        last = run.get("last")
+        if last is None and run.get("id"):
+            try:
+                run = dict(run, **self.store.run(run["id"]))
+                last = run.get("last")
+            except NotFound:
+                pass
+        end = run.get("end")
+        if last is not None:
+            return max(int(last), int(end if end is not None else last))
+        bound = candle_end(end, run.get("timeframe"), run.get("day_tz"), run.get("day_hour"))
+        asked = ((run.get("snapshot") or {}).get("request") or {}).get("end")
+        return bound if bound is None or asked is None else min(bound, max(int(asked), int(end)))
+
+    def development_end(self, study: dict):
+        """The same for the development period of a selection study, whose windows stop before the final period."""
+        development, final = study.get("development") or {}, study.get("final_period") or {}
+        bound = candle_end(development.get("end"), study.get("timeframe"), study.get("day_tz"), study.get("day_hour"))
+        if bound is None or final.get("start") is None:
+            return bound
+        return max(int(development["end"]), min(bound, int(final["start"]) - 1))
+
     def guard_run(self, run: dict, what: str) -> dict:
-        self.guard(self.symbol_of(run), run.get("start"), run.get("end"), what)
+        self.guard(self.symbol_of(run), run.get("start"), self.data_end(run), what)
         return run
 
     def run_sealed(self, summary: dict) -> bool:
@@ -53,7 +99,7 @@ class Gate:
             symbol = self.symbol_of(summary)
         except (KeyError, NotFound):
             return True  # a run that cannot say which market it is from stays closed
-        return self.sealed(symbol, summary.get("start"), summary.get("end"))
+        return self.sealed(symbol, summary.get("start"), self.data_end(summary))
 
     def censor_run(self, summary: dict) -> dict:
         if not self.run_sealed(summary):
@@ -88,7 +134,7 @@ class Gate:
         out, symbol, own = dict(view), view.get("symbol"), view.get("id")
         development, final = view.get("development") or {}, view.get("final_period") or {}
         closed = []
-        if view.get("ranking") and self.sealed(symbol, development.get("start"), development.get("end"), own):
+        if view.get("ranking") and self.sealed(symbol, development.get("start"), self.development_end(view), own):
             out.update(ranking=None, overfitting=None)
             closed.append("ranking")
         if view.get("final") and self.sealed(symbol, final.get("start"), final.get("end"), own):

@@ -3,6 +3,7 @@
 The holdout boundary comes from the dataset's metadata (first and last minute), so nothing of the holdout is read to
 find it, and the copy is made with the slice-before-load reader."""
 import os
+import tempfile
 from pathlib import Path
 
 import numpy as np
@@ -43,8 +44,13 @@ def write_partition(source: Path, target: Path, boundary: int) -> dict:
     if int(np.max(bars["time"])) >= boundary:
         raise AssertionError("Partisi pengembangan menyentuh holdout.")
     target.parent.mkdir(parents=True, exist_ok=True)
-    temporary = target.with_suffix(".tmp")
-    pd.DataFrame({field: bars[field] for field in FIELDS}).to_parquet(temporary, index=False)
-    os.chmod(temporary, 0o444)
-    os.replace(temporary, target)
+    handle, name = tempfile.mkstemp(prefix=target.stem + "-", suffix=".tmp", dir=target.parent)  # of this call only
+    os.close(handle)
+    temporary = Path(name)
+    try:
+        pd.DataFrame({field: bars[field] for field in FIELDS}).to_parquet(temporary, index=False)
+        os.chmod(temporary, 0o444)
+        os.replace(temporary, target)
+    finally:
+        temporary.unlink(missing_ok=True)  # gone already when the replace happened
     return {"rows": int(len(bars["time"])), "start": int(bars["time"][0]), "end": int(bars["time"][-1])}
