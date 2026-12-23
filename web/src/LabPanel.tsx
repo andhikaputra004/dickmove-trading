@@ -8,7 +8,7 @@ import { CumulativeDiff, FoldDiagram, SetupChart } from './LabCharts'
 import { Button, Callout, Dropdown, Input, Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from './ui'
 
 export const LAB_STATUS: Record<string, string> = { draft: 'Draf', frozen: 'Beku', running: 'Berjalan', reviewed: 'Ditinjau', failed: 'Gagal' }
-export const VERDICT: Record<string, string> = { insufficient: 'Belum cukup bukti', not_passed: 'Tidak lolos gerbang', review: 'Lanjut ke tinjauan manusia' }
+export const VERDICT: Record<string, string> = { insufficient: 'Belum cukup bukti', not_passed: 'Tidak lolos gerbang', review: 'Lanjut ke tinjauan manusia', descriptive: 'Deskriptif saja (inferensi belum terkalibrasi)' }
 export const STEPS: Record<string, string> = { sweep: 'Sweep H1', h4_context: 'Searah H4', pivot_valid: 'Pivot valid', bos: 'BOS', order: 'Order', fill: 'Fill' }
 /** reason -> what kind of "no" it is: it did not happen, it is not known yet, or the data cannot say */
 export const REASONS: Record<string, [string, string]> = {
@@ -103,7 +103,7 @@ export function PlanView({ draft, plan }: { draft: LabDraft; plan: LabPlan }) {
 export function Results({ view }: { view: LabView }) {
   const e = view.evidence
   if (!e) return <Callout variant={view.attempt.status === 'failed' ? 'danger' : 'info'} description={view.attempt.status === 'failed' ? `Percobaan gagal: ${view.attempt.error}` : `Percobaan ${view.attempt.status}.`} />
-  const n = (v: number) => formatNumber(v, 2)
+  const n = (v: number | null) => formatNumber(v, 2)
   const folds = view.folds ?? []
   return (
     <section data-testid="lab-results" aria-label="Hasil">
@@ -111,13 +111,13 @@ export function Results({ view }: { view: LabView }) {
       {e.verdict.reasons.length > 0 && <p className="note">{e.verdict.reasons.join(' · ')}</p>}
       <div className="stats">
         <div><small>Δ bp/hari (B − C)</small><b data-testid="delta">{n(e.primary.estimate)}</b></div>
-        <div><small>CI 95% (marginal)</small><b data-testid="ci">{n(e.primary.ci_low)} … {n(e.primary.ci_high)}</b></div>
+        <div><small>CI 95% (deskriptif)</small><b data-testid="ci">{n(e.primary.ci_low)} … {n(e.primary.ci_high)}</b></div>
         <div><small>p Holm ({e.comparisons} varian)</small><b data-testid="p-adj">{formatNumber(e.p_adj, 4)}</b></div>
         <div><small>Stres 1,5× / 2×</small><b>{n(e.stress['x1.5'])} / {n(e.stress.x2)}</b></div>
         <div><small>Hari uji</small><b>{e.primary.n}</b></div>
       </div>
-      <p className="note">Sensitivitas panjang blok: {Object.values(e.sensitivity).map((s) => `L=${s.block}: ${n(s.ci_low)} … ${n(s.ci_high)}`).join(' · ')}{e.fragile && ' · RAPUH: kesimpulan bergantung pada L'}. Data pengembangan saja, bukan klaim edge.</p>
-      {e.autocorrelation > 0.2 && <Callout variant="warning" description={`Autokorelasi harian lag-1 ${n(e.autocorrelation)}: pada tingkat ini simulasi menunjukkan CI terlalu sempit dan galat lebih besar dari 5%.`} />}
+      <p className="note">Sensitivitas panjang batch: {Object.entries(e.sensitivity).map(([days, s]) => `${days} hari: ${n(s.ci_low)} … ${n(s.ci_high)}`).join(' · ')}{e.fragile && ' · RAPUH: kesimpulan bergantung pada panjang batch'}. CI dan p belum lolos kalibrasi null. Data pengembangan saja, bukan klaim edge.</p>
+      {e.autocorrelation > 0.2 && <Callout variant="warning" description={`Autokorelasi harian lag-1 ${n(e.autocorrelation)}: CI cenderung terlalu sempit pada data yang saling bergantung.`} />}
       <CumulativeDiff days={e.daily_diff} />
       <Table aria-label="Funnel">
         <TableHeader><TableRow><TableHead>Langkah</TableHead><TableHead>Kontrol</TableHead><TableHead>BOS</TableHead></TableRow></TableHeader>
@@ -267,6 +267,11 @@ export function LabPanel({ dataset, onReplay, onSealed }: { dataset: Dataset; on
     const child = await api.labDuplicate(current!.id)
     if (shown()) { setSelected(child.id); replaceDraft(child.draft) }
   })
+  const migrate = () => act(async (shown) => {
+    const child = await api.labMigrate(current!.id)
+    await reload()
+    if (shown()) open(child)
+  })
   const showAudit = () => act(async (shown) => { const rows = await api.labAudit(current!.id); if (shown()) setAudit(rows) })
 
   return (
@@ -299,6 +304,7 @@ export function LabPanel({ dataset, onReplay, onSealed }: { dataset: Dataset; on
             <div className="lab-actions">
             <Button size="small" variant="primary" disabled={busy || current.status === 'running'} onClick={execute}>Jalankan</Button>
             <Button size="small" variant="secondary" disabled={busy} onClick={duplicate}>Duplikasi jadi varian</Button>
+            <Button size="small" variant="secondary" disabled={busy || current.status === 'running'} onClick={migrate} title="Bekukan ulang protokol yang sama persis pada mesin sekarang (bukan varian)">Migrasi mesin</Button>
             <Button size="small" variant="secondary" onClick={showAudit}>Jejak audit</Button>
             </div>
             {busy && job && <JobProgress job={job} label="Lab" onCancel={cancel} />}

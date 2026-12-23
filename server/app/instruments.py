@@ -66,7 +66,7 @@ def quote_to_account_rate(symbol, account_ccy, price=None, time=None, fx_rate=No
 
     Same currency -> 1. Account currency is the base (USDJPY on a USD account) -> 1 / price. Otherwise (GBPJPY on a USD
     account) an explicit `fx_rate` or an `fx_series` ({"pair", "time", "close"}) is required: this fails closed
-    instead of silently treating JPY as dollars. A symbol that is not a known pair is left unconverted (rate 1)."""
+    instead of silently treating JPY as dollars. A symbol that is not a known pair takes `fx_rate` when given, else stays unconverted."""
     native = rust_bridge.get_native("aggregate")
     if native is not None:
         fx_pair = fx_times = fx_closes = None
@@ -85,8 +85,8 @@ def quote_to_account_rate(symbol, account_ccy, price=None, time=None, fx_rate=No
         except ValueError as error:
             raise UnsupportedConversion(str(error)) from error
     pair = parse_pair(symbol)
-    if pair is None:
-        return 1.0
+    if pair is None:  # not a known pair: an explicit rate is honoured, otherwise the legacy "already in account units"
+        return float(fx_rate) if fx_rate else 1.0
     base, quote = pair
     account = str(account_ccy).upper()
     if quote == account:

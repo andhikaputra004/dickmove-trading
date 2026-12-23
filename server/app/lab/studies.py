@@ -139,7 +139,12 @@ class Studies:
         for protocol, symbol in zip(protocols, symbols):
             fx = protocol["draft"]["account"]["fx_rate"]
             pair = parse_pair(symbol)
-            if pair is None or pair[1] == currency:
+            if pair is None:  # audit I: the quote currency is unknown, so it has to be said
+                if not fx:
+                    raise BadRequest("Mata uang kuotasi %s tidak diketahui: isi fx_rate di protokolnya (nilai 1 unit "
+                                     "kuotasi dalam %s; isi 1 bila sudah %s)." % (symbol, currency, currency))
+                rates[symbol] = {"rate": float(fx), "inverse": False}
+            elif pair[1] == currency:
                 rates[symbol] = {"rate": 1.0, "inverse": False}
             elif fx:
                 rates[symbol] = {"rate": float(fx), "inverse": False}

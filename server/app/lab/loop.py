@@ -72,12 +72,7 @@ class Plans:
 
     def _keys(self, protocol: dict) -> tuple:
         """(trial key: the same computation; hypothesis key: the same question whatever the seed)."""
-        frozen = protocol["frozen"]
-        kept = frozen["snapshot"]
-        trial = spec.digest([frozen["digest"], kept["partition_sha256"], kept["engine_sha256"]])
-        draft = spec.semantic(protocol["draft"])
-        draft = dict(draft, criteria={k: v for k, v in draft["criteria"].items() if k != "seed"})
-        return trial, spec.digest([draft, frozen["plan"]["symbol"], frozen["plan"]["holdout_start"]])
+        return spec.computation_key(protocol), spec.computation_key(protocol, without=("seed",))
 
     def _succeeded(self, trial_key: str):
         with self.store._db() as db:

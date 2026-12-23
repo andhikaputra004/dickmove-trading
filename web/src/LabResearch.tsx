@@ -70,12 +70,13 @@ function useStudy<T>() {
 
 interface Cell {
   n: number; missing: number; median: number | null; median_ci: number[] | null; pooled: number | null
+  non_overlapping?: { n: number; pooled: number | null }
   folds: { fold: number; n: number; ties: number; missing: number; ic: number | null; ic_controlled: number | null }[]
   buckets: { fold: number; held: string | null; edges: number[]; cells: { bucket: number; n: number; mean_bp: number | null; decisions: number[] }[] }[]
 }
 interface FactorResult {
   disabled: string | null; horizons: number[]; features: string[]; ic: Record<string, Record<string, Cell>>
-  dropped_by_reason: Record<string, number>; coverage: Record<string, number>; not_estimable: Record<string, string>; warnings: string[]
+  dropped_by_reason: Record<string, number>; coverage: { accepted: number; swept: number; latency_sensitive: number; overlapping_labels: Record<string, number> }; not_estimable: Record<string, string>; warnings: string[]
   landmark: { bar: number; horizon: number; difference_bp: number | null; groups: Record<string, { n: number; mean_bp: number | null }>; note: string }
   rows: { decision_at: number; fold: number; source: string; sweep_depth: number | null; atr_relative: number | null }[]
 }
@@ -118,7 +119,7 @@ function Factors({ protocols }: { protocols: LabProtocol[] }) {
             })}</ul>
           )}
           <p className="note">BOS pada landmark bar {result.landmark.bar} (horizon {result.landmark.horizon}): selisih {n(result.landmark.difference_bp, 2)} bp · {Object.entries(result.landmark.groups).map(([k, g]) => `${k} n ${g.n}`).join(' · ')}. {result.landmark.note}</p>
-          <p className="note">Peluang diterima {result.coverage.accepted} dari {result.coverage.swept} · label tumpang tindih {result.coverage.overlapping_labels} · sensitif latensi {result.coverage.latency_sensitive}</p>
+          <p className="note">Peluang diterima {result.coverage.accepted} dari {result.coverage.swept} · label tumpang tindih (horizon {horizon}) {result.coverage.overlapping_labels[horizon]} · IC gabungan tanpa tumpang tindih: {result.features.map((f) => `${FEATURE[f] ?? f} ${n(result.ic[f][horizon].non_overlapping?.pooled, 3)} (n ${result.ic[f][horizon].non_overlapping?.n}) vs semua ${n(result.ic[f][horizon].pooled, 3)} (n ${result.ic[f][horizon].n})`).join('; ')} · sensitif latensi {result.coverage.latency_sensitive}</p>
           <p className="note" data-testid="dropped">Dibuang: {Object.entries(result.dropped_by_reason).map(([k, v]) => `${k} ${v}`).join(' · ') || 'tidak ada'}</p>
           <p className="note">{Object.entries(result.not_estimable).map(([k, v]) => `${k}: ${v}`).join(' ')}</p>
         </div>

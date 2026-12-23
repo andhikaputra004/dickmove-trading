@@ -101,7 +101,8 @@ pub fn quote_to_account_rate(
     fx_series: Option<&FxSeries<'_>>,
 ) -> Result<f64, String> {
     let Some((base, quote)) = parse_pair(symbol) else {
-        return Ok(1.0);
+        // not a known pair: an explicit rate is honoured, otherwise the legacy "already in account units"
+        return Ok(fx_rate.filter(|&r| r != 0.0).unwrap_or(1.0));
     };
     let account = account_ccy.to_ascii_uppercase();
     if quote == account {

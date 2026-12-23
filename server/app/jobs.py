@@ -35,10 +35,10 @@ class JobManager:
     def _save(self, job):
         self.store.save_job({k: v for k, v in job.items() if k != "result"})
 
-    def submit(self, kind: str, request) -> dict:
+    def submit(self, kind: str, request, scope=None) -> dict:
         job = {"id": uuid.uuid4().hex[:12], "kind": kind, "status": "queued", "created": time.time(), "started": None,
                "finished": None, "progress": {"done": 0, "total": 0, "message": "Antre"}, "cancel_requested": False,
-               "error": None, "run_id": None}
+               "error": None, "run_id": None, "scope": scope}
         control = Control(lambda done, total, message: self._progress(job, done, total, message))
         with self._lock:
             self._jobs[job["id"]], self._controls[job["id"]] = job, control
@@ -90,7 +90,7 @@ class JobManager:
 
     def view(self, job) -> dict:
         with self._lock:
-            return {k: v for k, v in job.items() if k not in ("result", "run_id")}
+            return {k: v for k, v in job.items() if k not in ("result", "run_id", "scope")}
 
     def get(self, job_id: str) -> dict:
         job = self._jobs.get(job_id)
