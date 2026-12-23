@@ -54,6 +54,22 @@ class FactorRequest(BaseModel):
         return sorted(value)
 
 
+class RobustnessRequest(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    attempt_id: str
+    idempotency_key: str = Field(min_length=1, max_length=80)
+    lengths: List[int] = Field([], max_length=4)
+    replicates: int = Field(10_000, ge=200, le=50_000)
+    seed: int = Field(1729, ge=0, le=2 ** 32 - 2)
+
+    @field_validator("lengths")
+    @classmethod
+    def sensible(cls, value):
+        if any(not 1 <= n <= 60 for n in value):
+            raise ValueError("Panjang blok 1..60 sesi.")
+        return value
+
+
 def _table(rows, columns) -> str:
     out = io.StringIO()
     writer = csv.DictWriter(out, columns, extrasaction="ignore")
@@ -148,6 +164,11 @@ def register(app, store, guard):
     def factor_study(request: FactorRequest):
         params = request.model_dump(exclude={"protocol_id", "idempotency_key"})
         return call(studies.run, "factors", [request.protocol_id], params, request.idempotency_key, NO_CONTROL)
+
+    @app.post("/api/lab/robustness")
+    def robustness_study(request: RobustnessRequest):
+        params = request.model_dump(exclude={"attempt_id", "idempotency_key"})
+        return call(studies.robustness, request.attempt_id, params, request.idempotency_key, NO_CONTROL)
 
     # a job keeps its result in memory and serves it without asking the seals, so it only names the attempt
     return lambda request, ctl: {"attempt_id": call(lab.run, request.protocol_id, request.idempotency_key, ctl)["attempt"]["id"]}

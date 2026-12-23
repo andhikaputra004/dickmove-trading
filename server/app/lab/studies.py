@@ -7,12 +7,15 @@ import sqlite3
 import time
 import uuid
 import zlib
+from datetime import datetime, timedelta
+from zoneinfo import ZoneInfo
 
 from ..control import Cancelled
 from ..snapshot import file_sha256
 from ..storage import NotFound
 from . import spec
 from .child import SERVER_DIR, spawn
+from .data import DAY_HOUR, DAY_TZ
 from .service import Conflict, code_sha256
 
 SCHEMA = """
@@ -28,6 +31,12 @@ RESEARCH_FILES = ("child.py", "factors.py", "kernels.py", "portfolio.py", "resea
 def research_sha256() -> str:
     lab = SERVER_DIR / "app" / "lab"
     return spec.digest([code_sha256()] + [file_sha256(lab / n) for n in RESEARCH_FILES if (lab / n).exists()])
+
+
+def _session(time_ms: int) -> str:
+    """The NY 17:00 trading day a moment belongs to, named by the date on which it ends."""
+    local = datetime.fromtimestamp(time_ms / 1000, ZoneInfo(DAY_TZ))
+    return (local + timedelta(hours=24 - DAY_HOUR) - timedelta(milliseconds=1)).date().isoformat()
 
 
 def evidence_id(source: str, name: str) -> str:
@@ -96,6 +105,22 @@ class Studies:
             self._finish(record, "failed")
             raise
         return self.view(record["id"])
+
+    def robustness(self, attempt_id: str, params: dict, key: str, ctl) -> dict:
+        """Q7 on the stored daily series of one succeeded attempt (read through the seals like any result)."""
+        attempt = self.lab.ledger.attempt(attempt_id)
+        if attempt["status"] != "succeeded":
+            raise Conflict("Uji ketahanan butuh percobaan yang berhasil.")
+        attempt, protocol, result = self.lab._readable(attempt_id, "deret harian Lab")
+        symbol = protocol["frozen"]["plan"]["symbol"]
+        trials = self.lab._trials(symbol)
+        # one row per setup the control arm ordered: (fold, session of the decision)
+        decisions = [[e["fold"], _session(e["decision_at"])] for e in result["events"]
+                     if e["type"] == "order" and e["arm"] == "control"]
+        extra = {"daily": result["daily"], "decisions": decisions,
+                 "other_p": [p for digest, p in trials.items() if digest != attempt["digest"]]}
+        return self.run("robustness", [protocol["id"]], dict(params, attempt_id=attempt_id), key, ctl, extra,
+                        {"attempt_id": attempt_id, "daily_sha256": spec.digest(result["daily"])})
 
     def _same(self, study: dict, request_sha: str) -> dict:
         if study["request_sha256"] != request_sha:
