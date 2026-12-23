@@ -261,6 +261,8 @@ pub fn run_backtest_rust<'py>(
     let tf_ms = dickmove_core::aggregate::timeframe_seconds(timeframe).map(|s| s * 1000);
     let mut equity = vec![0.0_f64; count];
     let mut pending_market: Option<MarketOrder> = None;
+    let recorder = ctx.getattr("_recorder")?;
+    let logging = !recorder.is_none();
 
     for index in 0..count {
         let start = s_first[index] as usize;
@@ -272,9 +274,13 @@ pub fn run_backtest_rust<'py>(
         let close = s_close[index];
 
         let order_ref = pending_market.take();
-        let (bal, eq) = py
+        let (bal, eq, executed) = py
             .detach(|| broker.step_bar(start, end, close, order_ref.as_ref(), &base))
             .map_err(PyValueError::new_err)?;
+
+        if let (true, Some((status, price))) = (logging, executed) {
+            recorder.call_method1("executed", (index as isize - 1, status, b_time[start], price))?;
+        }
 
         // Write 6 progressive buffer scalars directly (anti-lookahead: future stays 0)
         unsafe {

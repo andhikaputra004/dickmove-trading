@@ -1174,12 +1174,18 @@ impl Broker {
         close: f64,
         market_order: Option<&MarketOrder>,
         base: &BaseBars<'_>,
-    ) -> Result<(f64, f64), String> {
+    ) -> Result<(f64, f64, Option<(&'static str, f64)>), String> {
+        let mut executed = None;
         let margined = self.config.stop_out_level > 0.0 && self.config.leverage > 0.0;
         self.index = start;
         self.rollover(start);
         if let Some(order) = market_order {
-            self.execute(order, base.time[start], base.open[start], None, base)?;
+            let outcome = self.execute(order, base.time[start], base.open[start], None, base)?;
+            let price = match (&self.position, outcome) {
+                (Some(position), "filled") => position.entry_price,
+                _ => f64::NAN,
+            };
+            executed = Some((outcome, price));
         }
         let waiting = self.active.is_some();
         let need_inner = waiting
@@ -1210,7 +1216,7 @@ impl Broker {
             }
         }
         let equity = self.balance + self.unrealized(close)?;
-        Ok((self.balance, equity))
+        Ok((self.balance, equity, executed))
     }
 }
 

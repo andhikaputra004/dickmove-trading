@@ -17,7 +17,7 @@ import numpy as np
 
 import pandas as pd
 
-from . import capture, rust_bridge
+from . import capture, decisions, rust_bridge
 from .aggregate import FIELDS, TIMEFRAMES, aggregate
 from .instruments import LOT_STEP, UnsupportedConversion, quote_to_account_rate
 from .validation import daily_mtm_metrics
@@ -122,6 +122,8 @@ class Context:
         self._order = None
         self._requests = []  # pending order requests of this candle, applied in call order when it has been handled
         self.pending = None  # the pending order waiting right now (a copy as a dict), or None
+        self._recorder = None
+        self.logging = False
         self._now = None  # time of the last base bar of the candle that just closed
 
     def _advance(self, index, end_index=None):
@@ -133,6 +135,13 @@ class Context:
             self._decision = int(self._source["end"][index])
         elif self.timeframe in TIMEFRAMES:
             self._decision = int(self._source["time"][index]) + TIMEFRAMES[self.timeframe] * 1000
+
+    def note(self, code, htf=None, used=0, side=0, fast=decisions.NAN, slow=decisions.NAN, ma_prev=decisions.NAN,
+             ma_now=decisions.NAN, prev_close=decisions.NAN, close=decisions.NAN, atr=decisions.NAN):
+        if not self.logging:
+            return
+        index = self.index
+        self._recorder.note(index, self._source["time"][index], self._decision, self._now, code, htf, used, side, fast, slow, ma_prev, ma_now, prev_close, close, atr)
 
     def tf(self, name):
         """Candles of the higher timeframe `name` ("H4", "D1", "W1", ...), aggregated lazily from the base bars.
@@ -671,17 +680,29 @@ def rollover_nights(times, day_tz, day_hour, triple_day):
 
 
 def run_backtest(base, bars, on_bar, params, config, symbol="", timeframe="",
-                 day=("America/New_York", 17), fx_series=None) -> dict:
+                 day=("America/New_York", 17), fx_series=None, decision_log=False) -> dict:
     """`bars` are the strategy candles (with `first` indices into `base`)."""
     config = dict(DEFAULT_CONFIG, **{k: (str(v).upper() if k in TEXT_CONFIG else float(v))
                                      for k, v in config.items() if k in DEFAULT_CONFIG})
     native = rust_bridge.get_native("backtest")
+    recorder = decisions.Recorder(len(bars["time"])) if decision_log else None
+    if recorder is not None and native is not None and not hasattr(native, "DECISION_LOG"):
+        if "1" in (rust_bridge.global_mode(), rust_bridge.module_mode("backtest")):
+            raise rust_bridge.RustEngineUnavailable(
+                "Modul _dickmove_rs terlalu lama untuk catatan keputusan; build ulang dengan `maturin develop`.")
+        native = None
     if native is not None:
-        return _run_backtest_rust(native, base, bars, on_bar, params, config, symbol, timeframe, day, fx_series)
-    return _run_backtest_python(base, bars, on_bar, params, config, symbol, timeframe, day, fx_series)
+        result = _run_backtest_rust(native, base, bars, on_bar, params, config, symbol, timeframe, day, fx_series,
+                                    recorder)
+    else:
+        result = _run_backtest_python(base, bars, on_bar, params, config, symbol, timeframe, day, fx_series, recorder)
+    if recorder is not None:
+        result["decision_log"] = recorder.export(base["time"], bars["time"])
+    return result
 
 
-def _run_backtest_rust(native, base, bars, on_bar, params, config, symbol, timeframe, day, fx_series) -> dict:
+def _run_backtest_rust(native, base, bars, on_bar, params, config, symbol, timeframe, day, fx_series,
+                       recorder=None) -> dict:
     base_time = np.ascontiguousarray(base["time"], dtype=np.int64)
     base_open = np.ascontiguousarray(base["open"], dtype=np.float64)
     base_high = np.ascontiguousarray(base["high"], dtype=np.float64)
@@ -705,6 +726,7 @@ def _run_backtest_rust(native, base, bars, on_bar, params, config, symbol, timef
         clean_bars["end"] = bars_end
 
     context = Context(clean_bars, params, symbol, timeframe, clean_base, day)
+    context._recorder, context.logging = recorder, recorder is not None
     fx_pair = fx_times = fx_closes = None
     if fx_series is not None:
         fx_pair = str(fx_series["pair"])
@@ -731,9 +753,10 @@ def _run_backtest_rust(native, base, bars, on_bar, params, config, symbol, timef
 
 
 def _run_backtest_python(base, bars, on_bar, params, config, symbol="", timeframe="",
-                         day=("America/New_York", 17), fx_series=None) -> dict:
+                         day=("America/New_York", 17), fx_series=None, recorder=None) -> dict:
     """Python reference implementation of `run_backtest`."""
     context = Context(bars, params, symbol, timeframe, base, day)
+    context._recorder, context.logging = recorder, recorder is not None
     swaps = bool(config["swap_long"] or config["swap_short"])
     nights = rollover_nights(base["time"], day[0], day[1], int(config["swap_triple_day"])) if swaps else None
     broker = Broker(context, config, symbol, fx_series, nights)
@@ -751,7 +774,10 @@ def _run_backtest_python(base, bars, on_bar, params, config, symbol="", timefram
         broker.rollover(start)
         order, context._order = context._order, None
         if order:
-            broker.execute(order, base_time[start], float(base_open[start]))
+            outcome = broker.execute(order, base_time[start], float(base_open[start]))
+            if recorder is not None:
+                price = context.position.entry_price if outcome == "filled" else decisions.NAN
+                recorder.executed(index - 1, outcome, base_time[start], price)
         position = context.position
         waiting = broker.active is not None
         if waiting or (position and (margined or position.sl is not None or position.tp is not None)):

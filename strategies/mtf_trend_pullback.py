@@ -40,9 +40,13 @@ def on_bar(ctx):
     target_r = float(p["target_r"]) if float(p["target_r"]) > 0 else None
 
     if len(htf) < htf_slow:
+        if ctx.logging:
+            ctx.note("warmup_htf", htf)
         return
     closes = ctx.closes
     if len(closes) < max(pullback + 1, atr_period + 1):
+        if ctx.logging:
+            ctx.note("warmup_active", htf)
         return
 
     htf_closes = htf.closes
@@ -52,8 +56,11 @@ def on_bar(ctx):
 
     position = ctx.position
     if position is not None:
-        if (position.side == "long" and trend <= 0) or (position.side == "short" and trend >= 0):
+        closing = (position.side == "long" and trend <= 0) or (position.side == "short" and trend >= 0)
+        if closing:
             ctx.close()
+        if ctx.logging:
+            ctx.note("close_requested" if closing else "position_hold", htf, htf_slow, trend, fast_ma, slow_ma)
         return
 
     ma_now = float(closes[-pullback:].mean())
@@ -65,6 +72,20 @@ def on_bar(ctx):
     if trend == 1 and prev_price <= ma_prev and price > ma_now:
         sl = price - atr_stop * volatility if atr_stop > 0 and volatility > 0 else None
         ctx.buy(sl=sl, target_r=target_r if sl is not None else None)
+        if ctx.logging:
+            ctx.note("signal", htf, htf_slow, trend, fast_ma, slow_ma, ma_prev, ma_now, prev_price, price, volatility)
     elif trend == -1 and p["allow_short"] and prev_price >= ma_prev and price < ma_now:
         sl = price + atr_stop * volatility if atr_stop > 0 and volatility > 0 else None
         ctx.sell(sl=sl, target_r=target_r if sl is not None else None)
+        if ctx.logging:
+            ctx.note("signal", htf, htf_slow, trend, fast_ma, slow_ma, ma_prev, ma_now, prev_price, price, volatility)
+    elif ctx.logging:
+        if trend == 0:
+            reason = "trend_neutral"
+        elif trend == -1 and not p["allow_short"]:
+            reason = "short_disabled"
+        elif (prev_price <= ma_prev) if trend == 1 else (prev_price >= ma_prev):
+            reason = "no_reclaim"
+        else:
+            reason = "no_touch"
+        ctx.note(reason, htf, htf_slow, trend, fast_ma, slow_ma, ma_prev, ma_now, prev_price, price, volatility)

@@ -41,6 +41,7 @@ fn healthcheck(py: Python<'_>) -> PyResult<Py<PyDict>> {
 fn _dickmove_rs(m: &Bound<'_, PyModule>) -> PyResult<()> {
     m.add("__version__", dickmove_core::CORE_VERSION)?;
     m.add("ENGINE_VERSION", dickmove_core::ENGINE_VERSION)?;
+    m.add("DECISION_LOG", 1)?;
     m.add_function(wrap_pyfunction!(core_version, m)?)?;
     m.add_function(wrap_pyfunction!(engine_version, m)?)?;
     m.add_function(wrap_pyfunction!(healthcheck, m)?)?;
