@@ -13,6 +13,7 @@ from ..backtest import rollover_nights
 from . import account, runner, stats
 from .account import simulate  # noqa: F401  (the study's simulator)
 from .data import DAY_HOUR, DAY_TZ
+from .robustness import left_out
 
 MIN_PANEL_DAYS = 20
 GRID = 100  # weights in steps of 1/GRID
@@ -243,6 +244,8 @@ def paired(book, control, treatment, capital, criteria, params) -> dict:
     out = stats.estimate(pairs["values"], pairs["domains"], criteria["delta_bp"], criteria["block_days"],
                          params["replicates"], params["seed"], folds=pairs["folds"])
     out["daily_diff"] = [dict(d, bp=v) for d, v in zip(pairs["dates"], pairs["values"])]
+    read = stats.read_days(pairs["domains"], pairs["folds"])  # stress and the estimate speak of the same days
+    out["mean_read_bp"] = float(np.mean(np.asarray(pairs["values"])[read]))
     return out
 
 
@@ -295,21 +298,25 @@ def study(markets, job, progress) -> dict:
     criteria = items[0]["spec"]["criteria"]
     compare = lambda name: paired(book, reports[("control", name)], reports[("bos", name)], capital, criteria, params)
     primary = compare("base")
-    stress = {name: float(np.mean([d["bp"] for d in compare(name)["daily_diff"]]))
+    stress = {name: compare(name)["mean_read_bp"]
               for name in ["x1.5", "x2"] + ["without_%s" % s for s in symbols]}
     arms = {}
     for arm in runner.ARMS:
         arms[arm] = reports[(arm, "base")]
         arms[arm]["totals"]["turnover_target"] = turnover_target[arm]
         arms[arm]["independent_sleeves_pnl"] = float(alone[arm])
+    people = primary["population"]
+    used = people["days_used"] or people["days_total"]
     evidence = [{"name": "portfolio.delta_bp", "kind": "delta_bp", "arm": "bos-control", "slice": "test",
-                 "n": primary["n"], "value": primary["estimate"], "unit": "bp_per_day",
+                 "n": used, "population": people, "value": primary["estimate"], "unit": "bp_per_day",
                  "ci": [primary["ci_low"], primary["ci_high"]], "p_raw": primary["p"],
                  "inference": "descriptive",
-                 "quality": "ok" if primary["n"] >= stats.BLOCK_DAYS_PER_FOLD * criteria["block_days"]
+                 "quality": "ok" if used >= stats.BLOCK_DAYS_PER_FOLD * criteria["block_days"]
                  and not primary["degenerate"] else "insufficient"}]
     warnings = ["Perbandingan portofolio bersifat sekunder dan tidak masuk keluarga Holm.",
                 "Tanpa netting margin antar aset; ukuran yang tidak muat diperkecil pro rata."]
+    if people["days_excluded"]:
+        warnings.append(left_out(people))
     if params["sizing"] == "fixed":
         warnings.append("Sizing lot tetap: bobot alokasi tidak mengubah ukuran.")
     return {"symbols": symbols, "allocation": params["allocation"], "sizing": params["sizing"], "folds": folds,

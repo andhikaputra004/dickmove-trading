@@ -188,7 +188,7 @@ def test_the_log_shows_no_numbers_once_a_newer_seal_covers_them(client, monkeypa
     narrow = ok(client.post("/api/lab/protocols", json=draft(parent["draft"]["dataset_id"], holdout_fraction=0.5)))
     ok(client.post("/api/lab/protocols/%s/freeze" % narrow["id"]))
     entry = ok(client.get("/api/lab/drafts"))[0]
-    assert entry["action"] == "draft" and "claims" not in entry and "diff" not in entry and "change" not in entry
+    assert entry["action"] == "withheld" and "claims" not in entry and "diff" not in entry and "change" not in entry
 
 
 def test_without_a_local_model_the_engine_says_so_and_a_bad_answer_is_logged(client, monkeypatch):

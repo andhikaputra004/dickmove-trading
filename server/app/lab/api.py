@@ -195,9 +195,6 @@ def register(app, store, guard):
     def freeze(protocol_id: str):
         return call(lab.freeze, protocol_id)
 
-    @app.get("/api/lab/protocols/{protocol_id}/audit")
-    def audit(protocol_id: str):
-        return call(lambda: (lab.ledger.protocol(protocol_id), lab.ledger.audit_rows(protocol_id))[1])
 
     @app.post("/api/lab/protocols/{protocol_id}/attempts")
     def attempt(protocol_id: str, request: AttemptRequest):
@@ -267,6 +264,10 @@ def register(app, store, guard):
     runs = {"factors": factors_run, "robustness": robustness_run, "portfolios": portfolios_run}
 
     assistant = Assistant(lab)
+
+    @app.get("/api/lab/protocols/{protocol_id}/audit")
+    def audit(protocol_id: str):
+        return call(lambda: (lab.ledger.protocol(protocol_id), assistant.audit_rows(protocol_id))[1])
 
     @app.get("/api/lab/evidence")
     def evidence_catalog(protocol_id: str):

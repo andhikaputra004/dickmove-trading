@@ -1,4 +1,4 @@
-import type { Candle, LabFold } from './api'
+import type { Candle, LabFold, LabPopulation } from './api'
 import { formatNumber, formatPrice, formatTime } from './format'
 
 const WIDTH = 640
@@ -84,5 +84,17 @@ export function SetupChart({ candles, levels }: { candles: Candle[]; levels: { l
         </g>
       ))}
     </svg>
+  )
+}
+
+/** Which days the estimate is about, next to every place that shows it. Older results did not record it. */
+export function Population({ of }: { of?: LabPopulation }) {
+  if (!of) return <p className="note" data-testid="population">Populasi estimasi tidak tercatat (hasil metode lama).</p>
+  const n = (v: number | null) => formatNumber(v, 2)
+  return (
+    <p className="note" data-testid="population">
+      Hari: total {of.days_total} · dipakai {of.days_used} · dikecualikan {of.days_excluded} · rerata semua hari {n(of.mean_all_bp)} bp · rerata hari dipakai {n(of.mean_used_bp)} bp
+      {of.fallback && ' · FALLBACK: tidak ada rentang cukup panjang, Δ = rerata semua hari, tanpa CI'}
+    </p>
   )
 }

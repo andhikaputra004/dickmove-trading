@@ -63,6 +63,7 @@ test('factors, robustness, portfolio, queue and assistant on synthetic data', as
   await expect(page.getByTestId('state-badge')).toHaveText('filtered', { timeout: 60_000 })
   await expect(page.getByTestId('fan-chart')).toBeVisible()
   await expect(page.getByTestId('robust-result')).toContainText('p Holm (deskriptif)')
+  await expect(page.getByTestId('robust-result').getByTestId('population')).toContainText('dikecualikan')
   await shot('fan-chart', 'research-robustness')
 
   await tabs.getByRole('button', { name: 'Portofolio' }).click()
@@ -70,6 +71,7 @@ test('factors, robustness, portfolio, queue and assistant on synthetic data', as
   await page.getByText(/riset RESEARCHB · RESEARCHB/).click()
   await page.getByRole('button', { name: 'Uji portofolio' }).click()
   await expect(page.getByTestId('portfolio-delta')).toContainText('CI 95% (deskriptif)', { timeout: 60_000 })
+  await expect(page.getByTestId('portfolio-result').getByTestId('population')).toContainText('rerata semua hari')
   await page.getByTestId('equity-chart').locator('circle').nth(5).click()
   await expect(page.getByTestId('reconciliation')).toContainText('residu')
   await shot('reconciliation', 'research-portfolio')

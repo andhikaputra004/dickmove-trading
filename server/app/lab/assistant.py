@@ -29,7 +29,7 @@ ABSTAIN_REASONS = ("no_evidence", "insufficient_evidence", "contradictory_eviden
 FIELDS = {"sample_size": "n", "delta_bp": "value", "ci": "ci", "p_adj": "value", "fills_control": "value",
           "fills_bos": "value"}
 WAIT_RANGE = (1, 8)
-NAMES = {"sample_size": "Jumlah hari uji berpasangan", "delta_bp": "Selisih BOS − kontrol (bp/hari)",
+NAMES = {"sample_size": "Jumlah hari di balik estimasi", "delta_bp": "Selisih BOS − kontrol (bp/hari)",
          "ci": "CI 95% selisih (bp/hari)", "p_adj": "p Holm", "fills_control": "Fill kontrol", "fills_bos": "Fill BOS"}
 UNCALIBRATED = " — CI/p deskriptif, belum terkalibrasi"
 MIN_DAYS = 20  # aggregates over fewer days are not offered as support
@@ -37,9 +37,10 @@ MAX_CLAIMS = 10
 MAX_BYTES = 8_192
 PER_HOUR = 30
 TIMEOUT_SECONDS = 30
-# what a record still says when a source of it may not be read; `action` alone still tells draft from abstention
-WITHHELD_KEEPS = ("id", "parent_id", "intent", "engine", "model", "schema", "created", "action", "reviewer", "limits",
-                  "saved_protocol_id")
+# what a record still says when a source of it may not be read: what was asked, never how it came out. `model` (not
+# asked when the evidence is weak), `reviewer` and the saved child (only a draft can be saved) would tell
+WITHHELD_KEEPS = ("id", "parent_id", "intent", "engine", "schema", "created", "limits")
+WITHHELD = "withheld"  # the one status every outside view gives such a record
 
 SCHEMA = """
 CREATE TABLE IF NOT EXISTS lab_drafts (id TEXT PRIMARY KEY, parent_id TEXT, created REAL, data TEXT, saved TEXT);
@@ -130,10 +131,20 @@ def render(claims: list, allowed: dict) -> list:
         item = allowed[claim["evidence_id"]]
         value = item[claim["field"]]
         shown = "%.4g sampai %.4g" % tuple(value) if claim["field"] == "ci" else "%.6g" % value
+        if item.get("population") and claim["kind"] in ("sample_size", "delta_bp", "ci", "p_adj"):
+            shown += " [%s]" % _population(item["population"])
         out.append({"evidence_id": item["id"], "text": "%s: %s (data pengembangan, mutu %s)"
                     % (NAMES[claim["kind"]], shown, item["quality"])})
         out[-1]["text"] = _marked(out[-1]["text"], claim["kind"])
     return out
+
+
+def _population(people: dict) -> str:
+    out = "hari total %d, dipakai %d, dikecualikan %d; rerata semua hari %.4g bp" % (
+        people["days_total"], people["days_used"], people["days_excluded"], people["mean_all_bp"])
+    if people["fallback"]:
+        return out + "; fallback: estimasi memakai semua hari"
+    return out + ", rerata hari dipakai %.4g bp" % people["mean_used_bp"]
 
 
 def _marked(text: str, kind: str) -> str:
@@ -211,7 +222,8 @@ class Assistant:
                     continue  # numbers of another engine version are expired
                 view = self.lab.view(attempt_["id"])
                 found, folds = view["evidence"], view["folds"]
-                n = found["primary"]["n"]
+                people = found["primary"].get("population")  # absent in results of the retired method
+                n = found["primary"]["n"] - found["primary"].get("excluded_days", 0) or found["primary"]["n"]
                 fills = {arm: sum(f["arms"][arm]["base"]["fills"] for f in folds) for arm in ("control", "bos")}
                 quality = "insufficient" if found["verdict"]["outcome"] == "insufficient" or n < MIN_DAYS else "ok"
                 ci = [found["primary"]["ci_low"], found["primary"]["ci_high"]]
@@ -227,6 +239,10 @@ class Assistant:
                            "protocol_digest": member["frozen"]["digest"], "source_id": attempt_["id"],
                            "metric_version": version[:12], "as_of": attempt_["created"],
                            "inference": stats.inference()}
+                    if people:
+                        row["population"] = people
+                    if kind == "p_adj":  # it depends on the whole correction family, not on this attempt alone
+                        row["depends_on"] = view["correction_sources"]
                     row["id"] = evidence_id(attempt_["id"], "%s|%s" % (kind, spec.digest(row)))
                     rows.append(row)
         with self.store._db() as db:
@@ -303,6 +319,8 @@ class Assistant:
         if not row:
             raise NotFound("Draf asisten tidak ditemukan.")
         record = json.loads(row[0])
+        if self._access(record, Gate(self.store))[0].get("withheld"):  # before anything that depends on the outcome
+            raise Conflict("Sumber draf ini tidak bisa dibaca.")
         if record["action"] != "draft":
             raise Conflict("Jawaban ini tidak berisi draf.")
         if row[1]:
@@ -321,49 +339,88 @@ class Assistant:
             db.execute("UPDATE lab_drafts SET saved=?, data=? WHERE id=?", (child["id"], json.dumps(record), draft_id))
         return child
 
+    def _open(self, attempt_id: str, gate):
+        """The protocol of a succeeded attempt whose range may be read today, else None (also when unknown)."""
+        try:
+            attempt_ = self.lab.ledger.attempt(attempt_id)
+            protocol = self.lab.ledger.protocol(attempt_["protocol_id"])
+            seen = attempt_["effective_range"]
+            if attempt_["status"] != "succeeded" or seen["start"] is None or seen["end"] is None \
+                    or gate.sealed(protocol["frozen"]["plan"]["symbol"], seen["start"], seen["end"]):
+                return None
+            return protocol
+        except Exception:  # fail closed
+            return None
+
     def _source(self, evidence_id: str, gate):
-        """The kind of one stored evidence row when its source may be read today; None when it may not or when that
-        cannot be shown. Independent of the engine that made it."""
+        """One stored evidence row when its own source may be read today, else None. Independent of the engine."""
         try:
             with self.store._db() as db:
                 row = db.execute("SELECT data FROM lab_evidence WHERE id=?", (evidence_id,)).fetchone()
             row = json.loads(row[0])
-            attempt_ = self.lab.ledger.attempt(row["source_id"])
-            protocol = self.lab.ledger.protocol(attempt_["protocol_id"])
-            seen = attempt_["effective_range"]
-            if attempt_["status"] != "succeeded" or row["protocol_id"] != protocol["id"] \
-                    or seen["start"] is None or seen["end"] is None \
-                    or gate.sealed(protocol["frozen"]["plan"]["symbol"], seen["start"], seen["end"]):
-                return None
-            return row["kind"]
+            protocol = self._open(row["source_id"], gate)
+            return row if protocol and row["protocol_id"] == protocol["id"] and row["kind"] in FIELDS else None
         except Exception:  # fail closed
             return None
 
+    def _access(self, record: dict, gate) -> tuple:
+        """(what may be shown of a record, {evidence id: row}, the ids of p values that may not be shown).
+
+        Decided only from which sources are open, never from comparing numbers: a comparison that comes out one way
+        or the other would itself tell something about a sealed number."""
+        claims = record.get("claims", [])
+        ids = list(record.get("evidence_ids") or []) + [c["evidence_id"] for c in claims]
+        if not ids and not any(key in record for key in ("claims", "diff", "change")):
+            return record, {}, set()  # nothing was read: a reservation, or an abstention over no evidence
+        rows = {e: self._source(e, gate) for e in set(ids)}
+        closed_p = set()
+        for e, row in rows.items():
+            if row and row["kind"] == "p_adj":
+                family = row.get("depends_on")  # not recorded by older code: unverifiable
+                if not family or row["source_id"] not in family or not all(self._open(a, gate) for a in family):
+                    closed_p.add(e)
+        # a model was shown the p, so anything it answered may depend on it
+        if not rows or None in rows.values() or (closed_p and record.get("engine") != "rules"):
+            hidden = {k: record[k] for k in WITHHELD_KEEPS if k in record}
+            return dict(hidden, action=WITHHELD, withheld=True), {}, set()
+        if closed_p:  # the rules never look at p: only what carries it goes, the hash of the input included
+            record = {k: v for k, v in record.items() if k != "input_sha256"}
+            record["evidence_ids"] = [e for e in record.get("evidence_ids", []) if e not in closed_p]
+            if "claims" in record:
+                record["claims"] = [c for c in claims if c["evidence_id"] not in closed_p]
+            record["p_withheld"] = True
+        return record, rows, closed_p
+
     def log(self) -> list:
-        """The records. Every source a record quotes is authorised now, whatever engine computed it; if one is sealed
-        or cannot be checked, nothing computed from the data is returned. A stored p is only repeated while it is
-        still the current one: it depends on the rest of the family."""
+        """The records. Every source a record depends on is authorised now, whatever engine computed it: the attempt
+        of each piece of evidence and, for a p, the whole family its correction read. A p of open sources is still
+        only repeated while it is the current one."""
         with self.store._db() as db:
             records = [json.loads(r[0]) for r in db.execute("SELECT data FROM lab_drafts ORDER BY created DESC LIMIT 200")]
         gate, current, out = Gate(self.store), {}, []
         for record in records:
-            claims = record.get("claims", [])
-            ids = list(record.get("evidence_ids") or []) + [c["evidence_id"] for c in claims]
-            if not ids and not any(key in record for key in ("claims", "diff", "change")):
-                out.append(record)  # nothing was read: a reservation, or an abstention over no evidence
-                continue
-            kinds = {e: self._source(e, gate) for e in set(ids)}
-            if not kinds or None in kinds.values():  # numbers without a named source cannot be checked either
-                out.append(dict({k: record[k] for k in WITHHELD_KEEPS if k in record}, withheld=True))
-                continue
-            if "claims" in record:
-                parent = record["parent_id"]
-                if parent not in current and any(kinds[c["evidence_id"]] == "p_adj" for c in claims):
+            record, rows, _ = self._access(record, gate)
+            if rows and "claims" in record:
+                parent, claims = record["parent_id"], record["claims"]
+                if parent not in current and any(rows[c["evidence_id"]]["kind"] == "p_adj" for c in claims):
                     try:
                         current[parent] = {row["id"] for row in self.catalog(parent)}
                     except Exception:  # fail closed
                         current[parent] = set()
-                record["claims"] = [dict(c, text=_marked(c["text"], kinds[c["evidence_id"]])) for c in claims
-                                    if kinds[c["evidence_id"]] != "p_adj" or c["evidence_id"] in current[parent]]
+                record["claims"] = [dict(c, text=_marked(c["text"], rows[c["evidence_id"]]["kind"])) for c in claims
+                                    if rows[c["evidence_id"]]["kind"] != "p_adj" or c["evidence_id"] in current[parent]]
             out.append(record)
+        return out
+
+    def audit_rows(self, protocol_id: str) -> list:
+        """The protocol's audit trail as it may be read from outside; the table itself keeps what happened."""
+        gate, out = Gate(self.store), []
+        for row in self.lab.ledger.audit_rows(protocol_id):
+            if row["action"].startswith("assist_"):
+                draft_id = row["detail"].get("draft_id")
+                with self.store._db() as db:
+                    stored = db.execute("SELECT data FROM lab_drafts WHERE id=?", (draft_id,)).fetchone()
+                if not stored or self._access(json.loads(stored[0]), gate)[0].get("withheld"):
+                    row = dict(row, action="assist_" + WITHHELD)
+            out.append(row)
         return out

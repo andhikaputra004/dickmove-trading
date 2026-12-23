@@ -262,7 +262,8 @@ export interface LabProtocol {
   id: string; family_id: string; parent_id: string | null; status: 'draft' | 'frozen' | 'running' | 'reviewed' | 'failed'
   draft: LabDraft; attempts: LabAttempt[]; frozen?: { digest: string; plan: LabPlan }
 }
-export interface LabInterval { estimate: number; ci_low: number | null; ci_high: number | null; p: number; n: number; block: number }
+export interface LabPopulation { days_total: number; days_used: number; days_excluded: number; mean_all_bp: number; mean_used_bp: number | null; fallback: boolean }
+export interface LabInterval { estimate: number; ci_low: number | null; ci_high: number | null; p: number; n: number; block: number; population?: LabPopulation }
 export interface LabArm {
   fills: number; orders: number; opportunities: number; pnl: number; gross: number; spread_cost: number; slippage_cost: number
   commission: number; swap: number; max_drawdown_percent: number; win_rate: number | null; exposure: number

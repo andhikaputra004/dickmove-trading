@@ -1,8 +1,9 @@
 import { useCallback, useEffect, useRef, useState, type ReactNode } from 'react'
-import { api, type LabProtocol } from './api'
+import { api, type LabPopulation, type LabProtocol } from './api'
 import { formatNumber, formatTime } from './format'
 import { JobProgress } from './JobProgress'
 import { useJob } from './jobs'
+import { Population } from './LabCharts'
 import { Button, Callout, CheckBoxItem, Dropdown, Input, Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from './ui'
 
 export const VIEWS = [
@@ -129,7 +130,7 @@ function Factors({ protocols }: { protocols: LabProtocol[] }) {
 }
 
 interface Resampled {
-  delta_bp: { estimate: number; ci: number[] }; p: number; p_adj: number
+  delta_bp: { estimate: number; ci: number[]; population?: LabPopulation }; p: number; p_adj: number
   folds: { fold: number; days: number; arms: Record<string, { drawdown_percent: { q50: number; q95: number }; over_limit: { probability: number; ci: number[]; mcse: number }; underwater_days: { q50: number; q95: number } }> }[]
 }
 interface RobustResult {
@@ -179,6 +180,7 @@ function Robustness({ protocols }: { protocols: LabProtocol[] }) {
         <div data-testid="robust-result">
           <Warnings items={result.warnings} />
           <p><span data-testid="state-badge" className="badge">{result.state_label}</span> R {result.replicates} · seed {result.seed} · seed {result.seed_check.seed}: CI deskriptif {range(result.seed_check.ci)} · IID (diagnosis) {range(result.diagnostics.iid.ci)} · moving block {range(result.diagnostics.moving_block.ci)}</p>
+          <Population of={primary.delta_bp.population} />
           <Grid name="Sensitivitas" head={['L (sesi)', 'Biaya', 'Δ bp/hari', 'CI 95% (deskriptif)', 'p (deskriptif)', 'p Holm (deskriptif)']}
             rows={Object.entries(result.lengths).flatMap(([length, cases]) => Object.entries(cases).map(([c, r]) => [length, c, n(r.delta_bp.estimate), range(r.delta_bp.ci), n(r.p, 4), n(r.p_adj, 4)]))} />
           <FanChart fan={result.fan} />
@@ -200,7 +202,7 @@ interface PortfolioArm {
 }
 interface PortfolioResult {
   symbols: string[]; arms: Record<string, PortfolioArm>; stress: Record<string, number>; warnings: string[]
-  paired: { estimate: number; ci_low: number; ci_high: number; n: number }
+  paired: { estimate: number; ci_low: number; ci_high: number; n: number; population?: LabPopulation }
   folds: { fold: number; weights: Record<string, { weights: Record<string, number>; fallback: string | null }> }[]
 }
 
@@ -228,7 +230,8 @@ function Portfolio({ protocols }: { protocols: LabProtocol[] }) {
       {result && (
         <div data-testid="portfolio-result">
           <Warnings items={result.warnings} />
-          <p data-testid="portfolio-delta">Δ bp/hari (B − C): {n(result.paired.estimate)} · CI 95% (deskriptif) {n(result.paired.ci_low)} … {n(result.paired.ci_high)} · {result.paired.n} hari</p>
+          <p data-testid="portfolio-delta">Δ bp/hari (B − C): {n(result.paired.estimate)} · CI 95% (deskriptif) {n(result.paired.ci_low)} … {n(result.paired.ci_high)} · {result.paired.n} hari total</p>
+          <Population of={result.paired.population} />
           <p className="note">{Object.entries(result.stress).map(([k, v]) => `${k}: ${n(v)}`).join(' · ')}</p>
           <Grid name="Rekening" head={['Lengan', 'Bersih', 'Sleeve terpisah', 'Fill', 'Biaya', 'Maks DD %', 'Pulih (hari)', 'Turnover', 'Konsentrasi', 'Margin level min', 'Ditolak/diperkecil']}
             rows={Object.entries(result.arms).map(([k, a]) => [ARM[k], n(a.totals.pnl), n(a.independent_sleeves_pnl), a.totals.fills, n(a.totals.costs), n(a.totals.max_drawdown_percent), a.totals.recovery_days, n(a.totals.turnover), n(a.totals.max_concentration), n(a.totals.min_margin_level), Object.entries(a.totals.rejected).map(([r, c]) => `${r} ${c}`).join(', ') || '–'])} />
@@ -306,7 +309,7 @@ function Queue({ protocols, onChanged }: { protocols: LabProtocol[]; onChanged: 
   )
 }
 
-interface Evidence { id: string; kind: string; arm: string; n: number; quality: string; source_id: string; value: number; unit: string }
+interface Evidence { id: string; kind: string; arm: string; n: number; quality: string; source_id: string; value: number; unit: string; population?: LabPopulation }
 interface Draft {
   id: string; action: 'draft' | 'abstain' | 'rejected'; reason?: string; engine: string; limits: string
   claims?: { evidence_id: string; text: string }[]; diff?: Record<string, [number, number]>
@@ -339,7 +342,7 @@ function Assist({ protocols, onChanged }: { protocols: LabProtocol[]; onChanged:
       <Dropdown label="Induk" value={parent} placeholder="(belum ada protokol beku)" options={protocols.map((p) => ({ value: p.id, label: label(p) }))} onChange={setChosen} />
       <Dropdown label="Niat" value={intent} options={[{ value: 'shorter_wait', label: 'Tunggu BOS lebih singkat' }, { value: 'longer_wait', label: 'Tunggu BOS lebih lama' }]} onChange={(v) => { setIntent(v); clear() }} />
       <Dropdown label="Mesin draf" value={engine} options={[{ value: 'rules', label: 'Aturan tetap' }, { value: 'local-model', label: 'Model lokal (opsional)' }]} onChange={(v) => { setEngine(v); clear() }} />
-      {catalog.map((e) => <CheckBoxItem key={e.id} label={`${e.kind} · ${n(e.value, 4)} ${e.unit} · n ${e.n} · ${e.quality}${['ci', 'p_adj'].includes(e.kind) ? ' · deskriptif' : ''} · ${e.id}`} checked={picked.includes(e.id)} onChange={(on) => { if (on && picked.length >= MAX_PICKED) return; setPicked(on ? [...picked, e.id] : picked.filter((x) => x !== e.id)); clear() }} />)}
+      {catalog.map((e) => <CheckBoxItem key={e.id} label={`${e.kind} · ${n(e.value, 4)} ${e.unit} · n ${e.n}${e.population ? ` dari ${e.population.days_total} hari (${e.population.days_excluded} dikecualikan${e.population.fallback ? ', fallback' : ''})` : ''} · ${e.quality}${['ci', 'p_adj'].includes(e.kind) ? ' · deskriptif' : ''} · ${e.id}`} checked={picked.includes(e.id)} onChange={(on) => { if (on && picked.length >= MAX_PICKED) return; setPicked(on ? [...picked, e.id] : picked.filter((x) => x !== e.id)); clear() }} />)}
       {picked.length >= MAX_PICKED && <p className="note">Maksimal {MAX_PICKED} bukti per draf.</p>}
       <Button size="small" variant="primary" disabled={busy || !parent} onClick={() => ask(async (shown) => { const found = await api.labDraftAsk<Draft>({ parent_id: parent, intent, engine, evidence_ids: picked }); if (shown()) { setDraft(found); setSaved('') } })}>Buat draf</Button>
       {(error || catalogError) && <Callout variant="danger" description={error || catalogError} />}

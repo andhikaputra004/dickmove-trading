@@ -304,10 +304,10 @@ def test_a_sign_reversal_is_visible_in_api_export_and_claims(client, dirs, monke
         assert words in claims
     study = robustness(client, protocol, done)
     row = study["evidence"][0]
-    assert row["population"] == population and row["n"] == population["days_used"]
+    assert row["population"] == pytest.approx(population) and row["n"] == population["days_used"]
     for cases in study["result"]["lengths"].values():
-        assert cases["base"]["delta_bp"]["population"] == population
-    assert any("lintasan" in w and "semua hari" in w for w in study["result"]["warnings"])
+        assert cases["base"]["delta_bp"]["population"] == pytest.approx(population)
+    assert any("Lintasan" in w and "semua hari" in w for w in study["result"]["warnings"])
 
 
 def test_q10_study_and_its_evidence_carry_the_population(client):

@@ -4,7 +4,7 @@ import { formatNumber, formatPrice, formatTime } from './format'
 import { JobProgress } from './JobProgress'
 import { useJob } from './jobs'
 import { LabResearch, VIEWS, type LabViewName } from './LabResearch'
-import { CumulativeDiff, FoldDiagram, SetupChart } from './LabCharts'
+import { CumulativeDiff, FoldDiagram, Population, SetupChart } from './LabCharts'
 import { Button, Callout, Dropdown, Input, Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from './ui'
 
 export const LAB_STATUS: Record<string, string> = { draft: 'Draf', frozen: 'Beku', running: 'Berjalan', reviewed: 'Ditinjau', failed: 'Gagal' }
@@ -114,8 +114,9 @@ export function Results({ view }: { view: LabView }) {
         <div><small>CI 95% (deskriptif)</small><b data-testid="ci">{n(e.primary.ci_low)} … {n(e.primary.ci_high)}</b></div>
         <div><small>p Holm ({e.comparisons} varian, deskriptif)</small><b data-testid="p-adj">{formatNumber(e.p_adj, 4)}</b></div>
         <div><small>Stres 1,5× / 2×</small><b>{n(e.stress['x1.5'])} / {n(e.stress.x2)}</b></div>
-        <div><small>Hari uji</small><b>{e.primary.n}</b></div>
+        <div><small>Hari uji (total)</small><b>{e.primary.n}</b></div>
       </div>
+      <Population of={e.primary.population} />
       <p className="note">Sensitivitas panjang batch: {Object.entries(e.sensitivity).map(([days, s]) => `${days} hari: ${n(s.ci_low)} … ${n(s.ci_high)}`).join(' · ')}{e.fragile && ' · RAPUH: kesimpulan bergantung pada panjang batch'}. CI dan p belum lolos kalibrasi null. Data pengembangan saja, bukan klaim edge.</p>
       {e.autocorrelation > 0.2 && <Callout variant="warning" description={`Autokorelasi harian lag-1 ${n(e.autocorrelation)}: CI cenderung terlalu sempit pada data yang saling bergantung.`} />}
       <CumulativeDiff days={e.daily_diff} />

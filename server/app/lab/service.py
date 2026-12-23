@@ -289,13 +289,15 @@ class Lab:
 
     # ---- reading
 
-    def _trials(self, symbol: str) -> dict:
+    def _trials(self, symbol: str, read: set = None) -> dict:
         """computation key -> p of every distinct variant ever run on this market, however its draft was made (a
         failure counts as p = 1). Neither a fresh draft nor the same data under another name starts or adds a
         count.
 
         A result under a seal is not read at all: it stays in the count as p = 1, the largest value, so no open
-        correction can be smaller than the true one and no sealed number can be seen through it."""
+        correction can be smaller than the true one and no sealed number can be seen through it.
+
+        `read` collects the attempts whose result went into it: what a p computed from this depends on."""
         keys = {p["id"]: spec.computation_key(p) for p in self.ledger.protocols()
                 if p["status"] != "draft" and p["frozen"]["plan"]["symbol"] == symbol}
         trials, gate = {}, Gate(self.store)
@@ -305,6 +307,8 @@ class Lab:
             seen = attempt.get("effective_range")
             if attempt["status"] == "succeeded" and seen and not gate.sealed(symbol, seen["start"], seen["end"]):
                 primary = self.ledger.result(attempt["id"])["evidence"]["primary"]
+                if read is not None:
+                    read.add(attempt["id"])
                 # a p from the retired (anti-conservative) method may not lower anybody's Holm correction
                 trials[key] = primary["p"] if primary.get("method") == stats.METHOD else 1.0
         return trials
@@ -328,7 +332,8 @@ class Lab:
             return {"attempt": attempt, "evidence": None}
         attempt, protocol, result = self._readable(attempt_id, "hasil Lab")
         found, criteria = result["evidence"], protocol["draft"]["criteria"]
-        trials = self._trials(protocol["frozen"]["plan"]["symbol"])
+        sources = set()
+        trials = self._trials(protocol["frozen"]["plan"]["symbol"], sources)
         digests = list(trials)
         adjusted = stats.holm([trials[d] for d in digests])[digests.index(spec.computation_key(protocol))]
         folds = result["folds"]
@@ -351,6 +356,7 @@ class Lab:
         found["p_adj"], found["comparisons"] = adjusted, len(digests)
         found["inference"] = stats.inference()
         return {"attempt": attempt, "evidence": found, "folds": folds, "seconds": result["seconds"],
+                "correction_sources": sorted(sources),
                 "funnel": funnel(result["events"])}
 
     def events(self, attempt_id: str, as_of_ms=None, fold=None, arm=None, reason=None) -> list:

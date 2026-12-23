@@ -64,6 +64,13 @@ def quantile_with_range(values, q: float) -> dict:
     return {"value": float(np.percentile(ordered, 100 * q)), "range": [float(ordered[low]), float(ordered[high])]}
 
 
+def left_out(people: dict) -> str:
+    if people["fallback"]:
+        return "Tidak ada rentang cukup panjang: Δ adalah rerata semua %d hari (fallback), tanpa CI." % people["days_total"]
+    return ("%d dari %d hari tidak masuk Δ, CI dan p (rerata semua hari %.4g bp, hari dipakai %.4g bp)."
+            % (people["days_excluded"], people["days_total"], people["mean_all_bp"], people["mean_used_bp"]))
+
+
 def resample(data: dict, capital: float, delta: float, block, replicates: int, seed: int, limit: float = 20.0,
              backend=None) -> dict:
     values = data["values"]
@@ -83,7 +90,8 @@ def resample(data: dict, capital: float, delta: float, block, replicates: int, s
                          "underwater_days": {"q50": float(np.percentile(under, 50)),
                                              "q95": float(np.percentile(under, 95))}}
         folds.append({"fold": fold, "days": length, "arms": arms})
-    return {"delta_bp": {"estimate": found["estimate"], "ci": [found["ci_low"], found["ci_high"]]},
+    return {"delta_bp": {"estimate": found["estimate"], "ci": [found["ci_low"], found["ci_high"]],
+                         "population": found["population"]},
             "p": found["p"], "degenerate": found["degenerate"], "folds": folds}
 
 
@@ -207,13 +215,17 @@ def study(markets, job, progress) -> dict:
         warnings.append("%d hari memuat gap data; blok tidak menyeberanginya." % base["gaps"])
     if len(daily) / block < 20:
         warnings.append("Blok efektif n/L = %.0f < 20: inferensi ditahan, baca tiap fold terpisah." % (len(daily) / block))
+    people = primary["delta_bp"]["population"]
+    if people["days_excluded"]:
+        warnings.append(left_out(people) + " Lintasan, fan chart, drawdown dan rezim tetap memakai semua hari.")
+    used = people["days_used"] or people["days_total"]
     warnings += primary["degenerate"]
     progress(total, total)
     evidence = [{"name": "robust.delta_bp", "kind": "delta_bp", "arm": "bos-control", "slice": "test",
-                 "n": len(daily), "value": primary["delta_bp"]["estimate"], "unit": "bp_per_day",
+                 "n": used, "population": people, "value": primary["delta_bp"]["estimate"], "unit": "bp_per_day",
                  "ci": primary["delta_bp"]["ci"], "p_raw": primary["p"], "p_adj": primary["p_adj"],
                  "inference": "descriptive",
-                 "quality": "insufficient" if len(daily) / block < 20 or primary["degenerate"] else "ok"}]
+                 "quality": "insufficient" if used / block < 20 or primary["degenerate"] else "ok"}]
     return {"lengths": results, "method": stats.METHOD, "primary_length": block, "replicates": replicates, "seed": seed,
             "state_as_of": "awal sesi", "state_label": "filtered",
             "draws_digest": draws_digest(base["domains"], block, replicates, seed),

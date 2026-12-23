@@ -263,6 +263,14 @@ def batch_t(values, spans) -> dict:
     return out
 
 
+def population(values, excluded: int) -> dict:
+    """What the estimate is about and what it left out. `fallback`: no stretch was long enough for a batch, so the
+    estimate is the mean of every day (and carries no interval)."""
+    total = len(values)
+    return {"days_total": total, "days_used": total - excluded, "days_excluded": excluded,
+            "mean_all_bp": float(np.sum(values) / total), "mean_used_bp": None, "fallback": excluded == total}
+
+
 def estimate(values, domains, delta, block, replicates, seed, backend=None, folds=None, batch=None) -> dict:
     """Mean, 95% interval and the one sided p of H0: mean <= delta. `folds` are the days of each test fold (the
     whole series when not given). A degenerate series gets no interval and p = 1: it can never be significant.
@@ -281,6 +289,9 @@ def estimate(values, domains, delta, block, replicates, seed, backend=None, fold
            "method": METHOD, "batch_days": batch or BATCH_DAYS, "df": found["df"],
            "excluded_days": found["excluded_days"], "degenerate": reasons, "block": block,
            "replicates": replicates, "seed": seed}
+    out["population"] = population(values, found["excluded_days"])
+    if not out["population"]["fallback"]:
+        out["population"]["mean_used_bp"] = found["estimate"]
     if not reasons:
         half = t_quantile(0.025, found["df"]) * found["se"]
         out.update(ci_low=found["estimate"] - half, ci_high=found["estimate"] + half,
