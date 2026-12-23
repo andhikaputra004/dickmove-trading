@@ -109,7 +109,7 @@ def bench(args):
 
 
 def coverage(args):
-    """Q7's test (paired daily difference, stationary bootstrap, Holm) on a null with AR(1) and clustered
+    """Q7's test (paired daily difference, batch means, Holm; the registered run is calibrate_inference.py) on a null with AR(1) and clustered
     volatility: the true mean is 0, so every rejection is false."""
     from app.lab import stats
     rng = np.random.default_rng(2025)
@@ -130,11 +130,12 @@ def coverage(args):
         for per_fold in (100, 250):
             domains, covered, family, power = [per_fold] * 5, 0, 0, 0
             for sim in range(args.sims):
-                runs = [stats.estimate(series(phi, per_fold * 5, 0.0), domains, 0.0, 5, args.replicates, sim * 7 + k)
-                        for k in range(3)]
+                runs = [stats.estimate(series(phi, per_fold * 5, 0.0), domains, 0.0, 5, args.replicates, sim * 7 + k,
+                                       folds=domains) for k in range(3)]
                 covered += runs[0]["ci_low"] <= 0 <= runs[0]["ci_high"]
                 family += min(stats.holm([r["p"] for r in runs])) <= 0.05
-                real = stats.estimate(series(phi, per_fold * 5, 2.0), domains, 0.0, 5, args.replicates, sim)
+                real = stats.estimate(series(phi, per_fold * 5, 2.0), domains, 0.0, 5, args.replicates, sim,
+                                      folds=domains)
                 power += real["p"] <= 0.05
             print("| %.1f | %d | %s | %s | %.3f |" % (phi, per_fold, wilson(covered, args.sims),
                                                       wilson(family, args.sims), power / args.sims), flush=True)

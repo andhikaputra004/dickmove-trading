@@ -22,6 +22,7 @@ from starlette.middleware.trustedhost import TrustedHostMiddleware
 
 from . import capture, decisions, diagnosis, entry_exit, experiments, export, findings, importer, portfolio_xray, projects, replay_sl, scripts, selection, snapshot, validation
 from .jobs import JobManager
+from .sealing import Gate
 from .lab import api as lab_api
 from .aggregate import TIMEFRAMES, BadRequest, check_day, to_candles, truncated
 from .backtest import DEFAULT_CONFIG, TEXT_CONFIG
@@ -437,13 +438,8 @@ def create_app(data_dir, strategies_dir, indicators_dir, script_timeout: float =
             raise HTTPException(404, "Jenis script tidak dikenal.")
         return scripts.listing(folders[kind])
 
-    def guard(symbol, start, end, what, unseal=None):
-        """The final period of a selection study is sealed per symbol: nothing may read [start, end] if it touches it."""
-        for seal in store.seals(symbol):
-            if seal["study_id"] != unseal and selection.intersects(start, end, seal["final_start"], seal["final_end"]):
-                store.audit_add(seal["study_id"], "access_denied", {"path": what, "start": start, "end": end})
-                raise HTTPException(403, "Periode final study %s disegel sampai evaluasi final selesai: %s ditolak. "
-                                         "Batasi rentang (end) sebelum periode final." % (seal["study_id"], what))
+    gate = Gate(store)
+    guard, guard_run = gate.guard, gate.guard_run
 
     def job(kind, path, request, unseal=None):
         store.candles(request.dataset_id, request.timeframe, request.day_tz, request.day_hour)  # validates
@@ -465,10 +461,6 @@ def create_app(data_dir, strategies_dir, indicators_dir, script_timeout: float =
 
     def guard_request(request, what):
         guard(store.dataset(request.dataset_id)["symbol"], request.start, request.end, what)
-
-    def guard_run(run, what):
-        guard(run.get("symbol") or store.dataset(run["dataset_id"])["symbol"], run.get("start"), run.get("end"), what)
-        return run
 
     @app.post("/api/indicators/{name}")
     def indicator(name: str, request: IndicatorRequest):
@@ -642,6 +634,7 @@ def create_app(data_dir, strategies_dir, indicators_dir, script_timeout: float =
             if returns is not None:
                 cell["psr"] = validation.probabilistic_sharpe_ratio(returns)
                 cell["dsr"] = validation.deflated_sharpe_ratio(returns, max(1, n_trials))
+        guard_request(request, "sweep (dicek ulang)")  # a seal may have appeared while the cells ran
         return validation.finite_safe({
             "study_id": request.study_id, "strategy": request.strategy, "research_mode": request.research_mode,
             "axes": axes, "grid_size": grid_size, "max_combinations": MAX_SWEEP_COMBINATIONS, "cells": cells,
@@ -714,6 +707,7 @@ def create_app(data_dir, strategies_dir, indicators_dir, script_timeout: float =
                 ctl.progress(index + 1, total, "Multi-timeframe (%s)" % tf)
         n_trials = store.trial_count(request.study_id) if request.study_id else None
         succeeded = sum(1 for row in rows if row["status"] == "ok")
+        guard_request(request, "multi-timeframe (dicek ulang)")
         return validation.finite_safe({
             "strategy": request.strategy, "symbol": symbol, "dataset_id": request.dataset_id,
             "study_id": request.study_id, "research_mode": request.research_mode,
@@ -759,6 +753,7 @@ def create_app(data_dir, strategies_dir, indicators_dir, script_timeout: float =
                     ctl.progress(len(scenarios), total, "Sensitivitas biaya")
         costs = {key: base_config[key] for key in COST_KEYS}
         main_line = [(s["multiplier"], s["metrics"]["net_profit"]) for s in scenarios if s["swap"]]
+        guard_run(run, "sensitivitas biaya (dicek ulang)")
         return validation.finite_safe({
             "run_id": request.run_id, "costs": costs, "scenarios": scenarios,
             "break_even_multiplier": break_even(main_line) if any(costs.values()) else None})
@@ -769,6 +764,7 @@ def create_app(data_dir, strategies_dir, indicators_dir, script_timeout: float =
         run = store.run(run_id)
         if "equity" not in run or run.get("kind") == "walk-forward":
             raise BadRequest("Hanya run backtest biasa yang bisa divalidasi.")
+        guard_run(run, "validasi run")
         capital = float(run["config"]["capital"])
         times = [point["timestamp"] for point in run["equity"]]
         equity = [point["equity"] for point in run["equity"]]
@@ -796,6 +792,7 @@ def create_app(data_dir, strategies_dir, indicators_dir, script_timeout: float =
             "psr": validation.probabilistic_sharpe_ratio(returns),
             "dsr": validation.deflated_sharpe_ratio(returns, n_trials),
         })
+        guard_run(run, "validasi run (dicek ulang sebelum disimpan)")  # a seal may have appeared meanwhile
         store.set_validation(run_id, result)
         return result
 
@@ -809,10 +806,15 @@ def create_app(data_dir, strategies_dir, indicators_dir, script_timeout: float =
         runs = [store.run(run_id) for run_id in request.run_ids]
         if any("equity" not in r or r.get("kind") == "walk-forward" for r in runs):
             raise BadRequest("Hanya run backtest biasa yang bisa dimasukkan ke portfolio.")
+        for run in runs:
+            guard_run(run, "Portfolio X-Ray")
         try:
-            return portfolio_xray.xray(runs, request.weights, request.regime_window)
+            found = portfolio_xray.xray(runs, request.weights, request.regime_window)
         except ValueError as error:
             raise BadRequest(str(error))
+        for run in runs:
+            guard_run(run, "Portfolio X-Ray (dicek ulang)")
+        return found
 
     @app.post("/api/backtests/walk-forward")
     def walk_forward(request: WalkForwardRequest):
@@ -874,6 +876,7 @@ def create_app(data_dir, strategies_dir, indicators_dir, script_timeout: float =
                    "start": int(times[low]), "end": int(times[high - 1]), "metrics": metrics,
                    "n_folds": request.n_folds, "train_ratio": request.train_ratio,
                    "embargo_bars": request.embargo_bars}
+        guard_request(request, "walk-forward (dicek ulang sebelum disimpan)")
         run_id = store.add_run(summary, {"folds": folds, "trades": [], "equity": [], "skipped_orders": 0})
         maybe_attach(request.project_id, "run", run_id)
         return store.run(run_id)
@@ -883,6 +886,7 @@ def create_app(data_dir, strategies_dir, indicators_dir, script_timeout: float =
         run = store.run(run_id)
         if run.get("kind") != "walk-forward":
             raise NotFound("Run ini bukan walk-forward.")
+        guard_run(run, "CSV walk-forward")
         out = io.StringIO()
         writer = csv.writer(out, lineterminator="\n")
         writer.writerow(WALK_FORWARD_COLUMNS)
@@ -913,9 +917,11 @@ def create_app(data_dir, strategies_dir, indicators_dir, script_timeout: float =
         if htf is not None and htf not in TIMEFRAMES:
             raise BadRequest("Timeframe HTF tidak dikenal: %s" % htf)
         try:
-            return diagnosis.diagnose(run, store.base(run["dataset_id"]), htf, min_sample)
+            report = diagnosis.diagnose(run, store.base(run["dataset_id"]), htf, min_sample)
         except diagnosis.DatasetChanged as error:
             raise HTTPException(409, str(error))
+        guard_run(run, "diagnosis (dicek ulang)")
+        return report
 
     @app.get("/api/runs/{run_id}/diagnosis")
     def run_diagnosis(run_id: str, htf: Optional[str] = None, min_sample: int = diagnosis.MIN_SAMPLE):
@@ -934,9 +940,11 @@ def create_app(data_dir, strategies_dir, indicators_dir, script_timeout: float =
         if capture.summary(run)["legacy"]:
             raise HTTPException(409, "Run ini dibuat sebelum data capture ada: jalankan ulang backtest.")
         try:
-            return replay_sl.replay(run, store.base(run["dataset_id"]), n, include_trail)
+            report = replay_sl.replay(run, store.base(run["dataset_id"]), n, include_trail)
         except ValueError as error:
             raise BadRequest(str(error))
+        guard_run(run, "replay SL (dicek ulang)")
+        return report
 
     @app.get("/api/runs/{run_id}/replay-sl")
     def run_replay_sl(run_id: str, n: int = replay_sl.DEFAULT_N, include_trail: bool = False):
@@ -967,14 +975,17 @@ def create_app(data_dir, strategies_dir, indicators_dir, script_timeout: float =
         if stress:
             replay = do_cost_sensitivity(CostSensitivityRequest(run_id=run_id, multipliers=[0, 1]), NO_CONTROL)
             report["stress"] = entry_exit.stress_vs_bridge(bridge, replay)
+        guard_run(run, "entry/exit (dicek ulang)")
         return validation.finite_safe(report)
 
     def do_entry_variants(request, ctl):
         run = entry_exit_run(request.run_id)
         try:
-            return entry_exit.entry_variants(run, store.base(run["dataset_id"]), request.max_trades, ctl)
+            found = entry_exit.entry_variants(run, store.base(run["dataset_id"]), request.max_trades, ctl)
         except entry_exit.MissingCapture as error:
             raise HTTPException(409, str(error))
+        guard_run(run, "variasi entry (dicek ulang)")
+        return found
 
     class VariantsBody(BaseModel):
         max_trades: int = Field(entry_exit.MAX_TRADES, ge=1, le=2000)
@@ -1001,8 +1012,10 @@ def create_app(data_dir, strategies_dir, indicators_dir, script_timeout: float =
             report = diagnosis.diagnose(run, base)
         except diagnosis.DatasetChanged as error:
             raise HTTPException(409, str(error))
-        return validation.finite_safe(findings.build(
+        found = validation.finite_safe(findings.build(
             run, report, replay_sl.replay(run, base), entry_exit.efficiency(run["trades"]), entry_exit.cost_bridge(run), seed))
+        guard_run(run, "temuan (dicek ulang)")
+        return found
 
     def do_experiment(request, ctl):
         """One change against the baseline run, same data, range and costs. Every attempt is logged, failed ones included."""
@@ -1051,6 +1064,7 @@ def create_app(data_dir, strategies_dir, indicators_dir, script_timeout: float =
             return validation.finite_safe(saved)
         record.update(variant_run_id=variant["id"])
         comparison = experiments.compare(base_run, variant, request.seed)
+        guard_run(base_run, "eksperimen (dicek ulang sebelum disimpan)")
         status = "no_signals" if comparison["no_signals"] else "succeeded"
         saved = store.add_experiment(dict(record, status=status, comparison=comparison))
         maybe_attach(request.project_id, "experiment", saved["id"])
@@ -1064,13 +1078,17 @@ def create_app(data_dir, strategies_dir, indicators_dir, script_timeout: float =
     def list_experiments(project_id: Optional[str] = None, unassigned: bool = False):
         if not experiments.enabled():
             raise NotFound("Temuan dan eksperimen dimatikan (DICKMOVE_DIAG_EXPERIMENTS=0).")
-        return filter_by_project(store.experiments(), "experiment", project_id, unassigned)
+        items = filter_by_project(store.experiments(), "experiment", project_id, unassigned)
+        return [gate.censor_experiment(item) for item in items]
 
     @app.get("/api/experiments/{experiment_id}")
     def get_experiment(experiment_id: str):
         if not experiments.enabled():
             raise NotFound("Temuan dan eksperimen dimatikan (DICKMOVE_DIAG_EXPERIMENTS=0).")
-        return store.experiment(experiment_id)
+        record = store.experiment(experiment_id)
+        if gate.experiment_sealed(record):
+            raise HTTPException(403, "Periode final disegel: eksperimen ini ditolak.")
+        return record
 
     @app.get("/api/runs/{run_id}/trades.csv")
     def trades_csv(run_id: str):
@@ -1104,7 +1122,7 @@ def create_app(data_dir, strategies_dir, indicators_dir, script_timeout: float =
         view = {key: value for key, value in study.items() if key != "final"}
         if study["status"] == "final_evaluated":
             view["final"] = study.get("final")
-        return view
+        return gate.censor_study(view)
 
     def study_dev_range(info, request, tf_ms):
         start = info["start"] if request.start is None else request.start
@@ -1326,13 +1344,38 @@ def create_app(data_dir, strategies_dir, indicators_dir, script_timeout: float =
                   "lab-plan": lab_api.PlanRunRequest,
                   "lab-study": lab_api.StudyJobRequest}
 
+    def job_scope(kind, body):
+        """[symbol, start, end] a job computes from, for the kinds whose result is kept inline. None: the result is a
+        stored run (checked through it) or only names what was made (lab kinds, read again through the seals)."""
+        try:
+            if kind in ("sweep", "multi-timeframe"):
+                return [store.dataset(body.dataset_id)["symbol"], body.start, body.end]
+            if kind in ("cost-sensitivity", "entry-variants", "experiment"):
+                run = store.run(body.run_id)
+                return [gate.symbol_of(run), run.get("start"), run.get("end")]
+            if kind == "selection":
+                study = store.study(body.study_id)
+                return [study["symbol"], study["development"]["start"], study["development"]["end"]]
+        except NotFound:
+            return None  # the job will fail for the same reason
+        return None
+
+    def release(job, value):
+        """Refuse a finished job's result when what it was computed from is sealed now."""
+        if job["kind"] in jobs.run_backed:
+            guard_run(value, "hasil job %s" % job["kind"])
+        elif job.get("scope"):
+            unseal = value.get("id") if job["kind"] == "selection" else None
+            guard(*job["scope"], "hasil job %s" % job["kind"], unseal)
+        return value
+
     @app.post("/api/jobs", status_code=202)
     def create_job(request: JobRequest):
         """Run one of the heavy endpoints in the background; poll /api/jobs/{id}, fetch /result, or cancel."""
         body = job_models[request.kind].model_validate(request.request)
         if getattr(body, "decision_log", False):
             check_decision_log(body)
-        return jobs.submit(request.kind, body)
+        return jobs.submit(request.kind, body, job_scope(request.kind, body))
 
     @app.get("/api/jobs")
     def list_jobs():
@@ -1344,7 +1387,7 @@ def create_app(data_dir, strategies_dir, indicators_dir, script_timeout: float =
 
     @app.get("/api/jobs/{job_id}/result")
     def job_result(job_id: str):
-        return jobs.result(job_id)
+        return release(jobs.get(job_id), jobs.result(job_id))
 
     @app.post("/api/jobs/{job_id}/cancel")
     def cancel_job(job_id: str):
@@ -1352,7 +1395,7 @@ def create_app(data_dir, strategies_dir, indicators_dir, script_timeout: float =
 
     @app.get("/api/backtests")
     def backtests(project_id: Optional[str] = None, unassigned: bool = False):
-        return filter_by_project(store.runs(), "run", project_id, unassigned)
+        return [gate.censor_run(run) for run in filter_by_project(store.runs(), "run", project_id, unassigned)]
 
     def decision_rows(run_id, as_of_ms):
         if not decisions.enabled():

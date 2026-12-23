@@ -279,6 +279,12 @@ pub fn simulate(sleeves: &[Sleeve], times: &[i64], days: &[i64], account: Accoun
                 }
             }
         }
+        let mut opening = vec![f64::NAN; n];
+        let mut bar = vec![0usize; n];
+        for &(j, i) in &here {
+            opening[j] = sleeves[j].open[i];
+            bar[j] = i;
+        }
         // what an order of this minute meets
         let held: Vec<Option<i64>> = state.positions.iter().map(|p| p.map(|p| p.side)).collect();
         for &(j, i) in &here {
@@ -303,12 +309,6 @@ pub fn simulate(sleeves: &[Sleeve], times: &[i64], days: &[i64], account: Accoun
             }
         }
         if !wanted.is_empty() {
-            let mut opening = vec![f64::NAN; n];
-            let mut bar = vec![0usize; n];
-            for &(j, i) in &here {
-                opening[j] = sleeves[j].open[i];
-                bar[j] = i;
-            }
             let mut batch: Vec<(usize, i64, f64, f64, f64, i64)> = Vec::new();
             for &(j, index) in &wanted {
                 let s = &sleeves[j];
@@ -448,6 +448,44 @@ pub fn simulate(sleeves: &[Sleeve], times: &[i64], days: &[i64], account: Accoun
                 });
             }
         }
+        // audit H: the opens of one minute are known together (see account.py)
+        if account.stop_out_level > 0.0 && state.positions.iter().flatten().count() > 1 {
+            loop {
+                let margin = state.used_margin();
+                if margin <= 0.0 {
+                    break;
+                }
+                let mut equity = state.balance;
+                for j in 0..n {
+                    if let Some(p) = state.positions[j] {
+                        let bid = if opening[j].is_nan() {
+                            state.last[j]
+                        } else {
+                            opening[j]
+                        };
+                        equity += state.unrealized(j, &p, bid);
+                    }
+                }
+                let level = equity / margin;
+                state.lowest = Some(state.lowest.map_or(level, |low| low.min(level)));
+                if level <= account.stop_out_level {
+                    let worst = here
+                        .iter()
+                        .filter_map(|&(j, _)| {
+                            let p = state.positions[j].filter(|_| sleeves[j].leverage > 0.0)?;
+                            Some((state.unrealized(j, &p, opening[j]), j, p))
+                        })
+                        .min_by(|a, b| a.0.total_cmp(&b.0).then(a.1.cmp(&b.1)));
+                    if let Some((_, j, p)) = worst {
+                        let price = state.mark_price(j, &p, opening[j])
+                            - p.side as f64 * sleeves[j].slippage;
+                        state.close(j, time, price, STOP_OUT);
+                        continue;
+                    }
+                }
+                break;
+            }
+        }
         for &(j, i) in &here {
             let s = &sleeves[j];
             let Some(p) = state.positions[j] else {
@@ -475,7 +513,12 @@ pub fn simulate(sleeves: &[Sleeve], times: &[i64], days: &[i64], account: Accoun
                 for other in 0..n {
                     if other != j {
                         if let Some(q) = state.positions[other] {
-                            equity += state.unrealized(other, &q, state.last[other]);
+                            let bid = if opening[other].is_nan() {
+                                state.last[other]
+                            } else {
+                                opening[other]
+                            };
+                            equity += state.unrealized(other, &q, bid);
                         }
                     }
                 }

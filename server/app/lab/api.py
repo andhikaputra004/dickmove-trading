@@ -183,6 +183,10 @@ def register(app, store, guard):
     def duplicate(protocol_id: str):
         return call(lab.duplicate, protocol_id)
 
+    @app.post("/api/lab/protocols/{protocol_id}/migrate")
+    def migrate(protocol_id: str):
+        return call(lab.migrate, protocol_id)
+
     @app.get("/api/lab/protocols/{protocol_id}/preview")
     def preview(protocol_id: str):
         return call(lab.preview, protocol_id)
@@ -226,6 +230,11 @@ def register(app, store, guard):
     @app.get("/api/lab/studies")
     def study_list():
         return call(studies.list)
+
+    @app.get("/api/lab/studies/{study_id}/rows")
+    def study_rows(study_id: str, as_of_ms: int):
+        """The factor rows as they could be known at `as_of_ms`; what was not yet settled is unknown."""
+        return call(lambda: factors.as_of(studies.view(study_id)["result"].get("rows") or [], as_of_ms))
 
     @app.get("/api/lab/studies/{study_id}")
     def study_view(study_id: str):

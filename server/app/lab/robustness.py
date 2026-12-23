@@ -70,10 +70,8 @@ def resample(data: dict, capital: float, delta: float, block, replicates: int, s
     out = kernels.path_stats(values, data["domains"], data["fold_days"], block, replicates, seed, capital, backend)
     daily = 10_000.0 * (values[:, 1] - values[:, 0]) / capital
     estimate = float(daily.sum() / len(daily))
-    # the same draws as the attempt's own bootstrap, on the paired difference itself
-    means = stats.bootstrap_means(daily, data["domains"], block, replicates, seed, backend)
-    low, high = np.percentile(means, [2.5, 97.5])
-    extreme = int(np.sum(means - estimate >= estimate - delta))
+    # the attempt's own estimator: interval and p do not depend on the resampling length (that only moves the paths)
+    found = stats.estimate(daily, data["domains"], delta, block, replicates, seed, backend, data["fold_days"])
     folds = []
     for i, (fold, length) in enumerate(zip(data["fold_ids"], data["fold_days"])):
         arms = {}
@@ -86,8 +84,8 @@ def resample(data: dict, capital: float, delta: float, block, replicates: int, s
                          "underwater_days": {"q50": float(np.percentile(under, 50)),
                                              "q95": float(np.percentile(under, 95))}}
         folds.append({"fold": fold, "days": length, "arms": arms})
-    return {"delta_bp": {"estimate": estimate, "ci": [float(low), float(high)]},
-            "p": float((1 + extreme) / (replicates + 1)), "folds": folds}
+    return {"delta_bp": {"estimate": estimate, "ci": [found["ci_low"], found["ci_high"]]},
+            "p": found["p"], "degenerate": found["degenerate"], "folds": folds}
 
 
 def draws_digest(domains, block, replicates, seed) -> str:
@@ -212,13 +210,14 @@ def study(markets, job, progress) -> dict:
         warnings.append("%d hari memuat gap data; blok tidak menyeberanginya." % base["gaps"])
     if len(daily) / block < 20:
         warnings.append("Blok efektif n/L = %.0f < 20: inferensi ditahan, baca tiap fold terpisah." % (len(daily) / block))
-    if len({r["base"]["delta_bp"]["ci"][0] > criteria["delta_bp"] for r in results.values()}) > 1:
-        warnings.append("Rapuh: kesimpulan bergantung pada panjang blok.")
+    warnings.append("CI dan p bersifat deskriptif: belum lolos kalibrasi null, bukan dasar promosi.")
+    warnings += primary["degenerate"]
     progress(total, total)
     evidence = [{"name": "robust.delta_bp", "kind": "delta_bp", "arm": "bos-control", "slice": "test",
                  "n": len(daily), "value": primary["delta_bp"]["estimate"], "unit": "bp_per_day",
                  "ci": primary["delta_bp"]["ci"], "p_raw": primary["p"], "p_adj": primary["p_adj"],
-                 "quality": "insufficient" if len(daily) / block < 20 else "ok"}]
+                 "inference": "descriptive",
+                 "quality": "insufficient" if len(daily) / block < 20 or primary["degenerate"] else "ok"}]
     return {"lengths": results, "primary_length": block, "replicates": replicates, "seed": seed,
             "state_as_of": "awal sesi", "state_label": "filtered",
             "draws_digest": draws_digest(base["domains"], block, replicates, seed),

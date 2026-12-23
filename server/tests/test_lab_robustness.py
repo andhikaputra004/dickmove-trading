@@ -22,7 +22,7 @@ def rows(control, bos, fold=1, quality=None):
 def test_identical_arms_differ_by_exactly_zero_in_every_replicate():
     table = robustness.table(rows([5, -3, 2, 7, -1, 4], [5, -3, 2, 7, -1, 4]), "base")
     out = robustness.resample(table, 100.0, 0.0, 3, 500, 1729)
-    assert out["delta_bp"]["estimate"] == 0.0 and out["delta_bp"]["ci"] == [0.0, 0.0]
+    assert out["delta_bp"]["estimate"] == 0.0 and out["delta_bp"]["ci"] == [None, None] and out["degenerate"]
 
 
 def test_opposite_assets_cancel_because_both_columns_use_the_same_days():

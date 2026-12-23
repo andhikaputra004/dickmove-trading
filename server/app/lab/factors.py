@@ -83,6 +83,51 @@ def label(market, opp: dict, horizon: int, fold_end: int, config: dict, symbol: 
             "entry_at": int(base["time"][entry_at]), "exit_at": int(base["time"][exit_at])}
 
 
+def bos_known_at(market, opp: dict, rule: dict) -> int:
+    """When the BOS status is settled (audit F): the close of the breaking bar, else the close of the last bar of the
+    waiting window. "no_bos" is only known then; an invalidation or gap is reported no earlier than that either."""
+    at = opp["bos_index"] if opp["bos"] == "bos" else min(opp["i0"] + rule["wait_bars"], len(market) - 1)
+    return int(market.m15["end"][at])
+
+
+def as_of(rows: list, moment: int) -> list:
+    """The factor rows as known at `moment`: undecided rows are left out, later facts are unknown (None)."""
+    out = []
+    for row in rows:
+        if row["decision_at"] > moment:
+            continue
+        labels = {h: v if row["label_at"][h] is not None and row["label_at"][h] <= moment else None
+                  for h, v in row["net_bp"].items()}
+        known = row["bos_at"] <= moment
+        out.append(dict(row, bos=row["bos"] if known else "unknown", bos_at=row["bos_at"] if known else None,
+                        net_bp=labels, label_at={h: row["label_at"][h] if labels[h] is not None else None
+                                                 for h in labels},
+                        missing={}, available_at=moment))
+    return out
+
+
+def non_overlapping(rows, feature, horizon) -> list:
+    """Of the usable rows of one fold, those whose label window starts after the previous kept one ended."""
+    kept, free = [], -1
+    for row in usable(rows, feature, horizon):
+        if row["i0"] > free:
+            kept.append(row)
+            free = row["i0"] + horizon
+    return kept
+
+
+def shown_row(row: dict, horizons, source: str) -> dict:
+    """One accepted opportunity as the study publishes it, with when each column could be known."""
+    exits = {str(h): row["labels"][h]["exit_at"] for h in horizons}
+    return {"fold": row["fold"], "decision_at": row["decision_at"], "session": row["session"],
+            "direction": row["h4_direction"], "sweep_depth": row["sweep_depth"], "atr_relative": row["atr_relative"],
+            "bos": row["bos"], "bos_at": row["bos_at"], "net_bp": {str(h): row["labels"][h]["net_bp"] for h in horizons},
+            "label_at": exits,
+            "missing": {str(h): row["labels"][h]["missing"] for h in horizons if row["labels"][h]["missing"]},
+            # when every column of the row was known; per column: decision_at, bos_at, label_at
+            "available_at": max([row["bos_at"]] + [v for v in exits.values() if v]), "source": source}
+
+
 def rows_of(market, item: dict, fold: dict, first: int, last: int, horizons, nights) -> list:
     """One row per accepted opportunity of [first, last), with its features and labels."""
     rule = item["spec"]["rule"]
@@ -94,7 +139,7 @@ def rows_of(market, item: dict, fold: dict, first: int, last: int, horizons, nig
             continue
         row = dict(features(market, opp), fold=fold["fold"], status="accepted", i0=opp["i0"], opp=opp,
                    decision_at=int(market.m15["end"][opp["i0"]]), day=int(market.day[opp["i0"]]),
-                   bos=opp["bos"], bos_index=opp["bos_index"])
+                   bos=opp["bos"], bos_at=bos_known_at(market, opp, rule))
         row["labels"] = {h: label(market, opp, h, last, config, item["symbol"], nights) for h in horizons}
         out.append(row)
     return out
@@ -239,7 +284,10 @@ def study(markets, job, progress) -> dict:
             medians = np.array([np.median(column[np.isfinite(column)]) for column in stacked.T
                                 if np.isfinite(column).any()]) if len(stacked) else np.array([])
             interval = [float(v) for v in np.percentile(medians, [2.5, 97.5])] if len(medians) else None
-            cell = {"folds": cells, "n": sum(c["n"] for c in cells), "missing": sum(c["missing"] for c in cells),
+            apart = [r for f in folds for r in non_overlapping(test[f["fold"]], feature, horizon)]
+            cell = {"non_overlapping": {"n": len(apart), "pooled": kernels.spearman(
+                        [r[feature] for r in apart], [r["labels"][horizon]["net_bp"] for r in apart])},
+                    "folds": cells, "n": sum(c["n"] for c in cells), "missing": sum(c["missing"] for c in cells),
                     "median": float(np.median(scored)) if scored else None, "pooled": kernels.spearman(x, y),
                     "median_ci": interval,
                     "buckets": [dict(buckets(train[f["fold"]], test[f["fold"]], feature, horizon), fold=f["fold"])
@@ -247,7 +295,8 @@ def study(markets, job, progress) -> dict:
             ic[feature][str(horizon)] = cell
             evidence.append({"name": "ic.%s.%d" % (feature, horizon), "kind": "ic", "arm": "control",
                              "slice": "test", "n": cell["n"], "value": cell["median"], "unit": "rank_ic",
-                             "ci": interval, "quality": "ok" if cell["median"] is not None else "insufficient"})
+                             "ci": interval, "inference": "descriptive",
+                             "quality": "ok" if cell["median"] is not None else "insufficient"})
     dropped = {}
     for row in every:
         if row["status"] != "accepted":
@@ -259,13 +308,7 @@ def study(markets, job, progress) -> dict:
                 dropped[key] = dropped.get(key, 0) + 1
     accepted = [r for r in every if r["status"] == "accepted"]
     ends = {f["fold"]: f["test_end"] for f in folds}
-    shown = [{"fold": r["fold"], "decision_at": r["decision_at"], "session": r["session"],
-              "direction": r["h4_direction"], "sweep_depth": r["sweep_depth"], "atr_relative": r["atr_relative"],
-              "bos": r["bos"], "net_bp": {str(h): r["labels"][h]["net_bp"] for h in horizons},
-              "missing": {str(h): r["labels"][h]["missing"] for h in horizons if r["labels"][h]["missing"]},
-              "available_at": max((r["labels"][h]["exit_at"] for h in horizons if r["labels"][h]["exit_at"]),
-                                  default=None),
-              "source": item["partition_sha256"][:12]} for r in accepted]
+    shown = [shown_row(r, horizons, item["partition_sha256"][:12]) for r in accepted]
     progress(len(folds), len(folds))
     return {"axis": "time_series", "horizons": horizons, "features": features_wanted, "disabled": None,
             "symbol": item["symbol"], "ic": ic, "rows": shown, "dropped_by_reason": dropped,
@@ -273,8 +316,11 @@ def study(markets, job, progress) -> dict:
                               "spread": "Data hanya punya harga bid; spread adalah asumsi tetap."},
             "coverage": {"accepted": len(accepted), "swept": len(every), "test_days": int(sum(len(w) for w in offsets.values())),
                          "latency_sensitive": sum(r["latency_sensitive"] for r in accepted),
-                         "overlapping_labels": sum(b["i0"] - a["i0"] <= max(horizons)
-                                                   for a, b in zip(accepted, accepted[1:]))},
+                         # neighbours whose label windows share bars, per horizon (and the same fold)
+                         "overlapping_labels": {str(h): sum(a["fold"] == b["fold"] and b["i0"] - a["i0"] <= h
+                                                            for a, b in zip(accepted, accepted[1:]))
+                                                for h in horizons}},
             "landmark": landmark(market, every, item, ends, max(horizons), nights),
-            "warnings": ["IC adalah diagnosis sekunder pada data pengembangan, bukan syarat promosi."],
+            "warnings": ["IC adalah diagnosis sekunder pada data pengembangan, bukan syarat promosi.",
+                         "CI IC belum dikalibrasi pada label yang tumpang tindih; bandingkan dengan subset tidak bertumpuk."],
             "evidence": evidence}

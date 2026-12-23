@@ -262,7 +262,7 @@ export interface LabProtocol {
   id: string; family_id: string; parent_id: string | null; status: 'draft' | 'frozen' | 'running' | 'reviewed' | 'failed'
   draft: LabDraft; attempts: LabAttempt[]; frozen?: { digest: string; plan: LabPlan }
 }
-export interface LabInterval { estimate: number; ci_low: number; ci_high: number; p: number; n: number; block: number }
+export interface LabInterval { estimate: number; ci_low: number | null; ci_high: number | null; p: number; n: number; block: number }
 export interface LabArm {
   fills: number; orders: number; opportunities: number; pnl: number; gross: number; spread_cost: number; slippage_cost: number
   commission: number; swap: number; max_drawdown_percent: number; win_rate: number | null; exposure: number
@@ -272,7 +272,7 @@ export interface LabView {
   attempt: LabAttempt
   evidence: null | {
     primary: LabInterval; sensitivity: Record<string, LabInterval>; stress: Record<string, number>; p_adj: number; comparisons: number
-    fragile: boolean; autocorrelation: number; verdict: { outcome: 'insufficient' | 'not_passed' | 'review'; reasons: string[] }
+    fragile: boolean; autocorrelation: number; verdict: { outcome: 'insufficient' | 'not_passed' | 'descriptive' | 'review'; reasons: string[] }
     daily_diff: { fold: number; session_date: string; bp: number }[]
   }
   folds?: LabFoldResult[]
@@ -387,6 +387,7 @@ export const api = {
   labCreate: (draft: LabDraft) => request<LabProtocol>('/lab/protocols', json('POST', draft)),
   labUpdate: (id: string, draft: LabDraft) => request<LabProtocol>(`/lab/protocols/${id}`, json('PUT', draft)),
   labDuplicate: (id: string) => request<LabProtocol>(`/lab/protocols/${id}/duplicate`, { method: 'POST' }),
+  labMigrate: (id: string) => request<LabProtocol>(`/lab/protocols/${id}/migrate`, { method: 'POST' }),
   labPreview: (id: string) => request<LabPlan>(`/lab/protocols/${id}/preview`),
   labFreeze: (id: string) => request<LabProtocol>(`/lab/protocols/${id}/freeze`, { method: 'POST' }),
   labAttempt: (id: string) => request<LabView>(`/lab/attempts/${id}`),

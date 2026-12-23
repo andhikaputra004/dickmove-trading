@@ -241,7 +241,7 @@ def paired(book, control, treatment, capital, criteria, params) -> dict:
 
     pairs = stats.daily_pairs(rows(control), rows(treatment), capital)
     out = stats.estimate(pairs["values"], pairs["domains"], criteria["delta_bp"], criteria["block_days"],
-                         params["replicates"], params["seed"])
+                         params["replicates"], params["seed"], folds=pairs["folds"])
     out["daily_diff"] = [dict(d, bp=v) for d, v in zip(pairs["dates"], pairs["values"])]
     return out
 
@@ -305,8 +305,9 @@ def study(markets, job, progress) -> dict:
     evidence = [{"name": "portfolio.delta_bp", "kind": "delta_bp", "arm": "bos-control", "slice": "test",
                  "n": primary["n"], "value": primary["estimate"], "unit": "bp_per_day",
                  "ci": [primary["ci_low"], primary["ci_high"]], "p_raw": primary["p"],
+                 "inference": "descriptive",
                  "quality": "ok" if primary["n"] >= stats.BLOCK_DAYS_PER_FOLD * criteria["block_days"]
-                 else "insufficient"}]
+                 and not primary["degenerate"] else "insufficient"}]
     warnings = ["Perbandingan portofolio bersifat sekunder dan tidak masuk keluarga Holm.",
                 "Tanpa netting margin antar aset; ukuran yang tidak muat diperkecil pro rata."]
     if params["sizing"] == "fixed":

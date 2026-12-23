@@ -165,7 +165,9 @@ def test_portfolio_study_has_one_balance_and_reconciles(client):
         assert report["totals"]["fills"] == sum(c["fills"] for c in report["contribution"].values())
         assert {"max_drawdown_percent", "turnover", "costs", "max_concentration", "rejected"} <= set(report["totals"])
         assert report["independent_sleeves_pnl"] is not None
-    assert result["paired"]["n"] > 0 and result["paired"]["ci_low"] <= result["paired"]["ci_high"]
+    paired = result["paired"]
+    assert paired["n"] > 0 and (paired["degenerate"] and paired["ci_low"] is None
+                                or paired["ci_low"] <= paired["ci_high"])
     assert set(result["stress"]) == {"x1.5", "x2", "without_XAGUSD", "without_XAUUSD"}
     assert out["evidence"][0]["name"] == "portfolio.delta_bp"
 

@@ -11,6 +11,7 @@ from typing import Callable, Optional
 
 from . import selection, validation
 from .aggregate import BadRequest
+from .sealing import Gate
 
 VERSION = 1
 STATUSES = ("active", "paused", "completed", "archived")
@@ -106,15 +107,6 @@ def study_view(study: dict) -> dict:
     if study.get("status") == "final_evaluated":
         view["final"] = study.get("final")
     return view
-
-
-def _is_sealed_range(store, symbol: Optional[str], start: Optional[int], end: Optional[int]) -> bool:
-    if not symbol:
-        return False
-    for seal in store.seals(symbol):
-        if selection.intersects(start, end, seal["final_start"], seal["final_end"]):
-            return True
-    return False
 
 
 def clean_hypothesis_title(value) -> str:
@@ -249,7 +241,8 @@ def compact_counts(store, project_id: str) -> dict:
 def summarize_project(project: dict, store,
                       is_sealed_fn: Optional[Callable[[Optional[str], Optional[int], Optional[int]], bool]] = None) -> dict:
     """Build guard-safe progress & lock summary plus attached item snapshots for one project."""
-    check_sealed = is_sealed_fn or (lambda sym, s, e: _is_sealed_range(store, sym, s, e))
+    gate = Gate(store)
+    check_sealed = is_sealed_fn or gate.sealed
     links = store.project_items(project["id"])
     run_links = [link for link in links if link["item_kind"] == "run"]
     exp_links = [link for link in links if link["item_kind"] == "experiment"]
@@ -341,21 +334,7 @@ def summarize_project(project: dict, store,
         if rec is None:
             exp_out.append({"id": exp_id, "attached_at": link["attached_at"], "deleted": True, "sealed": False})
             continue
-        sealed = False
-        for rid in (rec.get("baseline_run_id"), rec.get("variant_run_id")):
-            if not rid:
-                continue
-            rm = store.run_meta(rid)
-            if rm is not None:
-                rs = rm[0]
-                if check_sealed(rs.get("symbol"), rs.get("start"), rs.get("end")):
-                    sealed = True
-                    break
-        if not sealed and rec.get("dataset") and rec.get("request"):
-            ds_id = rec["dataset"].get("id")
-            ds_info = store.dataset_optional(ds_id) if ds_id else None
-            if ds_info and check_sealed(ds_info.get("symbol"), rec["request"].get("start"), rec["request"].get("end")):
-                sealed = True
+        sealed = gate.experiment_sealed(rec)
         status = rec.get("status") or "unknown"
         exp_by_status[status] = exp_by_status.get(status, 0) + 1
         comparison = None if sealed else rec.get("comparison")
@@ -389,7 +368,7 @@ def summarize_project(project: dict, store,
         if raw is None:
             studies_out.append({"id": study_id, "attached_at": link["attached_at"], "deleted": True})
             continue
-        view = study_view(raw)
+        view = gate.censor_study(study_view(raw))
         sym = view.get("symbol")
         strat = view.get("strategy")
         if sym:

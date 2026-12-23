@@ -23,7 +23,7 @@ from .data import DAY_HOUR, DAY_TZ
 
 ARMS = ("control", "bos")
 COST_CASES = (("base", 1.0), ("x1.5", 1.5), ("x2", 2.0))
-SENSITIVITY_BLOCKS = (2, 10)
+SENSITIVITY_BATCHES = (10, 40)  # days per batch, beside the pre-registered stats.BATCH_DAYS
 MAX_GAP_MS = 75 * MINUTE_MS  # longer breaks (other than the weekend) end an unbroken stretch of data
 
 
@@ -228,16 +228,17 @@ def evidence(daily, spec, capital, backend=None) -> dict:
         return stats.daily_pairs(arm("control"), arm("bos"), capital)
 
     base = pairs("base")
-    run = lambda block: stats.estimate(base["values"], base["domains"], criteria["delta_bp"], block,
-                                       criteria["replicates"], criteria["seed"], backend)
-    out = {"primary": run(criteria["block_days"]),
-           "sensitivity": {str(block): run(block) for block in SENSITIVITY_BLOCKS},
+    run = lambda batch: stats.estimate(base["values"], base["domains"], criteria["delta_bp"], criteria["block_days"],
+                                       criteria["replicates"], criteria["seed"], backend, base["folds"], batch)
+    out = {"primary": run(None),
+           "sensitivity": {str(batch): run(batch) for batch in SENSITIVITY_BATCHES},
            "stress": {case: float(np.mean(pairs(case)["values"])) for case, _ in COST_CASES[1:]},
            "daily_diff": [dict(date, bp=value) for date, value in zip(base["dates"], base["values"])],
            "autocorrelation": stats.autocorrelation(base["values"], base["domains"]),
-           "method": "stationary bootstrap (Politis-Romano) on paired days within fold and unbroken data"}
+           "method": "studentized batch means over paired test days (%s, descriptive)" % stats.METHOD}
     low = criteria["delta_bp"]
-    out["fragile"] = len({e["ci_low"] > low for e in [out["primary"], *out["sensitivity"].values()]}) > 1
+    out["fragile"] = len({e["ci_low"] is not None and e["ci_low"] > low
+                          for e in [out["primary"], *out["sensitivity"].values()]}) > 1
     return out
 
 

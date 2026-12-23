@@ -17,7 +17,7 @@ def test_identical_arms_give_zero_and_are_never_promoted():
     pairs = stats.daily_pairs(arm, arm, 10000)
     assert pairs["values"] == [0, 0, 0]
     out = stats.estimate(pairs["values"], pairs["domains"], delta=0, block=5, replicates=500, seed=1)
-    assert (out["estimate"], out["ci_low"], out["ci_high"], out["p"]) == (0, 0, 0, 1.0)
+    assert (out["estimate"], out["ci_low"], out["ci_high"], out["p"]) == (0, None, None, 1.0)  # no variation at all
 
 
 def test_three_bp_case_and_flat_days_stay_in_the_series():
@@ -74,8 +74,8 @@ def test_interval_and_one_sided_p_for_a_clear_effect():
     values = np.random.default_rng(1).normal(5, 1, 200)
     out = stats.estimate(values, [200], delta=0, block=5, replicates=2000, seed=1729)
     assert 4.5 < out["ci_low"] < out["estimate"] < out["ci_high"] < 5.5
-    assert out["p"] == pytest.approx(1 / 2001)
-    assert stats.estimate(values, [200], delta=10, block=5, replicates=2000, seed=1729)["p"] == 1.0
+    assert out["p"] < 1e-6 and out["method"] == stats.METHOD
+    assert stats.estimate(values, [200], delta=10, block=5, replicates=2000, seed=1729)["p"] > 0.999
 
 
 def gate(**change):
@@ -85,7 +85,9 @@ def gate(**change):
     return stats.verdict(**dict(base, **change))
 
 
-def test_gates():
+def test_gates(monkeypatch):
+    assert gate()["outcome"] == "descriptive"  # the inference did not pass the null calibration
+    monkeypatch.setattr(stats, "CALIBRATED", True)
     assert gate()["outcome"] == "review"
     assert gate(fills={"control": [30, 29], "bos": [31, 30]})["outcome"] == "insufficient"
     assert gate(days=[99, 120])["outcome"] == "insufficient"

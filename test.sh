@@ -8,3 +8,4 @@ npm run typecheck
 npx vitest run
 npx vite build
 npx playwright test
+npx playwright test -c playwright.diag.config.ts

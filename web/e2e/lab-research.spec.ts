@@ -20,10 +20,11 @@ function csv(seed: number, level: number) {
   return lines.join('\n')
 }
 
+// fx_rate 1: the synthetic symbols are not known pairs, so their quote currency has to be said
 async function protocol(page: Page, symbol: string, seed: number) {
   const dataset = await (await page.request.post('/api/datasets', { multipart: { symbol, file: { name: `${symbol}.csv`, mimeType: 'text/csv', buffer: Buffer.from(csv(seed, 2000)) } } })).json()
   const draft = { name: `riset ${symbol}`, hypothesis: 'Menunggu BOS menambah hasil.', dataset_id: dataset.id, tick: 0.01, costs: { spread: 0.2, slippage: 0.05 },
-    account: { contract_size: 1, lots: 1 }, folds: { n_folds: 1, train_ratio: 0.5 }, criteria: { replicates: 500, min_fills: 1, block_days: 1 } }
+    account: { contract_size: 1, lots: 1, fx_rate: 1 }, folds: { n_folds: 1, train_ratio: 0.5 }, criteria: { replicates: 500, min_fills: 1, block_days: 1 } }
   const made = await (await page.request.post('/api/lab/protocols', { data: draft })).json()
   const frozen = await page.request.post(`/api/lab/protocols/${made.id}/freeze`)
   expect(frozen.ok()).toBe(true)

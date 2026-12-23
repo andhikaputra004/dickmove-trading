@@ -1,8 +1,9 @@
 """Q3: what the two arms are compared with.
 
 d_t = 10,000 x (change of equity B - change of equity C) / starting capital, in bp per trading day, flat days
-included. The interval and the one sided p come from the stationary bootstrap of Politis and Romano on those
-pairs; `dickmove_core::lab::stationary_means` draws the very same samples as the numpy code here.
+included. The interval and the one sided p come from studentized batch means (`batch_t`). The stationary bootstrap
+of Politis and Romano stays for the descriptive studies (paths, drawdowns);
+`dickmove_core::lab::stationary_means` draws the very same samples as the numpy code here.
 """
 import math
 
@@ -14,6 +15,15 @@ GOLDEN, MIX_A, MIX_B = np.uint64(0x9E3779B97F4A7C15), np.uint64(0xBF58476D1CE4E5
 MASK = (1 << 64) - 1
 ALPHA = 0.05
 BLOCK_DAYS_PER_FOLD = 20  # a fold needs this many primary block lengths of days
+# fixed before the data is seen (docs/quant-lab/kalibrasi-praregistrasi.md); never tuned from a series
+METHOD = "batch-t-v1"
+BATCH_DAYS = 20
+MIN_BATCHES_PER_FOLD = 4
+MIN_SHUFFLED_SHARE = 0.5
+MAX_AUTOCORRELATION = 0.6
+# No candidate met the pre-registered null calibration (docs/quant-lab/kalibrasi.md), so intervals and p values are
+# descriptive and no result is ever promoted to "review". Only a new calibration may turn this on.
+CALIBRATED = False
 
 
 class Unpaired(ValueError):
@@ -26,7 +36,7 @@ def native():
 
 
 def daily_pairs(control, treatment, capital) -> dict:
-    """Rows of one cost case per arm, oldest first -> {"values", "domains", "dates"}."""
+    """Rows of one cost case per arm, oldest first -> {"values", "domains", "folds", "dates"}."""
     def index(rows):
         out = {}
         for row in rows:
@@ -53,7 +63,9 @@ def daily_pairs(control, treatment, capital) -> dict:
         else:
             domains[-1] += 1
         previous = (fold, row["equity_close"], b[key]["equity_close"])
-    return {"values": values, "domains": domains, "dates": dates}
+    days = [d["fold"] for d in dates]
+    return {"values": values, "domains": domains, "folds": [days.count(f) for f in dict.fromkeys(days)],
+            "dates": dates}
 
 
 def _mix(z):
@@ -106,16 +118,114 @@ def bootstrap_means(values, domains, block, replicates, seed, backend=None) -> n
     return total / len(values)
 
 
-def estimate(values, domains, delta, block, replicates, seed, backend=None) -> dict:
-    """Mean, 95% percentile interval and the one sided p of H0: mean <= delta (centred bootstrap)."""
+def _beta_fraction(a, b, x) -> float:
+    """Lentz continued fraction of the incomplete beta function (no scipy in this project)."""
+    tiny, c = 1e-300, 1.0
+    d = 1.0 - (a + b) * x / (a + 1.0)
+    d = 1.0 / (d if abs(d) > tiny else tiny)
+    out = d
+    for m in range(1, 300):
+        for top in (m * (b - m) * x / ((a + 2 * m - 1) * (a + 2 * m)),
+                    -(a + m) * (a + b + m) * x / ((a + 2 * m) * (a + 2 * m + 1))):
+            d = 1.0 + top * d
+            c = 1.0 + top / c
+            d = 1.0 / (d if abs(d) > tiny else tiny)
+            c = c if abs(c) > tiny else tiny
+            out *= d * c
+        if abs(d * c - 1.0) < 1e-15:
+            break
+    return out
+
+
+def t_tail(t: float, df: int) -> float:
+    """P(T >= t) of Student's t with `df` degrees of freedom."""
+    if t == 0:
+        return 0.5
+    x = df / (df + t * t)
+    a, b = df / 2.0, 0.5
+    front = math.exp(math.lgamma(a + b) - math.lgamma(a) - math.lgamma(b) + a * math.log(x) + b * math.log1p(-x))
+    if x < (a + 1) / (a + b + 2):
+        both = front * _beta_fraction(a, b, x) / a
+    else:
+        both = 1.0 - front * _beta_fraction(b, a, 1 - x) / b
+    return both / 2 if t > 0 else 1 - both / 2
+
+
+def t_quantile(q: float, df: int) -> float:
+    """The t with P(T >= t) = q, for q < 0.5."""
+    low, high = 0.0, 1.0
+    while t_tail(high, df) > q:
+        high *= 2
+    for _ in range(100):
+        middle = (low + high) / 2
+        low, high = (middle, high) if t_tail(middle, df) > q else (low, middle)
+    return (low + high) / 2
+
+
+def batches(folds, batch: int) -> list:
+    """Lengths of the consecutive batches: each fold is cut into floor(n / batch) nearly equal parts (at least one)."""
+    out = []
+    for days in folds:
+        count = max(1, days // batch)
+        out += [days // count + (i < days % count) for i in range(count)]
+    return out
+
+
+def degeneracy(values, domains, folds, block) -> list:
+    """Why these days cannot carry an inference, or []. Audit finding E: many one-day stretches, or a series whose
+    batches all agree, look certain only because nothing in them can vary."""
+    reasons = []
+    for days in folds:
+        if days // BATCH_DAYS < MIN_BATCHES_PER_FOLD:
+            reasons.append("blok efektif per fold < %d" % MIN_BATCHES_PER_FOLD)
+            break
+    shuffled = sum(n for n in domains if n >= block)
+    if shuffled < MIN_SHUFFLED_SHARE * len(values):
+        reasons.append("kurang dari %d%% hari berada di rentang yang bisa diacak" % (100 * MIN_SHUFFLED_SHARE))
+    if autocorrelation(values, domains) > MAX_AUTOCORRELATION:
+        reasons.append("autokorelasi harian > %.1f, di luar rentang kalibrasi" % MAX_AUTOCORRELATION)
+    return reasons
+
+
+def batch_t(values, folds, delta, batch=None) -> dict:
+    """Studentized batch means (audit finding D, calibrated in docs/quant-lab/kalibrasi.md): the variance of the
+    mean comes from the sums of consecutive batches of days, tested against Student's t with batches - 1 df."""
+    values = np.asarray(values, dtype=np.float64)
+    n = len(values)
+    sizes = np.array(batches(folds, batch or BATCH_DAYS))
+    mean = float(values.sum() / n)
+    q = len(sizes)
+    if q < 2:
+        return {"estimate": mean, "se": 0.0, "df": 0}
+    sums = np.add.reduceat(values, np.r_[0, np.cumsum(sizes)[:-1]])
+    spread = sums - sizes * mean
+    se = math.sqrt(q / (q - 1) * float(spread @ spread)) / n
+    if se <= 1e-12 * max(1.0, float(np.abs(values).max())):
+        se = 0.0
+    return {"estimate": mean, "se": se, "df": q - 1}
+
+
+def estimate(values, domains, delta, block, replicates, seed, backend=None, folds=None, batch=None) -> dict:
+    """Mean, 95% interval and the one sided p of H0: mean <= delta. `folds` are the days of each test fold (the
+    whole series when not given). A degenerate series gets no interval and p = 1: it can never be significant.
+
+    `replicates` and `seed` only identify the request; the method needs no resampling."""
     values = np.ascontiguousarray(values, dtype=np.float64)
-    mean = float(values.sum() / len(values))
-    means = bootstrap_means(values, domains, block, replicates, seed, backend)
-    low, high = np.percentile(means, [2.5, 97.5])
-    extreme = int(np.sum(means - mean >= mean - delta))
-    p = (1 + extreme) / (replicates + 1)
-    return {"n": len(values), "estimate": mean, "ci_low": float(low), "ci_high": float(high), "p": float(p),
-            "block": block, "replicates": replicates, "seed": seed}
+    folds = [int(f) for f in folds] if folds is not None else [len(values)]
+    if not len(values) or min(domains, default=0) < 1 or sum(domains) != len(values) or sum(folds) != len(values):
+        raise ValueError("Argumen inferensi tidak valid.")
+    found = batch_t(values, folds, delta, batch)
+    reasons = degeneracy(values, domains, folds, block)
+    if not found["se"]:
+        reasons.append("tidak ada variasi antar blok")
+    out = {"n": len(values), "estimate": found["estimate"], "ci_low": None, "ci_high": None, "p": 1.0,
+           "method": METHOD, "batch_days": batch or BATCH_DAYS, "df": found["df"], "degenerate": reasons, "block": block,
+           "replicates": replicates, "seed": seed}
+    if not reasons:
+        half = t_quantile(0.025, found["df"]) * found["se"]
+        out.update(ci_low=found["estimate"] - half, ci_high=found["estimate"] + half,
+                   p=float(t_tail((found["estimate"] - delta) / found["se"], found["df"])))
+    return out
 
 
 def holm(p_values) -> list:
@@ -129,16 +239,18 @@ def holm(p_values) -> list:
 
 
 def verdict(ci_low, p_adj, delta, stress_mean, drawdown_percent, max_drawdown_percent, fills, days, block,
-            min_fills) -> dict:
-    """"insufficient" (too little data to say), "not_passed", or "review" (a person looks at it next).
-    There is no "passed": these are development data."""
-    short = []
+            min_fills, degenerate=()) -> dict:
+    """"insufficient" (too little data to say), "not_passed", or "descriptive" (every criterion is met, but the
+    inference is not calibrated: read it, do not promote it). "review" (a person looks at it next) needs
+    `CALIBRATED`. There is no "passed": these are development data. `degenerate` are the reasons of `estimate`;
+    `ci_low` is None then."""
+    short = list(degenerate)
     if min(min(fills["control"], default=0), min(fills["bos"], default=0)) < min_fills:
         short.append("fill per lengan per fold < %d" % min_fills)
     if min(days, default=0) < BLOCK_DAYS_PER_FOLD * block:
         short.append("hari per fold < %d" % (BLOCK_DAYS_PER_FOLD * block))
     failed = []
-    if not ci_low > delta:
+    if ci_low is None or not ci_low > delta:
         failed.append("batas bawah CI tidak di atas delta")
     if not p_adj <= ALPHA:
         failed.append("tidak lolos Holm")
@@ -146,5 +258,6 @@ def verdict(ci_low, p_adj, delta, stress_mean, drawdown_percent, max_drawdown_pe
         failed.append("efek tidak positif pada biaya stres 1,5x")
     if drawdown_percent > max_drawdown_percent:
         failed.append("drawdown melebihi anggaran")
-    outcome = "insufficient" if short else "not_passed" if failed else "review"
-    return {"outcome": outcome, "reasons": short + failed}
+    outcome = "insufficient" if short else "not_passed" if failed else "review" if CALIBRATED else "descriptive"
+    note = ["inferensi belum lolos kalibrasi null: deskriptif saja"] if outcome == "descriptive" else []
+    return {"outcome": outcome, "reasons": short + failed + note}

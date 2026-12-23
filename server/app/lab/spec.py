@@ -116,3 +116,14 @@ def canonical(value) -> str:
 
 def digest(value) -> str:
     return hashlib.sha256(canonical(value).encode()).hexdigest()
+
+
+def computation_key(protocol: dict, without=()) -> str:
+    """What a frozen protocol computes, whatever the dataset was imported as (audit G): the effective rules, the
+    content of the data, the period and the versions. The dataset id only says where the data came from."""
+    frozen = protocol["frozen"]
+    plan, kept = frozen["plan"], frozen["snapshot"]
+    draft = {k: v for k, v in semantic(protocol["draft"]).items() if k not in ("dataset_id", "tick")}
+    draft["criteria"] = {k: v for k, v in draft["criteria"].items() if k not in without}
+    return digest([draft, plan["symbol"], plan["tick"], plan["holdout_start"], kept["dataset_sha256"],
+                   kept["partition_sha256"], kept["engine_sha256"], kept["deps"]])

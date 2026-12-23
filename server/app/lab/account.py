@@ -3,7 +3,8 @@
 With one market this is the reference broker (`backtest.Broker`) for market entries with a stop, an R target and a
 time exit: same fills, swaps, stop-out and daily equity. With several, each minute runs in this order: swaps, time
 exits, gaps through a level at the open, then the batch of new entries (which sees opens only, never the high or low of
-the minute that is just starting), then stops, targets and the account-wide stop-out. Entries that do not fit the free
+the minute that is just starting), then, with two or more positions, the stop-out on all opens together (largest loss
+first), then stops, targets and the stop-out inside the minute. Entries that do not fit the free
 margin together are scaled down pro rata and rounded down to the lot step, so no market has priority.
 
 This is the reference; `dickmove_core::lab_account` is the same algorithm (compared in the tests)."""
@@ -246,6 +247,26 @@ def _simulate_python(sleeves, account, times, days):
                 p.margin = 0.0 if s["leverage"] <= 0 else lots * s["contract_size"] * price * rate(j, price) / s["leverage"]
                 p.swap, p.entry_index = 0.0, index[j]
                 positions[j] = p
+        # audit H: the opens of one minute are known together, so the account is judged on all of them before any
+        # position is liquidated. With one open position the per bar rule below is the reference broker's.
+        if stop_level > 0 and sum(p is not None for p in positions) > 1:
+            while True:
+                margin = used_margin()
+                if margin <= 0:
+                    break
+                equity = balance
+                for j in range(n):
+                    if positions[j] is not None:
+                        equity += unrealized(j, opening.get(j, last[j]))
+                level = equity / margin
+                lowest = level if lowest is None or level < lowest else lowest
+                quoted = [j for j in here if positions[j] is not None and sleeves[j]["leverage"] > 0]
+                if level > stop_level or not quoted:
+                    break
+                worst = min(quoted, key=lambda j: (unrealized(j, opening[j]), j))  # largest loss, then symbol
+                p = positions[worst]
+                close(worst, time, mark_price(worst, opening[worst]) - p.side * sleeves[worst]["slippage"],
+                      "stop_out")
         for j in here:  # stops, targets and the stop-out on this minute
             p, s = positions[j], sleeves[j]
             if p is None:
@@ -269,7 +290,7 @@ def _simulate_python(sleeves, account, times, days):
                 equity = balance + value(j, p.lots, (mark - p.entry) * side, mark)
                 for other in range(n):
                     if other != j and positions[other] is not None:
-                        equity += unrealized(other, last[other])
+                        equity += unrealized(other, opening.get(other, last[other]))
                 level = equity / margin
                 lowest = level if lowest is None or level < lowest else lowest
                 if level <= stop_level:

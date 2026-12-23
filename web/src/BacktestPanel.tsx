@@ -259,7 +259,7 @@ export function BacktestPanel({
             {runs.map((r) => {
               const inActive = activeProjectRunIds.includes(r.id)
               return (
-              <TableRow key={r.id} className={run?.id === r.id ? 'active' : ''} title={`${JSON.stringify(r.params)}\n${JSON.stringify(r.config)}`}>
+              <TableRow key={r.id} data-run={r.id} className={run?.id === r.id ? 'active' : ''} title={`${JSON.stringify(r.params)}\n${JSON.stringify(r.config)}`}>
                 <TableCell><CheckBoxItem label={<span className="sr-only">Pilih {r.strategy} {r.symbol}</span>} checked={chosen.includes(r.id)} disabled={!chosen.includes(r.id) && chosen.length >= MAX_COMPARE}
                   onChange={(on) => setChosen(on ? [...chosen, r.id] : chosen.filter((id) => id !== r.id))} /></TableCell>
                 <TableCell><Button size="extra-small" variant="tertiary" onClick={() => (r.kind === 'walk-forward' ? api.run(r.id).then((x) => setWf(x as unknown as WalkForwardRun)) : api.run(r.id).then(onRun)).catch(fail)}>{r.kind === 'walk-forward' ? 'WF · ' : ''}{r.strategy} {r.symbol} {r.timeframe}{r.higher_timeframes?.length ? ` · HTF ${r.higher_timeframes.join(',')}` : ''}{r.part ? ` · ${PARTS[r.part]}` : ''}</Button></TableCell>

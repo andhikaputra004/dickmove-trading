@@ -167,6 +167,51 @@ class Lab:
                                                   "seen_before": plan["seen_before"]})
         return protocol
 
+    # ---- migration
+
+    def migrate(self, protocol_id: str) -> dict:
+        """The same question on the engine of today (audit C): not a variant. The draft is copied unchanged and frozen
+        with the parent's own holdout boundary; only the engine, the dependencies and so the hashes are new. The
+        parent, its seal and its results stay. A variant still has to change exactly one thing."""
+        parent = self.ledger.protocol(protocol_id)
+        if parent["status"] == "draft":
+            raise Conflict("Draf belum dibekukan; tidak ada yang perlu dimigrasi.")
+        frozen = parent["frozen"]
+        kept, plan = frozen["snapshot"], frozen["plan"]
+        engine, current = code_sha256(), deps()
+        if engine == kept["engine_sha256"] and current == kept["deps"]:
+            raise Conflict("Mesin dan dependensi sama dengan saat dibekukan; jalankan protokol ini langsung.")
+        for other in self.ledger.family(parent["family_id"]):
+            if (other.get("lineage") or {}).get("migrated_from") == protocol_id and other["status"] != "draft" \
+                    and other["frozen"]["snapshot"]["engine_sha256"] == engine \
+                    and other["frozen"]["snapshot"]["deps"] == current:
+                return other
+        self.guard(plan["symbol"], kept["partition"]["start"], kept["partition"]["end"], "migrasi protokol Lab")
+        source = self.store.candle_path(kept["dataset_id"])
+        try:
+            unchanged = file_sha256(source) == kept["dataset_sha256"]
+        except OSError:
+            unchanged = False
+        if not unchanged:
+            raise Conflict("Dataset induk hilang atau berubah; migrasi butuh data yang sama persis.")
+        child = self.ledger.add_protocol(parent["draft"], parent)
+        target = self.partition_path(child["id"])
+        written = data.write_partition(source, target, plan["holdout_start"])
+        snapshot = dict(kept, partition_sha256=file_sha256(target), partition=written, engine_sha256=engine,
+                        deps=current)
+        lineage = {"migrated_from": protocol_id, "parent_digest": frozen["digest"],
+                   "from_engine_sha256": kept["engine_sha256"], "to_engine_sha256": engine,
+                   "version": (parent.get("lineage") or {}).get("version", 1) + 1}
+        child.update(status="frozen", lineage=lineage, frozen=dict(
+            frozen, plan=dict(plan, changed=[]), snapshot=snapshot, frozen_at=int(time.time() * 1000),
+            digest=spec.digest([frozen["digest"], engine, current])))
+        seal = {"symbol": plan["symbol"], "final_start": plan["holdout_start"], "final_end": plan["holdout_end"]}
+        if not self.ledger.freeze(child, seal):
+            raise Conflict("Protokol sudah beku.")
+        self.ledger.audit(protocol_id, "migrated", {"to": child["id"]})
+        self.ledger.audit(child["id"], "migrated_from", lineage)
+        return child
+
     # ---- attempts
 
     def _blocked(self, protocol: dict):
@@ -181,9 +226,9 @@ class Lab:
             except OSError:
                 return "File %s tidak bisa dibaca." % label
         if code_sha256() != kept["engine_sha256"]:
-            return "Kode mesin atau Lab berubah sejak dibekukan; duplikasi dan bekukan ulang."
+            return "Kode mesin atau Lab berubah sejak dibekukan; pakai Migrasi untuk menjalankannya di mesin sekarang."
         if deps() != kept["deps"]:
-            return "Dependensi atau mesin Rust berubah sejak dibekukan."
+            return "Dependensi atau mesin Rust berubah sejak dibekukan; pakai Migrasi."
         return None
 
     def run(self, protocol_id: str, idempotency_key: str, ctl, origin: str = "manual") -> dict:
@@ -195,7 +240,7 @@ class Lab:
             return self.view(earlier[0]["id"])
         frozen = protocol["frozen"]
         kept, plan = frozen["snapshot"], frozen["plan"]
-        key = spec.digest([frozen["digest"], kept["partition_sha256"], kept["engine_sha256"]])
+        key = spec.computation_key(protocol)
         # before anything opens the partition: a seal made since the freeze may cover part of it
         self.guard(plan["symbol"], kept["partition"]["start"], kept["partition"]["end"], "partisi pengembangan Lab")
         before = protocol["status"]
@@ -243,15 +288,19 @@ class Lab:
     # ---- reading
 
     def _trials(self, symbol: str) -> dict:
-        """digest -> p of every distinct variant ever run on this market, however its draft was made (a failure
-        counts as p = 1). Starting a fresh draft does not start the multiple-testing count over."""
-        protocols = [p["id"] for p in self.ledger.protocols()
-                     if p["status"] != "draft" and p["frozen"]["plan"]["symbol"] == symbol]
+        """computation key -> p of every distinct variant ever run on this market, however its draft was made (a
+        failure counts as p = 1). Neither a fresh draft nor the same data under another name starts or adds a
+        count."""
+        keys = {p["id"]: spec.computation_key(p) for p in self.ledger.protocols()
+                if p["status"] != "draft" and p["frozen"]["plan"]["symbol"] == symbol}
         trials = {}
-        for attempt in self.ledger.attempts(protocols) if protocols else []:
-            trials.setdefault(attempt["digest"], 1.0)
+        for attempt in self.ledger.attempts(list(keys)) if keys else []:
+            key = keys[attempt["protocol_id"]]
+            trials.setdefault(key, 1.0)
             if attempt["status"] == "succeeded":
-                trials[attempt["digest"]] = self.ledger.result(attempt["id"])["evidence"]["primary"]["p"]
+                primary = self.ledger.result(attempt["id"])["evidence"]["primary"]
+                # a p from the retired (anti-conservative) method may not lower anybody's Holm correction
+                trials[key] = primary["p"] if primary.get("method") == stats.METHOD else 1.0
         return trials
 
     def _readable(self, attempt_id: str, what: str):
@@ -270,14 +319,18 @@ class Lab:
         found, criteria = result["evidence"], protocol["draft"]["criteria"]
         trials = self._trials(protocol["frozen"]["plan"]["symbol"])
         digests = list(trials)
-        adjusted = stats.holm([trials[d] for d in digests])[digests.index(attempt["digest"])]
+        adjusted = stats.holm([trials[d] for d in digests])[digests.index(spec.computation_key(protocol))]
         folds = result["folds"]
+        primary = found["primary"]
+        current = primary.get("method") == stats.METHOD
         found["verdict"] = stats.verdict(
-            found["primary"]["ci_low"], adjusted, criteria["delta_bp"], found["stress"]["x1.5"],
+            primary["ci_low"] if current else None, adjusted, criteria["delta_bp"], found["stress"]["x1.5"],
             max(f["arms"]["bos"]["base"]["max_drawdown_percent"] for f in folds), criteria["max_drawdown_percent"],
             {arm: [f["arms"][arm]["base"]["fills"] for f in folds] for arm in ("control", "bos")},
             [sum(d["fold"] == f["fold"] for d in found["daily_diff"]) for f in folds],
-            criteria["block_days"], criteria["min_fills"])
+            criteria["block_days"], criteria["min_fills"],
+            primary["degenerate"] if current else
+            ["dihitung dengan metode inferensi lama; migrasikan protokol lalu jalankan ulang"])
         found["p_adj"], found["comparisons"] = adjusted, len(digests)
         return {"attempt": attempt, "evidence": found, "folds": folds, "seconds": result["seconds"],
                 "funnel": funnel(result["events"])}
