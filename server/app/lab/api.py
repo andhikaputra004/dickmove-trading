@@ -12,6 +12,7 @@ from pydantic import BaseModel, ConfigDict, Field, ValidationError, field_valida
 from ..control import NO_CONTROL
 from ..storage import NotFound
 from . import factors
+from .assistant import Assistant
 from .loop import Plans
 from .service import Conflict, Lab
 from .studies import Studies
@@ -74,6 +75,14 @@ class PlanSubmit(PlanRequest):
 
 class PlanRunRequest(BaseModel):
     plan_id: str
+
+
+class DraftRequest(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    parent_id: str
+    intent: Literal["shorter_wait", "longer_wait"]
+    evidence_ids: List[str] = Field([], max_length=10)
+    engine: Literal["rules", "local-model"] = "rules"
 
 
 class RobustnessRequest(BaseModel):
@@ -221,6 +230,24 @@ def register(app, store, guard):
     def portfolio_study(request: PortfolioRequest):
         params = request.model_dump(exclude={"protocol_ids", "idempotency_key"})
         return call(studies.portfolio, request.protocol_ids, params, request.idempotency_key, NO_CONTROL)
+
+    assistant = Assistant(lab)
+
+    @app.get("/api/lab/evidence")
+    def evidence_catalog(protocol_id: str):
+        return call(assistant.catalog, protocol_id)
+
+    @app.post("/api/lab/drafts")
+    def assist(request: DraftRequest):
+        return call(assistant.draft, request.parent_id, request.intent, request.evidence_ids, request.engine)
+
+    @app.get("/api/lab/drafts")
+    def assist_log():
+        return call(assistant.log)
+
+    @app.post("/api/lab/drafts/{draft_id}/save")
+    def assist_save(draft_id: str):
+        return call(assistant.save, draft_id)
 
     plans = Plans(lab)
     app.state.plans = plans
