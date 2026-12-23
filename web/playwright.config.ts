@@ -10,6 +10,8 @@ const port = process.env.E2E_PORT ?? '8765' // override when another server alre
 
 export default defineConfig({
   testDir: 'e2e',
+  // needs seeded data: it has its own configuration, playwright.diag.config.ts
+  testIgnore: /diagnosis\.spec\.ts/,
   workers: 1,
   use: { baseURL: `http://127.0.0.1:${port}`, viewport: { width: 1400, height: 900 } },
   webServer: {

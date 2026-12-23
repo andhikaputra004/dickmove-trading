@@ -57,7 +57,7 @@ export function newDraft(dataset: Dataset): LabDraft {
     dataset_id: dataset.id, holdout_fraction: 0.2,
     rule: { wait_bars: 8, hold_bars: 24, lockout_bars: 24, target_r: 1 },
     costs: { spread: gold ? 0.2 : 0, slippage: gold ? 0.05 : 0, commission: 0, swap_long: 0, swap_short: 0 },
-    account: { capital: 10000, lots: 0.1, contract_size: gold ? 100 : silver ? 5000 : fx ? 100000 : 1 },
+    account: { capital: 10000, lots: 0.1, contract_size: gold ? 100 : silver ? 5000 : fx ? 100000 : 1, fx_rate: 0 },
     folds: { n_folds: 5, train_ratio: 0.7, embargo_bars: 24 },
     criteria: { delta_bp: 0, max_drawdown_percent: 20, min_fills: 30, block_days: 5, replicates: 10000, seed: 1729 },
   }
@@ -66,7 +66,7 @@ export function newDraft(dataset: Dataset): LabDraft {
 const FIELDS: [string, string][] = [
   ['rule.wait_bars', 'Tunggu BOS (bar M15)'], ['rule.hold_bars', 'Keluar setelah (bar)'], ['rule.target_r', 'Target (R)'],
   ['costs.spread', 'Spread (harga)'], ['costs.slippage', 'Slippage (harga)'], ['costs.commission', 'Komisi per lot'],
-  ['account.capital', 'Modal'], ['account.lots', 'Lot'], ['account.contract_size', 'Ukuran kontrak'],
+  ['account.capital', 'Modal'], ['account.lots', 'Lot'], ['account.contract_size', 'Ukuran kontrak'], ['account.fx_rate', 'Kurs kuotasi ke akun (0 = otomatis)'],
   ['folds.n_folds', 'Jumlah fold'], ['holdout_fraction', 'Porsi holdout'], ['criteria.delta_bp', 'δ (bp/hari)'],
   ['criteria.max_drawdown_percent', 'Batas drawdown %'], ['criteria.min_fills', 'Min. fill per lengan per fold'], ['criteria.replicates', 'Replikasi bootstrap'],
 ]
