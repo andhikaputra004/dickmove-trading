@@ -144,6 +144,8 @@ def _beta_fraction(a, b, x) -> float:
 
 def t_tail(t: float, df: int) -> float:
     """P(T >= t) of Student's t with `df` degrees of freedom."""
+    if math.isnan(t):
+        return t
     square = t * t
     x = df / (df + square)
     # 1 - x, computed directly: near t = 0 the subtraction rounds to 0 and its logarithm does not exist
@@ -153,7 +155,9 @@ def t_tail(t: float, df: int) -> float:
     if x == 0:
         return 0.0 if t > 0 else 1.0
     a, b = df / 2.0, 0.5
-    front = math.exp(math.lgamma(a + b) - math.lgamma(a) - math.lgamma(b) + a * math.log1p(-y) + b * math.log(y))
+    # each logarithm from whichever of x and y is small: the other one may have rounded to 1
+    log_x, log_y = (math.log(x), math.log1p(-x)) if x < 0.5 else (math.log1p(-y), math.log(y))
+    front = math.exp(math.lgamma(a + b) - math.lgamma(a) - math.lgamma(b) + a * log_x + b * log_y)
     if x < (a + 1) / (a + b + 2):
         both = front * _beta_fraction(a, b, x) / a
     else:

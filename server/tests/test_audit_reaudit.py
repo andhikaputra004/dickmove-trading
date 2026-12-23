@@ -304,8 +304,18 @@ def test_the_tail_is_finite_symmetric_and_continuous_at_zero(t):
         assert above == pytest.approx(0.5, abs=1e-8) and above <= 0.5 <= below
 
 
-def test_the_tail_stays_finite_far_out():
-    assert stats.t_tail(1e200, 9) == 0.0 and stats.t_tail(-1e200, 9) == 1.0
+@pytest.mark.parametrize("t,df", [(3e8, 4), (1e9, 19), (1e12, 499), (1e200, 9), (float("inf"), 9)])
+def test_the_tail_stays_finite_far_out(t, df):
+    assert 0 <= stats.t_tail(t, df) < 1e-15 and stats.t_tail(-t, df) == pytest.approx(1.0)
+
+
+def test_the_tail_matches_the_closed_form_of_one_degree_of_freedom():
+    for t in (-1e9, -30.0, -1.0, -1e-6, 1e-6, 0.3, 1.0, 30.0, 1e9):
+        assert stats.t_tail(t, 1) == pytest.approx(0.5 - np.arctan(t) / np.pi, rel=1e-6, abs=1e-12)
+
+
+def test_a_nan_t_stays_nan():
+    assert np.isnan(stats.t_tail(float("nan"), 9))
 
 
 @pytest.mark.parametrize("shift", [-1e-12, 0.0, 1e-12])
