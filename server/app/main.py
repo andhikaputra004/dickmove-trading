@@ -30,7 +30,7 @@ from .paper import api as paper_api
 from .aggregate import TIMEFRAMES, BadRequest, check_day, to_candles, truncated
 from .backtest import DEFAULT_CONFIG, TEXT_CONFIG
 from .control import NO_CONTROL
-from .storage import ANSWER, NotFound, SealBusy, Store, body_is_final
+from .storage import ANSWER, NotFound, SealBusy, Store, body_is_final, canonical_symbol
 
 LOOPBACK = ["127.0.0.1", "localhost", "testserver"]
 DAY_TZ = "America/New_York"
@@ -1182,6 +1182,9 @@ def create_app(data_dir, strategies_dir, indicators_dir, script_timeout: float =
             view["final"] = study.get("final")
         return gate.censor_study(view)
 
+    def guard_development(study, what):
+        guard(study["symbol"], study["development"]["start"], gate.development_end(study), what, unseal=study["id"])
+
     def study_dev_range(info, request, tf_ms):
         start = info["start"] if request.start is None else request.start
         end = info["end"] if request.end is None else request.end
@@ -1231,8 +1234,9 @@ def create_app(data_dir, strategies_dir, indicators_dir, script_timeout: float =
                 fold[part + "_start_time"] = int(times[low + fold[part + "_start"]])
                 fold[part + "_end_time"] = int(times[low + fold[part + "_end"] - 1])
         symbol = info["symbol"]
-        touched = [run["id"] for run in store.runs() if gate.symbol_or_none(run) == symbol and selection.intersects(
-            run.get("start"), gate.data_end(run), final_start, end)]
+        market = canonical_symbol(symbol)
+        touched = [run["id"] for run in store.runs() if canonical_symbol(gate.symbol_or_none(run)) == market
+                   and selection.intersects(run.get("start"), gate.data_end(run), final_start, end)]
         study = {"id": uuid.uuid4().hex[:12], "created": saved_at, "status": "created", "name": request.name,
                  "version": selection.VERSION, "symbol": symbol, "dataset_id": request.dataset_id,
                  "strategy": request.strategy, "timeframe": request.timeframe, "day_tz": request.day_tz,
@@ -1332,8 +1336,7 @@ def create_app(data_dir, strategies_dir, indicators_dir, script_timeout: float =
     @app.get("/api/selection/{study_id}/audit")
     def study_audit(study_id: str):
         study_on()
-        store.study(study_id)
-        return store.audit(study_id)
+        return gate.censor_audit(store.study(study_id), store.audit(study_id))
 
     @app.post("/api/selection/{study_id}/lock")
     def lock_study(study_id: str, body: LockRequest):
@@ -1343,6 +1346,7 @@ def create_app(data_dir, strategies_dir, indicators_dir, script_timeout: float =
         rows = {row["index"]: row for row in study["ranking"] or []}
         if study["status"] != "ranked":
             raise HTTPException(409, "Kandidat hanya bisa dikunci dari status ranked (sekarang %s)." % study["status"])
+        guard_development(study, "kunci kandidat")  # even a refusal here would speak of the ranking
         if body.candidate not in rows:
             raise BadRequest("Kandidat %d tidak ada." % body.candidate)
         if not rows[body.candidate]["eligible"]:
@@ -1374,6 +1378,7 @@ def create_app(data_dir, strategies_dir, indicators_dir, script_timeout: float =
         period = study["final_period"]
         # another seal (a lab holdout) may cover the period: refuse before the one-time claim is spent
         guard(study["symbol"], period["start"], period["end"], "evaluasi final", unseal=study_id)
+        guard_development(study, "evaluasi final")  # its answer compares with the development figures
         if not store.claim_final(study_id):
             raise HTTPException(409, "Evaluasi final study ini sudah diklaim; hanya boleh sekali.")
         store.audit_add(study_id, "final_claimed", {"candidate": locked["candidate"]})

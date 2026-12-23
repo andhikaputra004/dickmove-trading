@@ -132,10 +132,11 @@ def test_paper_outside_the_seal_stays_readable(client, dirs):
 
 
 def test_a_freeze_that_comes_first_leaves_nothing_of_the_segment(client, dirs, monkeypatch):
+    """Held right after the first look at the seals, so only the check at the commit can see the freeze."""
     attempt_id, segment = paper_attempt(client, upload_it=False)
     protocol_id = eur_freeze(client)
     with ThreadPoolExecutor(2) as pool:
-        response, first = overlapped(client, monkeypatch, pool, paper_service, "parse_segment",
+        response, first = overlapped(client, monkeypatch, pool, Store, "seals",
                                      lambda: send(client, attempt_id, segment),
                                      lambda: lab_freeze(client, protocol_id), after=True)
     assert first and response.status_code == 409
@@ -146,14 +147,15 @@ def test_a_freeze_that_comes_first_leaves_nothing_of_the_segment(client, dirs, m
 
 def test_a_seal_written_by_another_process_before_the_commit_leaves_nothing(client, dirs, monkeypatch):
     attempt_id, segment = paper_attempt(client, upload_it=False)
-    original = paper_service.parse_segment
+    original, once = Store.seals, [True]
 
-    def parse(*args):
-        out = original(*args)
-        seal(dirs, paper_ms("2025-02-11T00:00"), paper_ms("2025-02-28T00:00"), "EURUSD")
+    def seals(self, symbol):
+        out = original(self, symbol)
+        if once and once.pop():
+            seal(dirs, paper_ms("2025-02-11T00:00"), paper_ms("2025-02-28T00:00"), "EURUSD")
         return out
 
-    monkeypatch.setattr(paper_service, "parse_segment", parse)
+    monkeypatch.setattr(Store, "seals", seals)
     assert send(client, attempt_id, segment).status_code == 409
     assert paper_stored(dirs, attempt_id) == (0, 0, 0)
 
@@ -235,6 +237,13 @@ def partition_rows(dirs, protocol_id):
     return pd.read_parquet(dirs / "data" / "lab" / "partitions" / ("%s.parquet" % protocol_id))
 
 
+def finish_if_it_can(waiting):
+    try:
+        waiting.result(timeout=2)
+    except Exception as error:
+        assert type(error).__name__ == "TimeoutError", error
+
+
 def test_two_freezes_of_one_draft_give_one_winner_and_keep_its_partition(client, dirs, monkeypatch):
     dataset = dataset_of(client, synthetic(days=80))
     mine = lab_protocol(client, dataset)
@@ -252,12 +261,9 @@ def test_two_freezes_of_one_draft_give_one_winner_and_keep_its_partition(client,
         one = pool.submit(lab_freeze, client, mine["id"])
         assert entered.wait(10)
         sealing = pool.submit(lab_freeze, client, narrow["id"])
+        finish_if_it_can(sealing)  # without one lock the narrower seal lands here, and the next plan is another one
         two = pool.submit(lab_freeze, client, mine["id"])
-        for waiting in (sealing, two):
-            try:
-                waiting.result(timeout=1)
-            except Exception as error:
-                assert type(error).__name__ == "TimeoutError", error
+        finish_if_it_can(two)
         resume.set()
         answers = [one.result(30), two.result(30)]
         ok(sealing.result(30))
@@ -712,3 +718,54 @@ def test_a_repeated_migration_writes_the_audit_it_missed(client, monkeypatch, mi
     of = lambda i, action: [r for r in ok(client.get("/api/lab/protocols/%s/audit" % i)) if r["action"] == action]
     assert len(of(parent["id"], "migrated")) == 1 and len(of(child["id"], "migrated_from")) == 1
     assert of(child["id"], "migrated_from")[0]["detail"] == child["lineage"]
+
+
+# ---- found by the review of the fix
+
+
+def test_a_seal_inside_the_last_bar_of_coarse_data_closes_the_run(client, dirs):
+    """D1 base data: `last` is when the last bar OPENS; it holds the whole day."""
+    write(dirs, "hold", HOLD)
+    rows = [("2025-01-%02d 22:00" % day, 2000, 2000, 2000, 2000, 1) for day in (5, 6, 7, 8, 9, 12, 13, 14, 15, 16)]
+    dataset = dataset_of(client, csv(rows))
+    run = backtest(client, dataset, "D1")
+    assert run["last"] == dataset["end"]
+    seal(dirs, run["last"] + 12 * 60 * MIN, run["last"] + 48 * 60 * MIN)
+    assert client.get("/api/backtests/" + run["id"]).status_code == 403
+
+
+def test_a_study_whose_development_is_sealed_tells_nothing_of_it(client, dirs):
+    from test_selection_api import ranked
+    _, study = ranked(client, dirs)
+    seal(dirs, study["development"]["start"], study["development"]["end"])
+    url = "/api/selection/%s" % study["id"]
+    for candidate in range(3):
+        response = client.post(url + "/lock", json={"candidate": candidate})
+        assert response.status_code == 403, response.text
+    told = {r["action"]: r["detail"] for r in ok(client.get(url + "/audit"))}
+    assert told["ranked"] == {} and told["created"]["symbol"] == "XAUUSD"
+
+
+def test_a_locked_study_keeps_its_claim_and_figures_under_a_seal(client, dirs):
+    from test_selection_api import ranked
+    _, study = ranked(client, dirs)
+    url = "/api/selection/%s" % study["id"]
+    eligible = next(r["index"] for r in study["ranking"] if r["eligible"])
+    ok(client.post(url + "/lock", json={"candidate": eligible}))
+    seal(dirs, study["development"]["start"], study["development"]["end"])
+    assert client.post(url + "/evaluate-final").status_code == 403
+    assert ok(client.get(url))["locked"] is None
+    told = {r["action"]: r["detail"] for r in ok(client.get(url + "/audit"))}
+    assert told["locked"] == {}
+    with Store(dirs / "data")._db() as db:
+        assert db.execute("SELECT COUNT(*) FROM final_claims").fetchone()[0] == 0
+
+
+def test_contamination_lists_a_run_of_the_same_market_under_another_name(client, dirs, spike):
+    write(dirs, "tuned", "PARAMS = {'x': 1}\n" + HOLD)
+    gold = dataset_of(client, spike_text(), "GOLD")
+    run = backtest(client, gold, "H1")
+    study = ok(client.post("/api/selection", json=dict(
+        dataset_id=spike["id"], strategy="tuned", timeframe="H1", axes=[{"param": "x", "values": [1, 2]}],
+        n_folds=2, final_fraction=.1, criteria={"min_test_trades": 1})))
+    assert study["contamination"] == [run["id"]]

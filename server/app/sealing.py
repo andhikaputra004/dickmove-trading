@@ -16,6 +16,11 @@ RUN_IDENTITY = ("id", "created", "kind", "strategy", "symbol", "dataset_id", "ti
 SEALED_NOTE = "Periode final disegel: hasil disembunyikan."
 
 
+HOUR = 3_600_000
+# what the audit of a selection study may still say once its development data is sealed
+AUDIT_WITHOUT_RESULTS = ("created", "criteria_saved", "access_denied")
+
+
 def candle_end(opened, timeframe, day_tz, day_hour):
     """The last minute a candle that opens at `opened` can hold, or None when that cannot be told."""
     if opened is None or timeframe not in TIMEFRAMES:
@@ -75,12 +80,24 @@ class Gate:
                 last = run.get("last")
             except NotFound:
                 pass
-        end = run.get("end")
-        if last is not None:
-            return max(int(last), int(end if end is not None else last))
+        end, span = run.get("end"), self._bar_span(run)
+        if last is not None and span is not None:
+            return max(int(last) + span, int(end if end is not None else last))
         bound = candle_end(end, run.get("timeframe"), run.get("day_tz"), run.get("day_hour"))
+        if last is not None:  # the dataset is gone: the candle holds every bar, whatever its length
+            return None if bound is None else max(bound, int(last))
         asked = ((run.get("snapshot") or {}).get("request") or {}).get("end")
-        return bound if bound is None or asked is None else min(bound, max(int(asked), int(end)))
+        if bound is None or asked is None or span is None:
+            return bound
+        return min(bound, max(int(asked), int(end)) + span)
+
+    def _bar_span(self, run: dict):
+        """Minutes a base bar holds after its open time: a bar of coarse data reaches far past `last`."""
+        info = self.store.dataset_optional(run.get("dataset_id"))
+        if not info or not info.get("base_seconds"):
+            return None
+        slack = HOUR if info["base_seconds"] >= TIMEFRAMES["H4"] else 0  # a day of a clock change is an hour longer
+        return int(info["base_seconds"]) * 1000 - 1 + slack
 
     def development_end(self, study: dict):
         """The same for the development period of a selection study, whose windows stop before the final period."""
@@ -129,13 +146,26 @@ class Gate:
             return record
         return dict(record, sealed=True, sealed_note=SEALED_NOTE, comparison=None)
 
+    def development_sealed(self, study: dict) -> bool:
+        """Under a seal of somebody else, over the data the ranking was computed from."""
+        development = study.get("development") or {}
+        return self.sealed(study.get("symbol"), development.get("start"), self.development_end(study), study.get("id"))
+
+    def censor_audit(self, study: dict, rows: list) -> list:
+        if not self.development_sealed(study):
+            return rows
+        return [row if row["action"] in AUDIT_WITHOUT_RESULTS else dict(row, detail={}) for row in rows]
+
     def censor_study(self, view: dict) -> dict:
         """A selection study under a seal of somebody else (a later Lab holdout, a later study)."""
         out, symbol, own = dict(view), view.get("symbol"), view.get("id")
-        development, final = view.get("development") or {}, view.get("final_period") or {}
+        final = view.get("final_period") or {}
         closed = []
-        if view.get("ranking") and self.sealed(symbol, development.get("start"), self.development_end(view), own):
-            out.update(ranking=None, overfitting=None)
+        if view.get("ranking") and self.development_sealed(view):
+            out.update(ranking=None, overfitting=None, locked=None)  # which candidate was chosen is a result too
+            if view.get("final"):
+                view = dict(view, final=dict(view["final"], development_expectancy=None, gap=None))
+                out["final"] = view["final"]
             closed.append("ranking")
         if view.get("final") and self.sealed(symbol, final.get("start"), final.get("end"), own):
             out["final"] = None
