@@ -634,6 +634,7 @@ def create_app(data_dir, strategies_dir, indicators_dir, script_timeout: float =
             if returns is not None:
                 cell["psr"] = validation.probabilistic_sharpe_ratio(returns)
                 cell["dsr"] = validation.deflated_sharpe_ratio(returns, max(1, n_trials))
+        guard_request(request, "sweep (dicek ulang)")  # a seal may have appeared while the cells ran
         return validation.finite_safe({
             "study_id": request.study_id, "strategy": request.strategy, "research_mode": request.research_mode,
             "axes": axes, "grid_size": grid_size, "max_combinations": MAX_SWEEP_COMBINATIONS, "cells": cells,
@@ -706,6 +707,7 @@ def create_app(data_dir, strategies_dir, indicators_dir, script_timeout: float =
                 ctl.progress(index + 1, total, "Multi-timeframe (%s)" % tf)
         n_trials = store.trial_count(request.study_id) if request.study_id else None
         succeeded = sum(1 for row in rows if row["status"] == "ok")
+        guard_request(request, "multi-timeframe (dicek ulang)")
         return validation.finite_safe({
             "strategy": request.strategy, "symbol": symbol, "dataset_id": request.dataset_id,
             "study_id": request.study_id, "research_mode": request.research_mode,
@@ -751,6 +753,7 @@ def create_app(data_dir, strategies_dir, indicators_dir, script_timeout: float =
                     ctl.progress(len(scenarios), total, "Sensitivitas biaya")
         costs = {key: base_config[key] for key in COST_KEYS}
         main_line = [(s["multiplier"], s["metrics"]["net_profit"]) for s in scenarios if s["swap"]]
+        guard_run(run, "sensitivitas biaya (dicek ulang)")
         return validation.finite_safe({
             "run_id": request.run_id, "costs": costs, "scenarios": scenarios,
             "break_even_multiplier": break_even(main_line) if any(costs.values()) else None})
@@ -873,6 +876,7 @@ def create_app(data_dir, strategies_dir, indicators_dir, script_timeout: float =
                    "start": int(times[low]), "end": int(times[high - 1]), "metrics": metrics,
                    "n_folds": request.n_folds, "train_ratio": request.train_ratio,
                    "embargo_bars": request.embargo_bars}
+        guard_request(request, "walk-forward (dicek ulang sebelum disimpan)")
         run_id = store.add_run(summary, {"folds": folds, "trades": [], "equity": [], "skipped_orders": 0})
         maybe_attach(request.project_id, "run", run_id)
         return store.run(run_id)
@@ -913,9 +917,11 @@ def create_app(data_dir, strategies_dir, indicators_dir, script_timeout: float =
         if htf is not None and htf not in TIMEFRAMES:
             raise BadRequest("Timeframe HTF tidak dikenal: %s" % htf)
         try:
-            return diagnosis.diagnose(run, store.base(run["dataset_id"]), htf, min_sample)
+            report = diagnosis.diagnose(run, store.base(run["dataset_id"]), htf, min_sample)
         except diagnosis.DatasetChanged as error:
             raise HTTPException(409, str(error))
+        guard_run(run, "diagnosis (dicek ulang)")
+        return report
 
     @app.get("/api/runs/{run_id}/diagnosis")
     def run_diagnosis(run_id: str, htf: Optional[str] = None, min_sample: int = diagnosis.MIN_SAMPLE):
@@ -934,9 +940,11 @@ def create_app(data_dir, strategies_dir, indicators_dir, script_timeout: float =
         if capture.summary(run)["legacy"]:
             raise HTTPException(409, "Run ini dibuat sebelum data capture ada: jalankan ulang backtest.")
         try:
-            return replay_sl.replay(run, store.base(run["dataset_id"]), n, include_trail)
+            report = replay_sl.replay(run, store.base(run["dataset_id"]), n, include_trail)
         except ValueError as error:
             raise BadRequest(str(error))
+        guard_run(run, "replay SL (dicek ulang)")
+        return report
 
     @app.get("/api/runs/{run_id}/replay-sl")
     def run_replay_sl(run_id: str, n: int = replay_sl.DEFAULT_N, include_trail: bool = False):
@@ -967,14 +975,17 @@ def create_app(data_dir, strategies_dir, indicators_dir, script_timeout: float =
         if stress:
             replay = do_cost_sensitivity(CostSensitivityRequest(run_id=run_id, multipliers=[0, 1]), NO_CONTROL)
             report["stress"] = entry_exit.stress_vs_bridge(bridge, replay)
+        guard_run(run, "entry/exit (dicek ulang)")
         return validation.finite_safe(report)
 
     def do_entry_variants(request, ctl):
         run = entry_exit_run(request.run_id)
         try:
-            return entry_exit.entry_variants(run, store.base(run["dataset_id"]), request.max_trades, ctl)
+            found = entry_exit.entry_variants(run, store.base(run["dataset_id"]), request.max_trades, ctl)
         except entry_exit.MissingCapture as error:
             raise HTTPException(409, str(error))
+        guard_run(run, "variasi entry (dicek ulang)")
+        return found
 
     class VariantsBody(BaseModel):
         max_trades: int = Field(entry_exit.MAX_TRADES, ge=1, le=2000)
@@ -1001,8 +1012,10 @@ def create_app(data_dir, strategies_dir, indicators_dir, script_timeout: float =
             report = diagnosis.diagnose(run, base)
         except diagnosis.DatasetChanged as error:
             raise HTTPException(409, str(error))
-        return validation.finite_safe(findings.build(
+        found = validation.finite_safe(findings.build(
             run, report, replay_sl.replay(run, base), entry_exit.efficiency(run["trades"]), entry_exit.cost_bridge(run), seed))
+        guard_run(run, "temuan (dicek ulang)")
+        return found
 
     def do_experiment(request, ctl):
         """One change against the baseline run, same data, range and costs. Every attempt is logged, failed ones included."""
@@ -1051,6 +1064,7 @@ def create_app(data_dir, strategies_dir, indicators_dir, script_timeout: float =
             return validation.finite_safe(saved)
         record.update(variant_run_id=variant["id"])
         comparison = experiments.compare(base_run, variant, request.seed)
+        guard_run(base_run, "eksperimen (dicek ulang sebelum disimpan)")
         status = "no_signals" if comparison["no_signals"] else "succeeded"
         saved = store.add_experiment(dict(record, status=status, comparison=comparison))
         maybe_attach(request.project_id, "experiment", saved["id"])

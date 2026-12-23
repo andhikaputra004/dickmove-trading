@@ -133,3 +133,33 @@ def test_a_finished_selection_evaluation_closes_under_a_later_seal(client, dirs)
     for url in ("/api/selection/s1", "/api/selection"):
         text = client.get(url).text
         assert "456789" not in text and "lama" in text, url
+
+
+def test_a_freeze_that_lands_while_a_request_computes_refuses_its_answer(client, dirs, monkeypatch):
+    """The "at the same time" half of finding A: the seal appears after the first check and before the answer."""
+    from app import main
+    ds = dataset(client, dirs)
+    run = ok(client.post("/api/backtests", json=request(ds)))["id"]
+    store, real = Store(dirs / "data"), main.scripts.execute
+
+    def sealing(job, *args):
+        result = real(job, *args)
+        with store._db() as db:
+            db.execute("INSERT OR IGNORE INTO lab_seals VALUES ('race', 'XAUUSD', ?, ?)",
+                       (START + 33 * DAY, START + 39 * DAY))
+        return result
+
+    monkeypatch.setattr(main.scripts, "execute", sealing)
+    calls = {
+        "/api/backtests/walk-forward": request(ds, n_folds=2, embargo_bars=1),
+        "/api/backtests/sweep": request(ds, axes=[{"param": "close_at", "values": [30, 40]}], study_id="race"),
+        "/api/backtests/multi-timeframe": dict(request(ds), timeframes=["H1"]),
+        "/api/research/cost-sensitivity": {"run_id": run},
+    }
+    before = len(store.runs())
+    for url, body in calls.items():
+        with store._db() as db:
+            db.execute("DELETE FROM lab_seals")
+        response = client.post(url, json=body)
+        assert response.status_code == 403, (url, response.text[:200])
+    assert not [r for r in store.runs() if r.get("kind") == "walk-forward"] and len(store.runs()) >= before
