@@ -29,6 +29,10 @@ def atr(market, h1_index: int):
     first = h1_index - ATR_BARS
     if first < 1:
         return None
+    # the warmup (and the close before it) must lie in the same unbroken stretch as the sweep candle
+    bars = np.searchsorted(market.m15["time"], market.h1["time"][[first - 1, h1_index]])
+    if market.segment[bars[0]] != market.segment[min(bars[1], len(market) - 1)]:
+        return None
     high, low, close = (market.h1[k] for k in ("high", "low", "close"))
     previous = close[first - 1:h1_index - 1]
     top = np.maximum(high[first:h1_index], previous)
@@ -107,6 +111,29 @@ def _design(rows, control_names):
     return np.column_stack(columns)
 
 
+def train_rank(train, values) -> np.ndarray:
+    """Where each value falls in the train distribution, 0..1 (ties take the middle)."""
+    ordered = np.sort(np.asarray(train, dtype=float))
+    values = np.asarray(values, dtype=float)
+    return (np.searchsorted(ordered, values, side="left") + np.searchsorted(ordered, values, side="right")) / (2 * len(ordered))
+
+
+def day_domains(day, segment, low: int, high: int) -> list:
+    """Lengths (in trading days) of the stretches of bars [low, high) that no block may cross: a day holding a data
+    gap starts a new one."""
+    day, segment = day[low:high], segment[low:high]
+    starts = np.flatnonzero(np.r_[True, day[1:] != day[:-1]])
+    broken = [bool(np.any(segment[a:b] != segment[max(a - 1, 0)]))
+              for a, b in zip(starts, np.r_[starts[1:], len(day)])]
+    out = [1]
+    for flag in broken[1:]:
+        if flag:
+            out.append(1)
+        else:
+            out[-1] += 1
+    return out
+
+
 def usable(rows, feature, horizon):
     return [r for r in rows if r["status"] == "accepted" and r[feature] is not None
             and r["labels"][horizon]["net_bp"] is not None]
@@ -125,8 +152,8 @@ def fold_ic(train, test, feature, horizon) -> dict:
         design, seen = _design(fit, controls), _design(mine, controls)
         residual = []
         for values, observed in (([r[feature] for r in fit], x), ([r["labels"][horizon]["net_bp"] for r in fit], y)):
-            coefficients = np.linalg.lstsq(design, np.array(values, dtype=float), rcond=None)[0]
-            residual.append(np.round(np.array(observed, dtype=float) - seen @ coefficients, 10))
+            coefficients = np.linalg.lstsq(design, train_rank(values, values), rcond=None)[0]
+            residual.append(np.round(train_rank(values, observed) - seen @ coefficients, 10))
         out["ic_controlled"] = kernels.spearman(residual[0], residual[1])
     return out
 
@@ -183,16 +210,14 @@ def study(markets, job, progress) -> dict:
     if costs["swap_long"] or costs["swap_short"]:
         nights = rollover_nights(market.base["time"], DAY_TZ, DAY_HOUR, int(costs["swap_triple_day"]))
     folds = market.folds(spec["folds"])
-    train, test, days, offsets = {}, {}, [], {}
-    total = 0
+    train, test, offsets, domains = {}, {}, {}, {}
     for number, fold in enumerate(folds):
         progress(number, len(folds))
         train[fold["fold"]] = rows_of(market, item, fold, fold["train_start"], fold["train_end"], horizons, nights)
         test[fold["fold"]] = rows_of(market, item, fold, fold["test_start"], fold["test_end"], horizons, nights)
         window = np.unique(market.day[fold["test_start"]:fold["test_end"]])
-        offsets[fold["fold"]] = (total, window)
-        days.append(len(window))
-        total += len(window)
+        offsets[fold["fold"]] = window
+        domains[fold["fold"]] = day_domains(market.day, market.segment, fold["test_start"], fold["test_end"])
     every = [r for f in folds for r in test[f["fold"]]]
     ic, evidence = {}, []
     for feature in features_wanted:
@@ -200,19 +225,23 @@ def study(markets, job, progress) -> dict:
         for horizon in horizons:
             cells = [dict(fold_ic(train[f["fold"]], test[f["fold"]], feature, horizon), fold=f["fold"]) for f in folds]
             scored = [c["ic"] for c in cells if c["ic"] is not None]
-            x, y, day = [], [], []
+            x, y, draws = [], [], []
             for f in folds:
-                start, window = offsets[f["fold"]]
-                for row in usable(test[f["fold"]], feature, horizon):
-                    x.append(row[feature])
-                    y.append(row["labels"][horizon]["net_bp"])
-                    day.append(start + int(np.searchsorted(window, row["day"])))
-            draws = kernels.block_ic(x, y, day, days, params["block_days"], params["replicates"], params["seed"])
-            draws = draws[np.isfinite(draws)]
-            interval = [float(v) for v in np.percentile(draws, [2.5, 97.5])] if len(draws) and scored else None
+                mine = usable(test[f["fold"]], feature, horizon)
+                xs = [r[feature] for r in mine]
+                ys = [r["labels"][horizon]["net_bp"] for r in mine]
+                day = [int(np.searchsorted(offsets[f["fold"]], r["day"])) for r in mine]
+                x, y = x + xs, y + ys
+                draws.append(kernels.block_ic(xs, ys, day, domains[f["fold"]], params["block_days"],
+                                              params["replicates"], params["seed"] + f["fold"]))
+            # the interval of the median of the fold ICs: the same statistic that is reported
+            stacked = np.array(draws)[[c["ic"] is not None for c in cells]]
+            medians = np.array([np.median(column[np.isfinite(column)]) for column in stacked.T
+                                if np.isfinite(column).any()]) if len(stacked) else np.array([])
+            interval = [float(v) for v in np.percentile(medians, [2.5, 97.5])] if len(medians) else None
             cell = {"folds": cells, "n": sum(c["n"] for c in cells), "missing": sum(c["missing"] for c in cells),
                     "median": float(np.median(scored)) if scored else None, "pooled": kernels.spearman(x, y),
-                    "pooled_ci": interval,
+                    "median_ci": interval,
                     "buckets": [dict(buckets(train[f["fold"]], test[f["fold"]], feature, horizon), fold=f["fold"])
                                 for f in folds]}
             ic[feature][str(horizon)] = cell
@@ -242,7 +271,7 @@ def study(markets, job, progress) -> dict:
             "symbol": item["symbol"], "ic": ic, "rows": shown, "dropped_by_reason": dropped,
             "not_estimable": {"h4_direction": "Filter H4 membuatnya konstan di setiap arah; arah hanya dipakai sebagai kontrol.",
                               "spread": "Data hanya punya harga bid; spread adalah asumsi tetap."},
-            "coverage": {"accepted": len(accepted), "swept": len(every), "test_days": int(total),
+            "coverage": {"accepted": len(accepted), "swept": len(every), "test_days": int(sum(len(w) for w in offsets.values())),
                          "latency_sensitive": sum(r["latency_sensitive"] for r in accepted),
                          "overlapping_labels": sum(b["i0"] - a["i0"] <= max(horizons)
                                                    for a, b in zip(accepted, accepted[1:]))},

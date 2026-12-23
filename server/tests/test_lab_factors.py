@@ -103,3 +103,32 @@ def test_studies_need_a_frozen_protocol_and_obey_a_newer_seal(client):
     ok(client.post("/api/lab/protocols/%s/freeze" % narrow["id"]))
     assert client.get("/api/lab/studies/%s" % out["study"]["id"]).status_code == 403
     assert client.post("/api/lab/factors", json={"protocol_id": wide["id"], "idempotency_key": "z2"}).status_code == 403
+
+
+def test_atr_is_missing_when_its_warmup_crosses_a_gap():
+    market = runner.Market(hand_base())
+    opp = next(o for o in market.detect(RULE, 0, len(market)) if o["status"] == "accepted")
+    assert factors.atr(market, opp["h1_index"]) is not None
+    market.segment[int(np.searchsorted(market.m15["time"], market.h1["time"][opp["h1_index"] - 21])) + 4:] += 1
+    assert factors.atr(market, opp["h1_index"]) is None
+
+
+def test_bootstrap_domains_break_at_gap_days_and_fold_edges():
+    day = np.repeat(np.arange(6), 4)
+    segment = np.zeros(24, dtype=int)
+    segment[13:] += 1  # a gap inside day 3
+    assert factors.day_domains(day, segment, 0, 24) == [3, 3]
+    assert factors.day_domains(day, np.zeros(24, dtype=int), 8, 24) == [4]
+
+
+def test_controls_work_on_train_ranks_so_outliers_cannot_steer_them():
+    values = [1.0, 2.0, 3.0, 4.0]
+    assert factors.train_rank(values, [0.0, 1.0, 2.5, 4.0, 1e9]).tolist() == [0.0, 0.125, 0.5, 0.875, 1.0]
+
+
+def test_the_evidence_interval_belongs_to_the_median_it_is_printed_with(client):
+    _, protocol = frozen(client, synthetic(days=80))
+    out = run(client, protocol)
+    cell = out["result"]["ic"]["sweep_depth"]["8"]
+    row = next(e for e in out["evidence"] if e["name"] == "ic.sweep_depth.8")
+    assert row["value"] == cell["median"] and row["ci"] == cell["median_ci"]
