@@ -4,6 +4,7 @@ Satu jalur untuk menguji **tambahan nilai satu aturan**: sweep H1 searah H4, dim
 menunggu close M15 melewati pivot (perlakuan B). Hasil yang sah termasuk "belum cukup bukti".
 Sumber: [brief.md](brief.md) · keputusan: [keputusan.md](keputusan.md) · rencana: [plan.md](plan.md) ·
 angka: [benchmark.md](benchmark.md).
+Q6–Q10 (diagnosis, ketahanan, portofolio, antrean, asisten): [q6-q10.md](q6-q10.md).
 
 ## Pakai
 
@@ -99,7 +100,7 @@ cd server && ../.venv/bin/python bench_lab.py bench     # dan: coverage
 
 ## Batasan
 
-- Belum ada evaluasi final berpasangan, AI, Q6+, atau order live.
+- Belum ada evaluasi final berpasangan atau order live.
 - Holdout dijaga di aplikasi dan proses anak, bukan terhadap orang atau skrip yang membaca berkas di `DATA_DIR`.
 - Segel dicocokkan lewat nama simbol; dataset yang sama dengan nama tak berkerabat (mis. `TEST1`) tidak dikenali.
 - Run yang dibuat **sebelum** freeze tetap tersimpan; Lab menandai holdout itu "sudah pernah terlihat".

@@ -9,7 +9,7 @@ import numpy as np
 import pandas as pd
 import pytest
 
-from app.lab import data, runner, service
+from app.lab import child, data, runner, service
 
 from helpers import csv, ms, upload
 
@@ -104,14 +104,14 @@ def test_the_holdout_never_reaches_a_result(client, dirs):
 
 def test_the_reader_is_only_ever_given_the_partition(client, monkeypatch):
     seen = []
-    real = service.subprocess.Popen
+    real = child.subprocess.Popen
 
     def spy(args, **kwargs):
         with open(args[-2]) as handle:
             seen.append(json.load(handle))
         return real(args, **kwargs)
 
-    monkeypatch.setattr(service.subprocess, "Popen", spy)
+    monkeypatch.setattr(child.subprocess, "Popen", spy)
     dataset, protocol = frozen(client)
     attempt(client, protocol)
     assert seen[0]["partition"].endswith("lab/partitions/%s.parquet" % protocol["id"])
@@ -195,9 +195,9 @@ def test_cancel_leaves_a_cancelled_attempt_and_the_next_run_is_clean(client, mon
     def slow(args, **kwargs):  # the child hangs, so the cancel always finds it running
         return subprocess.__dict__["_real"]([args[0], "-c", "import time; time.sleep(30)"], **kwargs)
 
-    real = service.subprocess.Popen
+    real = child.subprocess.Popen
     monkeypatch.setitem(subprocess.__dict__, "_real", real)
-    monkeypatch.setattr(service.subprocess, "Popen", slow)
+    monkeypatch.setattr(child.subprocess, "Popen", slow)
     response = client.post("/api/jobs", json={"kind": "lab", "request": {"protocol_id": protocol["id"], "idempotency_key": "j1"}})
     assert response.status_code == 202, response.text
     job = response.json()
@@ -214,7 +214,7 @@ def test_cancel_leaves_a_cancelled_attempt_and_the_next_run_is_clean(client, mon
     assert status == "cancelled"
     attempts = ok(client.get("/api/lab/protocols"))[0]["attempts"]
     assert [a["status"] for a in attempts] == ["cancelled"]
-    monkeypatch.setattr(service.subprocess, "Popen", real)
+    monkeypatch.setattr(child.subprocess, "Popen", real)
     assert attempt(client, protocol, "next")["attempt"]["status"] == "succeeded"
 
 
@@ -275,7 +275,7 @@ def test_a_partition_that_runs_into_a_newer_seal_is_never_opened(client, monkeyp
     dataset, wide = frozen(client)
     narrow = ok(client.post("/api/lab/protocols", json=draft(dataset["id"], holdout_fraction=0.5)))
     ok(client.post("/api/lab/protocols/%s/freeze" % narrow["id"]))
-    monkeypatch.setattr(service.subprocess, "Popen", lambda *a, **k: pytest.fail("child must not start"))
+    monkeypatch.setattr(child.subprocess, "Popen", lambda *a, **k: pytest.fail("child must not start"))
     refused = client.post("/api/lab/protocols/%s/attempts" % wide["id"], json={"idempotency_key": "x"})
     assert refused.status_code == 403
     listed = {p["id"]: p for p in ok(client.get("/api/lab/protocols"))}
@@ -302,10 +302,10 @@ def test_a_fresh_draft_on_the_same_symbol_still_counts_in_holm(client):
 
 def test_a_crashed_child_leaves_a_failed_attempt_and_the_next_run_is_clean(client, monkeypatch):
     _, protocol = frozen(client)
-    real = service.subprocess.Popen
-    monkeypatch.setattr(service.subprocess, "Popen", lambda args, **kw: real([args[0], "-c", "raise SystemExit(3)"], **kw))
+    real = child.subprocess.Popen
+    monkeypatch.setattr(child.subprocess, "Popen", lambda args, **kw: real([args[0], "-c", "raise SystemExit(3)"], **kw))
     refused = client.post("/api/lab/protocols/%s/attempts" % protocol["id"], json={"idempotency_key": "boom"})
     assert refused.status_code == 400 and "kode 3" in refused.text
-    monkeypatch.setattr(service.subprocess, "Popen", real)
+    monkeypatch.setattr(child.subprocess, "Popen", real)
     assert attempt(client, protocol, "after")["attempt"]["status"] == "succeeded"
     assert [a["status"] for a in ok(client.get("/api/lab/protocols"))[0]["attempts"]] == ["failed", "succeeded"]

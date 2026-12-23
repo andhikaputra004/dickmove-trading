@@ -11,6 +11,8 @@ pub mod entry_exit;
 pub mod importer;
 pub mod instruments;
 pub mod lab;
+pub mod lab_account;
+pub mod lab_research;
 pub mod market;
 pub mod metrics;
 pub mod parquet_io;

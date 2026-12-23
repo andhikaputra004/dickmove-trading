@@ -2,13 +2,7 @@
 
 Every read of results goes through the period seals again, so a seal that appeared after a run still closes it."""
 import importlib.util
-import json
 import platform
-import queue
-import subprocess
-import sys
-import tempfile
-import threading
 import time
 from pathlib import Path
 
@@ -24,22 +18,27 @@ from ..instruments import contract_size
 from ..snapshot import file_sha256
 from ..storage import canonical_symbol
 from . import data, detector, spec, stats
+from .child import TIMEOUT_SECONDS, spawn
 from .ledger import Ledger
 from .runner import Market
 
 SERVER_DIR = Path(__file__).resolve().parents[2]
-TIMEOUT_SECONDS = 3600
 
 
 class Conflict(Exception):
     pass
 
 
+# the lab files that decide what an attempt computes; research modules (Q6-Q10) are deliberately not among them,
+# so that adding one does not block every frozen protocol
+RESULT_FILES = ("data.py", "detector.py", "runner.py", "spec.py", "stats.py")
+
+
 def code_sha256() -> str:
     """One hash over the code that decides a result."""
     app = SERVER_DIR / "app"
-    files = sorted((app / "lab").glob("*.py")) + [app / n for n in ("backtest.py", "aggregate.py", "capture.py",
-                                                                    "instruments.py", "validation.py", "worker.py")]
+    files = [app / "lab" / n for n in RESULT_FILES] + [app / n for n in (
+        "backtest.py", "aggregate.py", "capture.py", "instruments.py", "validation.py", "worker.py")]
     return spec.digest([ENGINE_VERSION, detector.VERSION] + [file_sha256(f) for f in files])
 
 
@@ -187,7 +186,7 @@ class Lab:
             return "Dependensi atau mesin Rust berubah sejak dibekukan."
         return None
 
-    def run(self, protocol_id: str, idempotency_key: str, ctl) -> dict:
+    def run(self, protocol_id: str, idempotency_key: str, ctl, origin: str = "manual") -> dict:
         protocol = self.ledger.protocol(protocol_id)
         if protocol["status"] == "draft":
             raise Conflict("Bekukan protokol sebelum menjalankan.")
@@ -205,7 +204,7 @@ class Lab:
         status = "failed"
         try:
             attempt, new = self.ledger.start_attempt(protocol_id, key, idempotency_key, {
-                "origin": "manual", "snapshot": kept, "effective_range": None, "digest": frozen["digest"]})
+                "origin": origin, "snapshot": kept, "effective_range": None, "digest": frozen["digest"]})
             if not new:  # the same request arrived twice at once: the other one owns the attempt
                 status = before
                 return self.view(attempt["id"])
@@ -239,51 +238,7 @@ class Lab:
                "partition_sha256": frozen["snapshot"]["partition_sha256"], "symbol": frozen["plan"]["symbol"],
                "holdout_start": frozen["plan"]["holdout_start"], "tick": frozen["plan"]["tick"],
                "spec": protocol["draft"]}
-        with tempfile.TemporaryDirectory() as folder:
-            job_file, out_file = Path(folder, "job.json"), Path(folder, "out.json")
-            job_file.write_text(json.dumps(job))
-            with open(Path(folder, "err.txt"), "w+b") as errors:
-                child = subprocess.Popen([sys.executable, "-m", "app.lab.runner", str(job_file), str(out_file)],
-                                         cwd=str(SERVER_DIR), stdout=subprocess.PIPE, stderr=errors)
-                deadline, lines = time.monotonic() + TIMEOUT_SECONDS, queue.Queue()
-
-                def read():
-                    for line in child.stdout:
-                        lines.put(line)
-                    lines.put(None)
-
-                reader = threading.Thread(target=read, daemon=True)
-                reader.start()
-                try:
-                    while True:
-                        if ctl.event.is_set():
-                            raise Cancelled()
-                        if time.monotonic() > deadline:
-                            raise BadRequest("Percobaan melebihi batas waktu.")
-                        try:
-                            line = lines.get(timeout=0.1)
-                        except queue.Empty:
-                            continue
-                        if line is None:
-                            break
-                        word = line.split()
-                        if len(word) == 3 and word[0] == b"PROGRESS":
-                            ctl.progress(int(word[1]), int(word[2]), "Menjalankan fold")
-                    child.wait(timeout=30)
-                finally:
-                    if child.poll() is None:
-                        child.kill()
-                        child.wait()
-                    reader.join(timeout=5)
-                    child.stdout.close()
-                errors.seek(0)
-                tail = errors.read().decode(errors="replace")[-1000:]
-            if child.returncode != 0 or not out_file.exists():
-                raise BadRequest("Proses percobaan berhenti (kode %s). %s" % (child.returncode, tail))
-            output = json.loads(out_file.read_text())
-        if "error" in output:
-            raise BadRequest("Percobaan gagal: %s" % output["error"].strip().splitlines()[-1])
-        return output["result"]
+        return spawn("app.lab.runner", job, ctl, "Menjalankan fold")
 
     # ---- reading
 

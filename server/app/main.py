@@ -292,7 +292,7 @@ class LockRequest(BaseModel):
 
 class JobRequest(BaseModel):
     kind: Literal["backtest", "walk-forward", "sweep", "cost-sensitivity", "multi-timeframe", "entry-variants", "experiment",
-                  "selection", "lab"]
+                  "selection", "lab", "lab-plan", "lab-study"]
     request: dict
 
     @model_validator(mode="after")
@@ -300,7 +300,9 @@ class JobRequest(BaseModel):
         models = {"backtest": BacktestRequest, "walk-forward": WalkForwardRequest, "sweep": SweepRequest,
                   "cost-sensitivity": CostSensitivityRequest, "multi-timeframe": MultiTimeframeRequest,
                   "entry-variants": EntryVariantsRequest, "experiment": ExperimentRequest,
-                  "selection": StudyRunRequest, "lab": lab_api.RunRequest}
+                  "selection": StudyRunRequest, "lab": lab_api.RunRequest,
+                  "lab-plan": lab_api.PlanRunRequest,
+                  "lab-study": lab_api.StudyJobRequest}
         models[self.kind].model_validate(self.request)  # a malformed body is refused at once, not as a failed job
         return self
 
@@ -1316,11 +1318,13 @@ def create_app(data_dir, strategies_dir, indicators_dir, script_timeout: float =
     runners.update({"backtest": do_backtest, "walk-forward": do_walk_forward, "sweep": do_sweep,
                     "cost-sensitivity": do_cost_sensitivity, "multi-timeframe": do_multi_timeframe,
                     "entry-variants": do_entry_variants, "experiment": do_experiment,
-                    "selection": do_selection_run, "lab": lab_api.register(app, store, guard)})
+                    "selection": do_selection_run, **lab_api.register(app, store, guard)})
     job_models = {"backtest": BacktestRequest, "walk-forward": WalkForwardRequest, "sweep": SweepRequest,
                   "cost-sensitivity": CostSensitivityRequest, "multi-timeframe": MultiTimeframeRequest,
                   "entry-variants": EntryVariantsRequest, "experiment": ExperimentRequest,
-                  "selection": StudyRunRequest, "lab": lab_api.RunRequest}
+                  "selection": StudyRunRequest, "lab": lab_api.RunRequest,
+                  "lab-plan": lab_api.PlanRunRequest,
+                  "lab-study": lab_api.StudyJobRequest}
 
     @app.post("/api/jobs", status_code=202)
     def create_job(request: JobRequest):

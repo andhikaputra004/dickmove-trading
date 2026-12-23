@@ -3,15 +3,19 @@ import csv
 import io
 import json
 import os
-from typing import Optional
+from typing import List, Literal, Optional
 
-from fastapi import HTTPException
+from fastapi import Header, HTTPException
 from fastapi.responses import Response
-from pydantic import BaseModel, Field, ValidationError
+from pydantic import BaseModel, ConfigDict, Field, ValidationError, field_validator, model_validator
 
 from ..control import NO_CONTROL
 from ..storage import NotFound
+from . import factors
+from .assistant import Assistant
+from .loop import Plans
 from .service import Conflict, Lab
+from .studies import Studies
 
 ENV = "DICKMOVE_LAB"
 EVENT_COLUMNS = ("fold", "arm", "setup_id", "seq", "type", "observed_at", "available_at", "decision_at", "htf_end",
@@ -33,6 +37,110 @@ class AttemptRequest(BaseModel):
     idempotency_key: str = Field(min_length=1, max_length=80)
 
 
+class FactorRequest(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    protocol_id: str
+    idempotency_key: str = Field(min_length=1, max_length=80)
+    features: List[Literal["sweep_depth", "atr_relative"]] = Field(list(factors.FEATURES), min_length=1)
+    horizons: List[int] = Field(list(factors.HORIZONS), min_length=1, max_length=6)
+    axis: Literal["time_series", "cross_section"] = "time_series"
+    block_days: int = Field(5, ge=1, le=60)
+    replicates: int = Field(2000, ge=200, le=20_000)
+    seed: int = Field(1729, ge=0, le=2 ** 32 - 1)
+
+    @field_validator("horizons")
+    @classmethod
+    def sensible(cls, value):
+        if any(not 1 <= h <= 96 for h in value) or len(set(value)) != len(value):
+            raise ValueError("Horizon harus unik, 1..96 bar M15.")
+        return sorted(value)
+
+
+class Budget(BaseModel):
+    model_config = ConfigDict(extra="forbid", allow_inf_nan=False)
+    jobs: int = Field(500, ge=1, le=10_000)
+    cpu_seconds: float = Field(7200.0, gt=0, le=86_400)
+    elapsed_seconds: float = Field(3600.0, gt=0, le=86_400)
+
+
+class PlanRequest(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    protocol_ids: List[str] = Field(min_length=1, max_length=50)
+    budget: Budget = Budget()
+
+
+class PlanSubmit(PlanRequest):
+    approval_digest: str = Field(min_length=64, max_length=64)
+
+
+class PlanRunRequest(BaseModel):
+    plan_id: str
+
+
+class DraftRequest(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    parent_id: str
+    intent: Literal["shorter_wait", "longer_wait"]
+    evidence_ids: List[str] = Field([], max_length=10)
+    engine: Literal["rules", "local-model"] = "rules"
+
+
+class StudyJobRequest(BaseModel):
+    """A study as a background job: progress and cancel. `body` is that study's own request."""
+    model_config = ConfigDict(extra="forbid")
+    study: Literal["factors", "robustness", "portfolios"]
+    body: dict
+
+    @model_validator(mode="after")
+    def valid_body(self):
+        STUDY_MODELS[self.study].model_validate(self.body)
+        return self
+
+
+class RobustnessRequest(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    attempt_id: str
+    idempotency_key: str = Field(min_length=1, max_length=80)
+    lengths: List[int] = Field([], max_length=4)
+    replicates: int = Field(10_000, ge=200, le=50_000)
+    seed: int = Field(1729, ge=0, le=2 ** 32 - 2)
+
+    @field_validator("lengths")
+    @classmethod
+    def sensible(cls, value):
+        if any(not 1 <= n <= 60 for n in value):
+            raise ValueError("Panjang blok 1..60 sesi.")
+        return value
+
+
+class PortfolioRequest(BaseModel):
+    model_config = ConfigDict(extra="forbid", allow_inf_nan=False)
+    protocol_ids: List[str] = Field(min_length=2, max_length=4)
+    idempotency_key: str = Field(min_length=1, max_length=80)
+    capital: float = Field(10_000.0, gt=0)
+    stop_out_level: float = Field(0.5, ge=0)
+    sizing: Literal["fixed", "risk"] = "fixed"
+    risk_percent: float = Field(1.0, gt=0, le=20)
+    allocation: Literal["equal", "min_variance"] = "equal"
+    kappa: float = Field(0.0, ge=0)
+    cap: float = Field(1.0, gt=0, le=1)
+    replicates: int = Field(10_000, ge=200, le=50_000)
+    seed: int = Field(1729, ge=0, le=2 ** 32 - 1)
+
+    @model_validator(mode="after")
+    def consistent(self):
+        if len(set(self.protocol_ids)) != len(self.protocol_ids):
+            raise ValueError("Protokol ganda.")
+        if self.allocation == "min_variance" and self.sizing != "risk":
+            raise ValueError("Alokasi min_variance butuh sizing risk; bobot tidak berpengaruh pada lot tetap.")
+        if self.cap * len(self.protocol_ids) < 1:
+            raise ValueError("Cap bobot terlalu kecil untuk jumlah aset.")
+        return self
+
+
+STUDY_MODELS = {"factors": FactorRequest, "robustness": RobustnessRequest, "portfolios": PortfolioRequest}
+
+
 def _table(rows, columns) -> str:
     out = io.StringIO()
     writer = csv.DictWriter(out, columns, extrasaction="ignore")
@@ -42,7 +150,7 @@ def _table(rows, columns) -> str:
 
 
 def register(app, store, guard):
-    """Add the routes; returns the runner of the "lab" background job."""
+    """Add the routes; returns the runners of the background jobs."""
     lab = Lab(store, guard)
 
     def call(function, *args, **kwargs):
@@ -113,5 +221,94 @@ def register(app, store, guard):
     def daily_csv(attempt_id: str):
         return download(_table(call(lab.daily, attempt_id), DAILY_COLUMNS), "text/csv", "daily-%s.csv" % attempt_id)
 
-    # a job keeps its result in memory and serves it without asking the seals, so it only names the attempt
-    return lambda request, ctl: {"attempt_id": call(lab.run, request.protocol_id, request.idempotency_key, ctl)["attempt"]["id"]}
+    studies = Studies(lab)
+
+    @app.get("/api/lab/studies")
+    def study_list():
+        return call(studies.list)
+
+    @app.get("/api/lab/studies/{study_id}")
+    def study_view(study_id: str):
+        return call(studies.view, study_id)
+
+    def factors_run(request: FactorRequest, ctl):
+        params = request.model_dump(exclude={"protocol_id", "idempotency_key"})
+        return call(studies.run, "factors", [request.protocol_id], params, request.idempotency_key, ctl)
+
+    @app.post("/api/lab/factors")
+    def factor_study(request: FactorRequest):
+        return factors_run(request, NO_CONTROL)
+
+    def robustness_run(request: RobustnessRequest, ctl):
+        params = request.model_dump(exclude={"attempt_id", "idempotency_key"})
+        return call(studies.robustness, request.attempt_id, params, request.idempotency_key, ctl)
+
+    @app.post("/api/lab/robustness")
+    def robustness_study(request: RobustnessRequest):
+        return robustness_run(request, NO_CONTROL)
+
+    def portfolios_run(request: PortfolioRequest, ctl):
+        params = request.model_dump(exclude={"protocol_ids", "idempotency_key"})
+        return call(studies.portfolio, request.protocol_ids, params, request.idempotency_key, ctl)
+
+    @app.post("/api/lab/portfolios")
+    def portfolio_study(request: PortfolioRequest):
+        return portfolios_run(request, NO_CONTROL)
+
+    runs = {"factors": factors_run, "robustness": robustness_run, "portfolios": portfolios_run}
+
+    assistant = Assistant(lab)
+
+    @app.get("/api/lab/evidence")
+    def evidence_catalog(protocol_id: str):
+        return call(assistant.catalog, protocol_id)
+
+    @app.post("/api/lab/drafts")
+    def assist(request: DraftRequest):
+        return call(assistant.draft, request.parent_id, request.intent, request.evidence_ids, request.engine)
+
+    @app.get("/api/lab/drafts")
+    def assist_log():
+        return call(assistant.log)
+
+    @app.post("/api/lab/drafts/{draft_id}/save")
+    def assist_save(draft_id: str):
+        return call(assistant.save, draft_id)
+
+    plans = Plans(lab)
+    app.state.plans = plans
+
+    @app.post("/api/lab/plans/preview")
+    def plan_preview(request: PlanRequest):
+        return call(plans.preview, request.protocol_ids, request.budget.model_dump())
+
+    @app.post("/api/lab/plans")
+    def plan_submit(request: PlanSubmit, idempotency_key: str = Header(min_length=1, max_length=80)):
+        return call(plans.submit, request.protocol_ids, request.budget.model_dump(), request.approval_digest,
+                    idempotency_key)
+
+    @app.get("/api/lab/plans")
+    def plan_list():
+        return call(plans.list)
+
+    @app.get("/api/lab/plans/{plan_id}")
+    def plan_view(plan_id: str):
+        return call(plans.view, plan_id)
+
+    @app.post("/api/lab/plans/{plan_id}/run")
+    def plan_run(plan_id: str):
+        return call(plans.run, plan_id, NO_CONTROL)
+
+    @app.post("/api/lab/plans/{plan_id}/cancel")
+    def plan_cancel(plan_id: str):
+        return call(plans.cancel, plan_id)
+
+    # a job keeps its result in memory and serves it without asking the seals, so it only names what it made
+    return {
+        "lab": lambda request, ctl: {"attempt_id": call(lab.run, request.protocol_id, request.idempotency_key,
+                                                        ctl)["attempt"]["id"]},
+        # only the id: the numbers are read again through the seals
+        "lab-study": lambda request, ctl: {"study_id": runs[request.study](
+            STUDY_MODELS[request.study].model_validate(request.body), ctl)["study"]["id"]},
+        "lab-plan": lambda request, ctl: {"plan_id": call(plans.run, request.plan_id, ctl)["id"]},
+    }

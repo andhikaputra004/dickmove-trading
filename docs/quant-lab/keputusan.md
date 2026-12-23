@@ -27,3 +27,39 @@ jadi tiap baris di bawah dipilih oleh worker dan langsung berlaku. Base: `origin
 - **Apakah BOS "penyebab"?** Tidak. Yang diukur ialah kebijakan lengkap "tunggu BOS" termasuk peluang terlewat.
 - **Apa yang membatalkan hasil?** Hash partisi/dataset/kode berubah, hari tidak berpasangan, atau sampel di bawah gerbang.
 - **Kapan boleh disebut lolos?** Tidak pernah "lolos final". Paling jauh "lanjut ke tinjauan manusia" pada data pengembangan.
+
+## Q6–Q10
+
+Sumber: [brief-q6-q10.md](brief-q6-q10.md). Semua disetujui di muka; base `origin/main` `da78ecd`.
+
+| # | Pertanyaan | Rekomendasi terpilih | Alasan |
+|---|---|---|---|
+| D16 | Apa yang masuk hash mesin percobaan? | Hanya berkas penentu hasil (`detector`, `runner`, `stats`, `data`, `spec` + mesin), bukan seluruh `lab/*.py` | Menambah modul riset tidak boleh membatalkan protokol beku. Protokol yang dibekukan sebelum merge ini harus diduplikasi satu kali (diblokir dengan pesan, tidak diam-diam) |
+| D17 | Data yang dibaca studi Q6/Q7/Q10 | Hanya partisi pengembangan milik protokol beku, diperiksa hash-nya di proses anak | Satu pintu isolasi; tidak ada jalur baru ke dataset |
+| D18 | Apakah IC Q6 jadi syarat promosi? | Tidak. Diagnosis sekunder: CI saja, tanpa p | Tidak menambah keluarga uji; estimand primer tetap Q7 |
+| D19 | Cross section Q6 | Dinonaktifkan dengan alasan sampai ada 10 simbol | Sesuai brief |
+| D20 | Model rezim | Ambang volatilitas 20 sesi, kuantil 75% train. Markov laten ditunda | Sesuai brief; badge hanya `filtered` |
+| D21 | Rekening bersama Q10 | Simulator kejadian M1 sendiri (acuan Python + Rust) yang harus sama persis dengan broker lama pada satu simbol | Menjumlah broker independen menggandakan kapasitas |
+| D22 | Konversi kurs Q10 | Kuotasi = mata uang akun, kurs tetap, atau kebalikan harga sendiri. Triangulasi ditolak | Tidak ada histori kurs teruji; gagal tertutup |
+| D23 | Optimizer | Min-variance Ledoit–Wolf (target skalar), grid simpleks, κ pra-daftar, bobot beku per fold; fallback 1/N ditandai | Deterministik, tanpa dependensi baru |
+| D24 | Antrean Q9 | Daftar tetap protokol beku, manifest disetujui lewat digest, satu lokal, retry infrastruktur 1x | Pencarian adaptif ditunda sesuai brief |
+| D25 | Asisten Q8 | Default `rules` deterministik. Model lokal opsional hanya lewat loopback (`DICKMOVE_LAB_MODEL_URL`); penyedia luar tidak ada | Keluaran model lewat validator yang sama; server merender angka |
+| D26 | Kepemilikan / ACL | Aplikasi satu pengguna: batas izin = keluarga protokol | Tidak ada akun untuk diisolasi |
+| D27 | Rute API | Tetap di bawah `/api/lab/` (bukan `/lab/v1/`) | Konsisten dengan Q1–Q5 |
+
+### Kartu grill Q6–Q10
+
+- **Apa yang boleh disimpulkan dari IC?** Urutan, bukan sebab, dan bukan alasan promosi.
+- **Kalau resampling terlihat meyakinkan, apakah risikonya sudah tertutup?** Tidak. Hari yang diacak ulang tidak membuat krisis baru, dan penutupan harian bisa melewatkan stop-out intraday.
+- **Kapan hasil portofolio tidak sah?** Kurs kosong, gap tak terjadwal saat posisi terbuka, atau panel train terlalu pendek untuk optimizer (dipakai 1/N, ditandai).
+- **Bisakah antrean atau asisten membuka holdout?** Tidak. Keduanya hanya memanggil jalur yang sudah dijaga segel, dan tidak punya aksi final.
+
+
+### Penyesuaian saat implementasi Q6–Q10
+
+| Terkait | Yang dibangun | Alasan |
+|---|---|---|
+| D21 | Satu order pada rekening kosong: ditolak utuh bila margin > saldo (aturan broker lama). Beberapa order: diperkecil pro rata dengan komisi dicadangkan | Paritas satu simbol menuntut aturan lama |
+| D23 | κ dipra-daftar oleh pengguna, bukan ditala di inner train; bobot train dihitung per lengan; rebalance per fold | Lebih sedikit derajat bebas; rebalance mingguan ditunda |
+| D24 | Konkurensi 1 (contoh brief: 2). Manifest menerima `protocol_ids`; digest tiap protokol dipatok di dalam manifest | Satu proses anak memudahkan pembukuan budget dan batal |
+| D25 | Niat terbatas `shorter_wait`/`longer_wait` (`wait_bars` 1–8) | Satu parameter, dapat diperiksa penuh |
