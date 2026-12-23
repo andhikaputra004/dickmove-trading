@@ -3,15 +3,17 @@ import csv
 import io
 import json
 import os
-from typing import Optional
+from typing import List, Literal, Optional
 
 from fastapi import HTTPException
 from fastapi.responses import Response
-from pydantic import BaseModel, Field, ValidationError
+from pydantic import BaseModel, ConfigDict, Field, ValidationError, field_validator
 
 from ..control import NO_CONTROL
 from ..storage import NotFound
+from . import factors
 from .service import Conflict, Lab
+from .studies import Studies
 
 ENV = "DICKMOVE_LAB"
 EVENT_COLUMNS = ("fold", "arm", "setup_id", "seq", "type", "observed_at", "available_at", "decision_at", "htf_end",
@@ -31,6 +33,25 @@ class RunRequest(BaseModel):
 
 class AttemptRequest(BaseModel):
     idempotency_key: str = Field(min_length=1, max_length=80)
+
+
+class FactorRequest(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    protocol_id: str
+    idempotency_key: str = Field(min_length=1, max_length=80)
+    features: List[Literal["sweep_depth", "atr_relative"]] = Field(list(factors.FEATURES), min_length=1)
+    horizons: List[int] = Field(list(factors.HORIZONS), min_length=1, max_length=6)
+    axis: Literal["time_series", "cross_section"] = "time_series"
+    block_days: int = Field(5, ge=1, le=60)
+    replicates: int = Field(2000, ge=200, le=20_000)
+    seed: int = Field(1729, ge=0, le=2 ** 32 - 1)
+
+    @field_validator("horizons")
+    @classmethod
+    def sensible(cls, value):
+        if any(not 1 <= h <= 96 for h in value) or len(set(value)) != len(value):
+            raise ValueError("Horizon harus unik, 1..96 bar M15.")
+        return sorted(value)
 
 
 def _table(rows, columns) -> str:
@@ -112,6 +133,21 @@ def register(app, store, guard):
     @app.get("/api/lab/attempts/{attempt_id}/daily.csv")
     def daily_csv(attempt_id: str):
         return download(_table(call(lab.daily, attempt_id), DAILY_COLUMNS), "text/csv", "daily-%s.csv" % attempt_id)
+
+    studies = Studies(lab)
+
+    @app.get("/api/lab/studies")
+    def study_list():
+        return call(studies.list)
+
+    @app.get("/api/lab/studies/{study_id}")
+    def study_view(study_id: str):
+        return call(studies.view, study_id)
+
+    @app.post("/api/lab/factors")
+    def factor_study(request: FactorRequest):
+        params = request.model_dump(exclude={"protocol_id", "idempotency_key"})
+        return call(studies.run, "factors", [request.protocol_id], params, request.idempotency_key, NO_CONTROL)
 
     # a job keeps its result in memory and serves it without asking the seals, so it only names the attempt
     return lambda request, ctl: {"attempt_id": call(lab.run, request.protocol_id, request.idempotency_key, ctl)["attempt"]["id"]}
