@@ -40,7 +40,9 @@ Q6–Q10 (diagnosis, ketahanan, portofolio, antrean, asisten): [q6-q10.md](q6-q1
 - CI dan p: t batch means yang di-studentisasi (batch 20 hari per fold; sensitivitas 10 dan 40). **Deskriptif**:
   belum lolos kalibrasi null ([kalibrasi.md](kalibrasi.md)). Domain degenerat: tanpa CI, `insufficient`.
 - Stationary bootstrap (Politis–Romano) tetap dipakai untuk lintasan drawdown di Q7.
-- p satu sisi untuk `H0: mean(d) ≤ δ`, dikoreksi Holm atas semua varian yang pernah dijalankan pada simbol itu.
+- p satu sisi untuk `H0: mean(d) ≤ δ`, dikoreksi Holm atas semua varian yang pernah dijalankan pada simbol itu. Satu
+  komputasi = satu pengujian (alias tidak menambah). Percobaan yang periodenya tersegel tetap dihitung, sebagai p = 1,
+  tanpa dibaca. Koreksi dihitung ulang tiap kali dibaca, juga untuk studi Q7 yang sudah tersimpan.
 - Gerbang: fill ≥ 30 per lengan per fold, hari ≥ 20 × L per fold, batas bawah CI > δ, p Holm ≤ 0,05, efek positif
   pada biaya 1,5×, drawdown dalam anggaran. Lolos semua = `descriptive`; "tinjauan manusia" (`review`) dimatikan
   sampai kalibrasi lolos.
@@ -69,6 +71,9 @@ Hasil lama yang dihitung dengan metode itu kini terbaca `insufficient`.
 `POST /{id}/attempts {idempotency_key}`, `GET /api/lab/attempts/{id}`, `/events?as_of_ms&fold&arm&reason`,
 `/manifest.json`, `/events.csv`, `/daily.csv`. Job latar: `POST /api/jobs {kind: "lab", ...}`.
 `DICKMOVE_LAB=0` mematikan seluruh route Lab.
+
+Rencana antrean: `complete` = semua item punya hasil; `promotable` = lengkap **dan** semua verdict `review` (mustahil
+selama belum terkalibrasi). Bukti, studi, dan verdict membawa `inference: "descriptive"`.
 
 ## Kode
 
@@ -99,7 +104,10 @@ cd server && ../.venv/bin/python bench_lab.py bench     # kalibrasi: calibrate_i
 - Segel dicocokkan lewat nama simbol; dataset yang sama dengan nama tak berkerabat (mis. `TEST1`) tidak dikenali.
 - Run yang dibuat **sebelum** freeze tetap tersimpan; Lab menandai holdout itu "sudah pernah terlihat".
 - Mesin backtest tunggal masih menganggap simbol tak dikenal tanpa `fx_rate` berkuotasi mata uang akun; hanya
-  portofolio yang menolaknya.
+  portofolio yang menolaknya. Helper umum `quote_to_account_rate` (`server/app/instruments.py`, cabang
+  `pair is None`) mengembalikan 1; jaminan Q10 tidak berlaku untuk modul lain yang memakainya.
+- Percobaan yang tersegel dihitung p = 1: koreksi Holm varian lain bisa lebih keras daripada yang sebenarnya.
+- FWER inferensi masih di atas 5% pada deret AR(1) 0,5; seluruh CI dan p hanya deskriptif.
 - Gerbang menilai rentang yang tercatat pada run/job, bukan isi berkas yang sudah diekspor sebelum freeze.
 - Holm atas eksplorasi adaptif tidak memperbaiki pemilihan; data baru tetap diperlukan.
 - Gap tak terjadwal = jeda > 75 menit selain akhir pekan; hari libur ikut memutus segmen.

@@ -162,30 +162,39 @@ def test_an_experiment_with_an_unverifiable_source_shows_no_numbers(client, dirs
 
 # ---- P1 (G/D): a family member is counted once
 
+# long enough that the resampled p is a real one (a degenerate series has p = 1, which no double count can move)
+MEASURABLE = dict(folds=dict(n_folds=1, train_ratio=.1), criteria=dict(block_days=2, min_fills=1, replicates=300))
+
+
+def real_p(study):
+    row = study["evidence"][0]
+    assert 0 < row["p_raw"] < 0.5
+    return row
+
 
 def test_a_single_protocol_is_not_counted_twice(client, dirs):
-    _, protocol = frozen(client, synthetic(days=80))
+    _, protocol = frozen(client, synthetic(days=560), **MEASURABLE)
     done = attempt(client, protocol)["attempt"]["id"]
     set_p(dirs, done, 0.9)  # a second copy of itself would now double every resampled p
     study = robustness(client, protocol, done)
     for cases in study["result"]["lengths"].values():
         for found in cases.values():
             assert found["p_adj"] == found["p"]
-    assert study["evidence"][0]["p_adj"] == study["evidence"][0]["p_raw"]
+    assert real_p(study)["p_adj"] == study["evidence"][0]["p_raw"]
     assert not any("pembanding" in w for w in study["result"]["warnings"])
 
 
 def test_two_aliases_are_one_test_on_every_path(client):
-    raw = synthetic(days=80)
-    _, first = frozen(client, raw)
-    _, alias = frozen(client, raw, "GOLD")
+    raw = synthetic(days=560)
+    _, first = frozen(client, raw, **MEASURABLE)
+    _, alias = frozen(client, raw, "GOLD", **MEASURABLE)
     plan = execute(client, approved(client, [first]))
     attempt(client, first, "manual-1")
     done = attempt(client, alias, "manual-2")
     assert done["evidence"]["comparisons"] == 1
     assert done["evidence"]["p_adj"] == done["evidence"]["primary"]["p"]
     study = robustness(client, alias, done["attempt"]["id"])
-    assert study["evidence"][0]["p_adj"] == study["evidence"][0]["p_raw"]
+    assert real_p(study)["p_adj"] == study["evidence"][0]["p_raw"]
     counts = ok(client.get("/api/lab/plans/%s" % plan["id"]))["counts"]
     assert counts["confirmatory_tests"] == 1 and counts["unique_hypotheses"] == 1
     both = execute(client, approved(client, [first, alias], key="plan-2"))
@@ -194,14 +203,14 @@ def test_two_aliases_are_one_test_on_every_path(client):
 
 def test_every_path_agrees_after_a_migration(client, monkeypatch):
     from app.lab import service
-    _, parent = frozen(client, synthetic(days=80))
+    _, parent = frozen(client, synthetic(days=560), **MEASURABLE)
     attempt(client, parent)
     monkeypatch.setattr(service, "code_sha256", lambda: "f" * 64)
     child = ok(client.post("/api/lab/protocols/%s/migrate" % parent["id"]))
     done = attempt(client, child)
     assert done["evidence"]["comparisons"] == 2  # a new engine is a new test (decision D32)
     study = robustness(client, child, done["attempt"]["id"])
-    found = study["evidence"][0]
+    found = real_p(study)
     other = ok(client.get("/api/lab/attempts/%s" % done["attempt"]["id"]))["evidence"]["primary"]["p"]
     assert found["p_adj"] == stats.holm([found["p_raw"], other])[0]
     plan = execute(client, approved(client, [child]))
