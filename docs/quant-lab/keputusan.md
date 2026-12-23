@@ -111,3 +111,17 @@ Disetujui di muka (tanpa grill); base `2e87d14`. Sumber: audit independen pascam
 | D52 | Kalibrasi | Praregistrasi v2 sebelum simulasi, satu kandidat L = 20, seed 31001 dan 31002; skenario tanpa CI dianggap gagal | Tidak menala sesudah melihat hasil |
 | D53 | `t_tail` jauh | \|t\| > 1e100: logaritma x = df/t² tanpa mengkuadratkan | Berlaku untuk semua df, tidak hanya Cauchy |
 | D54 | Peringatan 1/(R+1) Q7 | Dihapus, juga dari studi tersimpan saat dibaca | p Q7 analitik (batch t); R tidak menentukan resolusinya, dan jumlah pembanding tersimpan bisa usang |
+
+## Audit pra-merge `434cceb`
+
+Disetujui di muka (tanpa grill). Sumber: audit independen pra-merge 23 Desember 2026. Menggantikan D47.
+
+| # | Pertanyaan | Keputusan | Alasan |
+|---|---|---|---|
+| D55 | p bergantung pada apa? | Baris bukti p menyimpan `depends_on`: semua percobaan yang hasilnya dibaca koreksi Holm saat baris dibuat. Masuk hash id bukti | Segel sumber lain mengubah p tanpa menyentuh sumber draf |
+| D56 | Kapan p disensor? | Ada anggota `depends_on` yang tertutup atau tak bisa diperiksa, atau `depends_on` tidak ada. Diputuskan hanya dari keterbukaan, tanpa membandingkan angka. Yang hilang: klaim p, id-nya, `input_sha256`. Klaim lain tetap | Hasil perbandingan itu sendiri membocorkan urutan p |
+| D57 | Draf `local-model` dengan p tertutup | Ditahan seluruhnya | Model melihat p, jadi semua jawabannya bisa bergantung padanya |
+| D58 | Status catatan yang ditahan | `withheld` di riwayat, `assist_withheld` di jejak audit; tanpa `action`, `model`, `reviewer`, anak tersimpan. Simpan dijawab sama. Tabel audit internal utuh | Satu status netral di semua proyeksi baca |
+| D59 | Panggilan model gagal | Reservasi memuat permintaan dan id bukti; gagal dicatat `assist_failed` | Supaya segel bisa menahannya sama seperti abstain tanpa model |
+| D60 | Daftar studi | `sources` dan `error` dibuang bila partisi salah satu protokol tersegel atau tak terverifikasi | `daily_sha256` adalah hash deret tersegel |
+| D61 | Populasi estimasi | `population` (total, dipakai, dikecualikan, rerata semua hari, rerata hari dipakai, fallback) di percobaan, Q7, Q8, Q10, manifest, UI. `n` bukti = hari di balik estimasi | Hari yang dibuang bisa membalik tanda |

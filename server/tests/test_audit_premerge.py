@@ -315,3 +315,63 @@ def test_q10_study_and_its_evidence_carry_the_population(client):
     population = study["result"]["paired"]["population"]
     assert study["evidence"][0]["population"] == population
     assert study["evidence"][0]["n"] == (population["days_used"] or population["days_total"])
+
+
+# ---- found by the fresh review of this diff
+
+
+def studied(a_p):
+    """The study list may not keep a hash of a series that is sealed by now."""
+    def story(client, root, patch):
+        _, protocol = frozen(client, synthetic(days=80))
+        done = attempt(client, protocol)["attempt"]["id"]
+
+        def edit(result):
+            for row in result["daily"]:
+                if row["arm"] == "bos" and row["cost_case"] == "base":
+                    row["net_delta"] += a_p
+
+        plant(root, done, edit)
+        study = robustness(client, protocol, done)["study"]
+        before = ok(client.get("/api/lab/studies"))[0]["sources"]
+        end = seen(client, done)["end"]
+        seal(root, end - DAY, end)
+        assert client.get("/api/lab/studies/%s" % study["id"]).status_code == 403
+        return ok(client.get("/api/lab/studies")), before
+
+    return story
+
+
+def test_the_study_list_keeps_no_hash_of_a_sealed_series(tmp_path, monkeypatch):
+    one, hash_one = in_new_database(tmp_path, monkeypatch, "one", studied(1.0))
+    two, hash_two = in_new_database(tmp_path, monkeypatch, "two", studied(2.0))
+    assert hash_one["daily_sha256"] != hash_two["daily_sha256"]  # open: it says which series was read
+    assert one == two and "sources" not in one[0] and one[0]["sealed"] is True
+
+
+def failing_model(quality):
+    """Weak evidence never reaches the model and is stored as an abstention; good evidence reaches it, and it fails."""
+    def story(client, root, patch):
+        patch.delenv(assistant.URL_ENV, raising=False)
+        _, protocol = frozen(client, synthetic(days=80))
+        done = attempt(client, protocol)["attempt"]["id"]
+        if quality == "strong":
+            plant(root, done, strong)
+        rows = catalog_of(client, protocol)
+        answered = client.post("/api/lab/drafts", json=dict(parent_id=protocol["id"], intent="shorter_wait",
+                                                            engine="local-model",
+                                                            evidence_ids=[r["id"] for r in rows]))
+        end = seen(client, done)["end"]
+        seal(root, end - DAY, end)
+        stored = ok(client.get("/api/lab/drafts"))
+        return projections(client, [protocol], stored), answered.status_code
+
+    return story
+
+
+def test_a_failed_model_call_and_a_skipped_one_look_the_same_once_withheld(tmp_path, monkeypatch):
+    weak, asked_weak = in_new_database(tmp_path, monkeypatch, "weak", failing_model("weak"))
+    good, asked_good = in_new_database(tmp_path, monkeypatch, "strong", failing_model("strong"))
+    assert (asked_weak, asked_good) == (200, 409)  # both said while everything was open
+    assert weak == good and weak["drafts"][0]["action"] == "withheld"
+    assert [r["action"] for r in weak["audit"][0]] == ["assist_withheld"]

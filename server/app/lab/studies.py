@@ -13,6 +13,7 @@ from zoneinfo import ZoneInfo
 from ..aggregate import BadRequest
 from ..control import Cancelled
 from ..instruments import parse_pair
+from ..sealing import Gate
 from ..snapshot import file_sha256
 from ..storage import NotFound
 from . import spec, stats
@@ -200,8 +201,24 @@ class Studies:
 
     def list(self) -> list:
         with self.store._db() as db:
-            return [dict(json.loads(r[1]), status=r[0]) for r in db.execute(
-                "SELECT status, data FROM lab_studies ORDER BY created DESC")]
+            rows = db.execute("SELECT status, data FROM lab_studies ORDER BY created DESC").fetchall()
+        return [self._shown(dict(json.loads(r[1]), status=r[0])) for r in rows]
+
+    def _shown(self, study: dict) -> dict:
+        """A study's record as it may be read today: `sources` hashes the series it was computed from, so it (and a
+        stored error) goes as soon as one of its partitions is sealed or cannot be checked."""
+        gate = Gate(self.store)
+        try:
+            for protocol_id in study["protocol_ids"]:
+                frozen = self.lab.ledger.protocol(protocol_id)["frozen"]
+                seen = frozen["snapshot"]["partition"]
+                if gate.sealed(frozen["plan"]["symbol"], seen["start"], seen["end"]):
+                    break
+            else:
+                return study
+        except Exception:  # fail closed
+            pass
+        return dict({k: v for k, v in study.items() if k not in ("sources", "error")}, sealed=True)
 
     def view(self, study_id: str) -> dict:
         row = self._row("id=?", (study_id,))
@@ -209,7 +226,7 @@ class Studies:
             raise NotFound("Studi tidak ditemukan.")
         study = dict(json.loads(row[1]), status=row[0])
         if row[2] is None:
-            return {"study": study, "result": None, "evidence": []}
+            return {"study": self._shown(study), "result": None, "evidence": []}
         self._guard(study["protocol_ids"], "hasil studi Lab")
         with self.store._db() as db:
             evidence = [json.loads(r[0]) for r in db.execute(

@@ -265,25 +265,30 @@ class Assistant:
         context = {"intent": intent, "parent": rule,
                    "evidence": [{k: row[k] for k in ("id", "kind", "arm", "n", "value", "ci", "quality")}
                                 for row in allowed.values()]}
-        model, draft_id = None, self._reserve(parent_id)  # counted even when the call fails
+        # counted even when the call fails, and then still says what was asked, so that a seal can close it
+        asked = {"parent_id": parent_id, "intent": intent, "engine": engine, "schema": SCHEMA_VERSION,
+                 "created": int(time.time() * 1000), "evidence_ids": evidence_ids,
+                 "limits": "Hipotesis eksploratif dari data pengembangan. Bukan bukti edge, bukan saran transaksi."}
+        model, draft_id = None, self._reserve(asked)
         gate = evidence_gate(allowed)
         if engine == "local-model" and gate:
             text = json.dumps({"action": "abstain", "reason": gate})  # the model is not even asked
         elif engine == "local-model":
-            url = os.environ.get(URL_ENV)
-            if not url:
-                raise Conflict("Model lokal belum diatur (%s); pakai engine rules." % URL_ENV)
-            model = os.environ.get(MODEL_ENV, "llama3.1")
             try:
-                text = call_local_model(loopback(url), context)
-            except Rejected as error:
-                raise Conflict(str(error))
+                url = os.environ.get(URL_ENV)
+                if not url:
+                    raise Conflict("Model lokal belum diatur (%s); pakai engine rules." % URL_ENV)
+                model = os.environ.get(MODEL_ENV, "llama3.1")
+                try:
+                    text = call_local_model(loopback(url), context)
+                except Rejected as error:
+                    raise Conflict(str(error))
+            except Exception:
+                self.lab.ledger.audit(parent_id, "assist_failed", {"draft_id": draft_id, "engine": engine})
+                raise
         else:
             text = rules_engine(intent, rule, allowed)
-        record = {"id": draft_id, "parent_id": parent_id, "intent": intent, "engine": engine,
-                  "model": model, "schema": SCHEMA_VERSION, "input_sha256": spec.digest(context),
-                  "created": int(time.time() * 1000), "evidence_ids": evidence_ids, "reviewer": None,
-                  "limits": "Hipotesis eksploratif dari data pengembangan. Bukan bukti edge, bukan saran transaksi."}
+        record = dict(asked, id=draft_id, model=model, input_sha256=spec.digest(context), reviewer=None)
         try:
             answer = validate(text, rule, allowed, intent)
         except Rejected as error:
@@ -300,9 +305,9 @@ class Assistant:
         self.lab.ledger.audit(parent_id, "assist_" + record["action"], {"draft_id": record["id"], "engine": engine})
         return record
 
-    def _reserve(self, parent_id: str) -> str:
-        draft_id = uuid.uuid4().hex[:12]
-        record = {"id": draft_id, "parent_id": parent_id, "action": "failed", "created": int(time.time() * 1000)}
+    def _reserve(self, asked: dict) -> str:
+        draft_id, parent_id = uuid.uuid4().hex[:12], asked["parent_id"]
+        record = dict(asked, id=draft_id, action="failed")
         with self.store._db() as db:
             db.execute("BEGIN IMMEDIATE")  # count and insert as one, so parallel calls cannot slip past the limit
             recent = db.execute("SELECT COUNT(*) FROM lab_drafts WHERE created>?", (time.time() - 3600,)).fetchone()[0]
@@ -371,7 +376,7 @@ class Assistant:
         claims = record.get("claims", [])
         ids = list(record.get("evidence_ids") or []) + [c["evidence_id"] for c in claims]
         if not ids and not any(key in record for key in ("claims", "diff", "change")):
-            return record, {}, set()  # nothing was read: a reservation, or an abstention over no evidence
+            return record, {}, set()  # nothing was read: asked over no evidence
         rows = {e: self._source(e, gate) for e in set(ids)}
         closed_p = set()
         for e, row in rows.items():

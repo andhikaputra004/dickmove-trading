@@ -37,6 +37,8 @@ Q6–Q10 (diagnosis, ketahanan, portofolio, antrean, asisten): [q6-q10.md](q6-q1
 
 - `d_t = 10.000 × (Δequity B − Δequity C) / modal awal` per hari perdagangan NY 17:00, hari datar ikut.
 - Hari tidak berpasangan → percobaan gagal, tidak diisi nol.
+- `population`: hari total, dipakai, dikecualikan, rerata seluruh hari dan hari dipakai, penanda fallback. Tampil di
+  Q7, Q8, Q10, manifest, dan UI. Lintasan, drawdown, dan rezim memakai semua hari.
 - CI dan p: t batch means yang di-studentisasi (`batch-t-v2`: batch ≥ 20 hari **per domain**, tidak melintasi gap atau
   fold; sensitivitas 10 dan 40). Hari di domain yang lebih pendek dari batch tidak masuk estimasi, CI, atau gerbang stres
   (`excluded_days`). **Deskriptif**: belum lolos kalibrasi null ([kalibrasi.md](kalibrasi.md)). Domain degenerat: tanpa
@@ -111,8 +113,8 @@ cd server && ../.venv/bin/python bench_lab.py bench     # kalibrasi: calibrate_i
 - Percobaan yang tersegel dihitung p = 1: koreksi Holm varian lain bisa lebih keras daripada yang sebenarnya.
 - Kalibrasi `batch-t-v2` gagal ([kalibrasi.md](kalibrasi.md)); seluruh CI dan p hanya deskriptif.
 - Data dengan gap rapat (domain < 20 hari) hampir selalu tanpa CI, dan hari pendek yang dibuang mengubah estimand.
-- Draf asisten yang sumbernya tersegel masih menampilkan `action` (draf atau abstain). Protokol anak yang sudah
-  disimpan pengguna tetap memuat perubahannya.
+- Protokol anak yang sudah disimpan pengguna dari sebuah draf tetap ada dan memuat perubahannya.
+- Draf dan bukti p buatan kode lama tidak mencatat keluarga koreksinya: p-nya tidak diulang lagi.
 - Di keluarga campuran (satu anggota tersegel), katalog, draf baru, dan simpan ditolak untuk seluruh keluarga; riwayat
   draf bersumber terbuka tetap terbaca.
 - Gerbang menilai rentang yang tercatat pada run/job, bukan isi berkas yang sudah diekspor sebelum freeze.

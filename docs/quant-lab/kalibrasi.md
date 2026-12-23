@@ -124,3 +124,15 @@ Semua angka di atas adalah `batch-t-v1` (batch per fold) dan tidak diubah. Repro
   dihitung dari segelintir kasus yang tidak ditahan. Metode ini **tidak punya inferensi** untuk data bergap rapat.
 - Tanpa gap (`iid`, `ar`, `hetero`, `short`) hitungan v2 sama dengan v1; selisih dari tabel v1 adalah seed baru.
 - `gaplong` (diagnosis): satu gap per fold, FWER 5,9% dan 5,4%.
+
+## Unit angka di semua tabel (ditambahkan sesudah audit pra-merge; angka tidak diubah)
+
+| Kolom | Unit |
+|---|---|
+| Cakupan CI | **Per keluarga**: tiap keluarga (5 hipotesis) memberi proporsi CI-nya yang memuat 0, lalu dirata-ratakan atas keluarga yang menghasilkan minimal satu CI. SE antar keluarga. Bukan rerata per CI |
+| FWER | Per keluarga: ada minimal satu penolakan Holm |
+| Galat marginal | Per hipotesis (dirata-ratakan per keluarga); yang ditahan dihitung tidak menolak |
+| Ditahan | Per hipotesis |
+
+Replikasi auditor menghitung cakupan **per CI**; bedanya kecil (mis. `short` seed 31002: 94,116% per CI, 94,10% per
+keluarga) dan tidak mengubah putusan. Praregistrasi v1 dan v2 tidak diubah.

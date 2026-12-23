@@ -117,7 +117,7 @@ export function Results({ view }: { view: LabView }) {
         <div><small>Hari uji (total)</small><b>{e.primary.n}</b></div>
       </div>
       <Population of={e.primary.population} />
-      <p className="note">Sensitivitas panjang batch: {Object.entries(e.sensitivity).map(([days, s]) => `${days} hari: ${n(s.ci_low)} … ${n(s.ci_high)}`).join(' · ')}{e.fragile && ' · RAPUH: kesimpulan bergantung pada panjang batch'}. CI dan p belum lolos kalibrasi null. Data pengembangan saja, bukan klaim edge.</p>
+      <p className="note">Sensitivitas panjang batch: {Object.entries(e.sensitivity).map(([days, s]) => `${days} hari: ${n(s.ci_low)} … ${n(s.ci_high)}${s.population?.days_excluded ? ` (${s.population.days_excluded} hari dikecualikan)` : ''}`).join(' · ')}{e.fragile && ' · RAPUH: kesimpulan bergantung pada panjang batch'}. CI dan p belum lolos kalibrasi null. Data pengembangan saja, bukan klaim edge.</p>
       {e.autocorrelation > 0.2 && <Callout variant="warning" description={`Autokorelasi harian lag-1 ${n(e.autocorrelation)}: CI cenderung terlalu sempit pada data yang saling bergantung.`} />}
       <CumulativeDiff days={e.daily_diff} />
       <Table aria-label="Funnel">
