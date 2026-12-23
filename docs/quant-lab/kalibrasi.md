@@ -61,6 +61,21 @@ Dijalankan walaupun kandidat sudah gugur, supaya galat metode yang ditampilkan d
 | batch-t-20 | ar08 | 0.00% | – | 0.00% ± 0.00 | 100.00% | info |
 | batch-t-20 | sparse | 4.58% | 95.71% ± 0.25 | 3.20% ± 0.49 | 0.00% | info |
 
+## Ulangan sesudah audit kedua (23 Desember 2026)
+
+Metode tidak diubah (perbaikan `t_tail` hanya menyentuh t sekitar nol dan sangat besar). `confirm batch-t-20 --all`
+identik sebelum dan sesudah perbaikan terakhir; `select` (seed 192) mengulang angka tabel seleksi di atas.
+Simulasi auditor (`nulls.py`, seed 192, 5000 keluarga × 5, gap = domain `[4,16] × 25`):
+
+| skenario | galat marginal | cakupan tersedia | FWER ± 1,96 SE |
+|---|---:|---:|---:|
+| iid | 5,00% | 94,90% | 5,00% ± 0,60 |
+| AR 0,5 | 5,49% | 94,25% | **6,24% ± 0,67** |
+| heteroskedastik | 4,92% | 95,07% | 4,74% ± 0,59 |
+| gap | 5,00% | 94,90% | 5,00% ± 0,60 |
+
+Rentang AR 0,5 (5,57–6,91%) tetap di atas 5%. `stats.CALIBRATED` tetap `False`.
+
 ## Cara membaca
 
 - Selisih yang menggagalkan `batch-t` kecil (FWER 5,4–6,1% dengan ketidakpastian ±0,6), tetapi toleransi tidak

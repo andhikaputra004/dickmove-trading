@@ -15,6 +15,7 @@ from ..aggregate import BadRequest
 from ..backtest import ENGINE_VERSION
 from ..control import Cancelled
 from ..instruments import contract_size
+from ..sealing import Gate
 from ..snapshot import file_sha256
 from ..storage import canonical_symbol
 from . import data, detector, spec, stats
@@ -106,8 +107,9 @@ class Lab:
         if protocol["parent_id"]:
             parent = self.ledger.protocol(protocol["parent_id"])
             changed = spec.differences(parent["draft"], draft)
+        gate = Gate(self.store)
         touched = [run["id"] for run in self.store.runs()
-                   if canonical_symbol(run.get("symbol")) == symbol
+                   if canonical_symbol(gate.symbol_or_none(run)) == symbol
                    and selection.intersects(run.get("start"), run.get("end"), boundary, info["end"])]
         opened = [study["id"] for study in self.store.studies()
                   if canonical_symbol(study.get("symbol")) == symbol and study.get("status") == "final_evaluated"
@@ -290,18 +292,27 @@ class Lab:
     def _trials(self, symbol: str) -> dict:
         """computation key -> p of every distinct variant ever run on this market, however its draft was made (a
         failure counts as p = 1). Neither a fresh draft nor the same data under another name starts or adds a
-        count."""
+        count.
+
+        A result under a seal is not read at all: it stays in the count as p = 1, the largest value, so no open
+        correction can be smaller than the true one and no sealed number can be seen through it."""
         keys = {p["id"]: spec.computation_key(p) for p in self.ledger.protocols()
                 if p["status"] != "draft" and p["frozen"]["plan"]["symbol"] == symbol}
-        trials = {}
+        trials, gate = {}, Gate(self.store)
         for attempt in self.ledger.attempts(list(keys)) if keys else []:
             key = keys[attempt["protocol_id"]]
             trials.setdefault(key, 1.0)
-            if attempt["status"] == "succeeded":
+            seen = attempt.get("effective_range")
+            if attempt["status"] == "succeeded" and seen and not gate.sealed(symbol, seen["start"], seen["end"]):
                 primary = self.ledger.result(attempt["id"])["evidence"]["primary"]
                 # a p from the retired (anti-conservative) method may not lower anybody's Holm correction
                 trials[key] = primary["p"] if primary.get("method") == stats.METHOD else 1.0
         return trials
+
+    def other_p(self, protocol: dict) -> list:
+        """The p of every other member of the family of tests this frozen protocol belongs to."""
+        own = spec.computation_key(protocol)
+        return [p for key, p in self._trials(protocol["frozen"]["plan"]["symbol"]).items() if key != own]
 
     def _readable(self, attempt_id: str, what: str):
         attempt = self.ledger.attempt(attempt_id)
@@ -332,6 +343,7 @@ class Lab:
             primary["degenerate"] if current else
             ["dihitung dengan metode inferensi lama; migrasikan protokol lalu jalankan ulang"])
         found["p_adj"], found["comparisons"] = adjusted, len(digests)
+        found["inference"] = stats.inference()
         return {"attempt": attempt, "evidence": found, "folds": folds, "seconds": result["seconds"],
                 "funnel": funnel(result["events"])}
 

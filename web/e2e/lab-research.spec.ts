@@ -53,6 +53,8 @@ test('factors, robustness, portfolio, queue and assistant on synthetic data', as
   await page.getByRole('button', { name: 'Hitung faktor' }).click()
   await expect(page.getByTestId('factor-result')).toContainText('IC adalah diagnosis sekunder', { timeout: 60_000 })
   await expect(page.getByTestId('dropped')).toContainText('Dibuang')
+  await expect(page.getByTestId('factor-result')).toContainText('CI 95% median (deskriptif)')
+  await expect(page.getByTestId('factor-result')).toContainText('belum lolos kalibrasi null')
   if (await page.getByTestId('bucket').count()) await page.getByTestId('bucket').first().click() // a small sample holds the buckets back
   await shot('factor-result', 'research-factors')
 
@@ -60,13 +62,14 @@ test('factors, robustness, portfolio, queue and assistant on synthetic data', as
   await page.getByRole('button', { name: 'Uji ketahanan' }).click()
   await expect(page.getByTestId('state-badge')).toHaveText('filtered', { timeout: 60_000 })
   await expect(page.getByTestId('fan-chart')).toBeVisible()
+  await expect(page.getByTestId('robust-result')).toContainText('p Holm (deskriptif)')
   await shot('fan-chart', 'research-robustness')
 
   await tabs.getByRole('button', { name: 'Portofolio' }).click()
   await page.getByText(/riset RESEARCHA · RESEARCHA/).click()
   await page.getByText(/riset RESEARCHB · RESEARCHB/).click()
   await page.getByRole('button', { name: 'Uji portofolio' }).click()
-  await expect(page.getByTestId('portfolio-delta')).toContainText('CI 95%', { timeout: 60_000 })
+  await expect(page.getByTestId('portfolio-delta')).toContainText('CI 95% (deskriptif)', { timeout: 60_000 })
   await page.getByTestId('equity-chart').locator('circle').nth(5).click()
   await expect(page.getByTestId('reconciliation')).toContainText('residu')
   await shot('reconciliation', 'research-portfolio')
@@ -78,7 +81,7 @@ test('factors, robustness, portfolio, queue and assistant on synthetic data', as
   await page.getByRole('button', { name: 'Setujui manifest ini' }).click()
   await page.getByRole('button', { name: 'Jalankan antrean' }).click()
   await expect(page.getByTestId('plan-status')).toHaveText('succeeded', { timeout: 60_000 })
-  await expect(page.getByTestId('plan-row')).toContainText('keluarga lengkap')
+  await expect(page.getByTestId('plan-row')).toContainText('keluarga lengkap · belum boleh dipromosikan')
   await shot('plan-row', 'research-queue')
 
   await tabs.getByRole('button', { name: 'Asisten' }).click()

@@ -84,14 +84,14 @@ def test_duplicates_drafts_and_an_exhausted_budget_are_recorded_not_run(client):
 def test_a_plan_with_refused_items_does_not_read_as_succeeded(client):
     _, protocols = variants(client, 1)
     plan = execute(client, approved(client, protocols, jobs=1))
-    assert states(plan) == ["rejected"] and plan["status"] == "incomplete" and not plan["promotable"]
+    assert states(plan) == ["rejected"] and plan["status"] == "incomplete" and not plan["complete"]
 
 
 def test_a_run_completes_every_item_once_and_nothing_twice(client):
     _, protocols = variants(client)
     plan = execute(client, approved(client, protocols))
     assert plan["status"] == "succeeded" and states(plan) == ["succeeded", "succeeded"]
-    assert plan["promotable"] and plan["counts"]["physical_attempts"] == 2 and plan["spent"]["jobs"] == 32
+    assert plan["complete"] and not plan["promotable"] and plan["counts"]["physical_attempts"] == 2 and plan["spent"]["jobs"] == 32
     assert client.post("/api/lab/plans/%s/run" % plan["id"]).status_code == 409
     again = approved(client, protocols, "plan-2")
     assert states(again) == ["duplicate", "duplicate"] and again["items"][0]["dedup_of"]
@@ -205,7 +205,7 @@ def test_a_duplicate_of_an_unrun_item_is_not_promotable(client):
     _, protocols = variants(client, 1)
     approved(client, protocols, "a")
     other = execute(client, approved(client, protocols, "b"))
-    assert states(other) == ["duplicate"] and not other["promotable"]
+    assert states(other) == ["duplicate"] and not other["complete"] and not other["promotable"]
 
 
 def test_running_out_of_time_is_not_success(client, monkeypatch):

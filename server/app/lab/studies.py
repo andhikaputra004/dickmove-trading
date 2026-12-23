@@ -15,7 +15,7 @@ from ..control import Cancelled
 from ..instruments import parse_pair
 from ..snapshot import file_sha256
 from ..storage import NotFound
-from . import spec
+from . import spec, stats
 from .child import SERVER_DIR, spawn
 from .data import DAY_HOUR, DAY_TZ
 from .service import Conflict, code_sha256
@@ -26,6 +26,7 @@ CREATE TABLE IF NOT EXISTS lab_studies (id TEXT PRIMARY KEY, kind TEXT, idempote
 CREATE TABLE IF NOT EXISTS lab_evidence (id TEXT PRIMARY KEY, protocol_id TEXT, source_id TEXT, data TEXT);
 """
 # what decides a study's numbers, on top of the attempt engine
+DESCRIPTIVE = "CI dan p bersifat deskriptif: belum lolos kalibrasi null, bukan dasar promosi."
 RESEARCH_FILES = ("account.py", "child.py", "factors.py", "kernels.py", "portfolio.py", "research.py", "robustness.py",
                   "studies.py")
 
@@ -114,13 +115,11 @@ class Studies:
         if attempt["status"] != "succeeded":
             raise Conflict("Uji ketahanan butuh percobaan yang berhasil.")
         attempt, protocol, result = self.lab._readable(attempt_id, "deret harian Lab")
-        symbol = protocol["frozen"]["plan"]["symbol"]
-        trials = self.lab._trials(symbol)
         # one row per setup the control arm ordered: (fold, session of the decision)
         decisions = [[e["fold"], _session(e["decision_at"])] for e in result["events"]
                      if e["type"] == "order" and e["arm"] == "control"]
         extra = {"daily": result["daily"], "decisions": decisions,
-                 "other_p": [p for digest, p in trials.items() if digest != attempt["digest"]]}
+                 "other_p": self.lab.other_p(protocol)}
         return self.run("robustness", [protocol["id"]], dict(params, attempt_id=attempt_id), key, ctl, extra,
                         {"attempt_id": attempt_id, "daily_sha256": spec.digest(result["daily"])})
 
@@ -213,4 +212,24 @@ class Studies:
         with self.store._db() as db:
             evidence = [json.loads(r[0]) for r in db.execute(
                 "SELECT data FROM lab_evidence WHERE source_id=? ORDER BY rowid", (study_id,))]
-        return {"study": study, "result": json.loads(zlib.decompress(row[2])), "evidence": evidence}
+        result = json.loads(zlib.decompress(row[2]))
+        self._current(study, result, evidence)
+        return {"study": study, "result": result, "evidence": evidence}
+
+    def _current(self, study: dict, result: dict, evidence: list):
+        """What a stored study may say today, whenever and by whatever code it was made. The Holm correction is
+        recomputed from the family as it may be read now: the stored one may hold a p that has been sealed since."""
+        if study["kind"] == "robustness":
+            others = self.lab.other_p(self.lab.ledger.protocol(study["protocol_ids"][0]))
+            for cases in result["lengths"].values():
+                for found in cases.values():
+                    found["p_adj"] = stats.holm([found["p"]] + others)[0]
+            for row in evidence:
+                if "p_raw" in row:
+                    row["p_adj"] = stats.holm([row["p_raw"]] + others)[0]
+        result["inference"] = stats.inference()
+        if result["inference"] == "descriptive":
+            if DESCRIPTIVE not in result.setdefault("warnings", []):
+                result["warnings"].append(DESCRIPTIVE)
+            for row in evidence:
+                row["inference"] = "descriptive"

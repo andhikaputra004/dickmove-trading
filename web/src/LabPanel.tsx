@@ -112,7 +112,7 @@ export function Results({ view }: { view: LabView }) {
       <div className="stats">
         <div><small>Δ bp/hari (B − C)</small><b data-testid="delta">{n(e.primary.estimate)}</b></div>
         <div><small>CI 95% (deskriptif)</small><b data-testid="ci">{n(e.primary.ci_low)} … {n(e.primary.ci_high)}</b></div>
-        <div><small>p Holm ({e.comparisons} varian)</small><b data-testid="p-adj">{formatNumber(e.p_adj, 4)}</b></div>
+        <div><small>p Holm ({e.comparisons} varian, deskriptif)</small><b data-testid="p-adj">{formatNumber(e.p_adj, 4)}</b></div>
         <div><small>Stres 1,5× / 2×</small><b>{n(e.stress['x1.5'])} / {n(e.stress.x2)}</b></div>
         <div><small>Hari uji</small><b>{e.primary.n}</b></div>
       </div>

@@ -210,7 +210,6 @@ def study(markets, job, progress) -> dict:
         warnings.append("%d hari memuat gap data; blok tidak menyeberanginya." % base["gaps"])
     if len(daily) / block < 20:
         warnings.append("Blok efektif n/L = %.0f < 20: inferensi ditahan, baca tiap fold terpisah." % (len(daily) / block))
-    warnings.append("CI dan p bersifat deskriptif: belum lolos kalibrasi null, bukan dasar promosi.")
     warnings += primary["degenerate"]
     progress(total, total)
     evidence = [{"name": "robust.delta_bp", "kind": "delta_bp", "arm": "bos-control", "slice": "test",
