@@ -54,3 +54,12 @@ Sumber: [brief-q6-q10.md](brief-q6-q10.md). Semua disetujui di muka; base `origi
 - **Kapan hasil portofolio tidak sah?** Kurs kosong, gap tak terjadwal saat posisi terbuka, atau panel train terlalu pendek untuk optimizer (dipakai 1/N, ditandai).
 - **Bisakah antrean atau asisten membuka holdout?** Tidak. Keduanya hanya memanggil jalur yang sudah dijaga segel, dan tidak punya aksi final.
 
+
+### Penyesuaian saat implementasi Q6–Q10
+
+| Terkait | Yang dibangun | Alasan |
+|---|---|---|
+| D21 | Satu order pada rekening kosong: ditolak utuh bila margin > saldo (aturan broker lama). Beberapa order: diperkecil pro rata dengan komisi dicadangkan | Paritas satu simbol menuntut aturan lama |
+| D23 | κ dipra-daftar oleh pengguna, bukan ditala di inner train; bobot train dihitung per lengan; rebalance per fold | Lebih sedikit derajat bebas; rebalance mingguan ditunda |
+| D24 | Konkurensi 1 (contoh brief: 2). Manifest menerima `protocol_ids`; digest tiap protokol dipatok di dalam manifest | Satu proses anak memudahkan pembukuan budget dan batal |
+| D25 | Niat terbatas `shorter_wait`/`longer_wait` (`wait_bars` 1–8) | Satu parameter, dapat diperiksa penuh |
