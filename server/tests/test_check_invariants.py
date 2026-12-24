@@ -35,6 +35,10 @@ def findings(tmp_path, source, name="lab/extra.py"):
     "def f(data):\n    data.write_partition(1, 2, 3)\n",
     "def f(x, db):\n    with x.lock():\n        db.execute('INSERT INTO seals VALUES (?)')\n",
     "def f(store, db):\n    with store.seal_lock():\n        def later():\n            db.execute('INSERT INTO seals VALUES (?)')\n",
+    "def f(t):\n    step: int = TIMEFRAMES[t]\n    return step * 1000\n",
+    "def f(t):\n    step, other = TIMEFRAMES[t], 1\n    return step * 1000\n",
+    "def f(t, x):\n    x *= TIMEFRAMES[t]\n    return x\n",
+    "def f(self):\n    led = self.ledger\n    led.freeze('x', {})\n",
 ])
 def test_a_regression_is_a_finding(tmp_path, source):
     assert findings(tmp_path, source)

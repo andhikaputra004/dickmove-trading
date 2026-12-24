@@ -70,8 +70,18 @@ def timeframe_lookup(node, aliases=()):
 
 
 def aliases_of(tree):
-    return {t.id for n in ast.walk(tree) if isinstance(n, ast.Assign) and timeframe_lookup(n.value)
-            for t in n.targets if isinstance(t, ast.Name)}
+    """(names given a timeframe length, names given the ledger)"""
+    lengths, ledgers = set(), set()
+    for node in ast.walk(tree):
+        if isinstance(node, (ast.Assign, ast.AnnAssign)):
+            for name, value in assigned(node):
+                if value is None:
+                    continue
+                if timeframe_lookup(value):
+                    lengths.add(name)
+                if dotted(value).split(".")[-1] == "ledger":
+                    ledgers.add(name)
+    return lengths, ledgers
 
 
 def nominal_length(node, aliases):
@@ -114,14 +124,16 @@ def check_sources(root):
             if "prewhite-hac-v3" in line and rel not in PREREGISTERED:
                 yield "%s: prewhite-hac-v3 tanpa praregistrasi (calibration)" % where(number)
         tree = ast.parse(text)
-        aliases, seen, used = aliases_of(tree), set(), {}
+        (aliases, ledgers), seen, used = aliases_of(tree), set(), {}
         for node, function, locked in walk(tree):
             if isinstance(node, (ast.Assign, ast.AnnAssign)) and rel not in PREREGISTERED:
                 for name, value in assigned(node):
                     if name == "CALIBRATED" and not (isinstance(value, ast.Constant) and value.value is False):
                         yield "%s: CALIBRATED harus False tanpa praregistrasi (calibration)" % where(node.lineno)
-            if isinstance(node, ast.BinOp) and isinstance(node.op, ast.Mult) and node.lineno not in seen \
-                    and nominal_length(node, aliases) and rel not in ("aggregate.py", "sealing.py"):
+            product = isinstance(node, ast.BinOp) and isinstance(node.op, ast.Mult) and nominal_length(node, aliases)
+            grown = isinstance(node, ast.AugAssign) and isinstance(node.op, ast.Mult) \
+                and timeframe_lookup(node.value, aliases)
+            if (product or grown) and node.lineno not in seen and rel not in ("aggregate.py", "sealing.py"):
                 seen.add(node.lineno)
                 used[function] = used.get(function, 0) + 1
                 if used[function] > NOMINAL_OK.get((rel, function), (0,))[0]:
@@ -138,7 +150,7 @@ def check_sources(root):
                 yield "%s: write_partition di luar seal_lock, di %s() (lock)" % (where(node.lineno), function)
             helper = called[-1] in CALLER_HOLDS_THE_LOCK and len(called) > 1
             if helper and called[-1] == "freeze":
-                helper = called[-2] == "ledger"
+                helper = called[-2] == "ledger" or called[-2] in ledgers
             if helper and called[-1] == "_seal":
                 helper = rel == "lab/ledger.py"  # Gate has a `_seal` of its own, which only reads
             if helper and not holds:

@@ -608,6 +608,8 @@ def test_a_sealed_development_names_no_choice(dirs):
     for key in ("candidate", "params", "run_id", "metrics", "expectancy", "development_expectancy", "gap"):
         assert view["final"].get(key) is None, (key, view["final"])
     assert client.get("/api/backtests/" + run_id).status_code == 403
+    row = next(r for r in ok(client.get("/api/backtests")) if r["id"] == run_id)
+    assert row["sealed"] is True and row["params"] == {} and row["metrics"] is None, row
 
 
 def locked_study(dirs, name):
@@ -663,7 +665,7 @@ def test_the_import_report_keeps_bad_ticks_outside_the_seal_and_hides_the_rest(d
     listed = ok(client.get("/api/datasets"))[0]["report"]
     again = upload(client, text, "XAUUSD")["report"]
     for report in (listed, again):
-        assert listed_ticks(report) == [SPIKES[0]] and report["bad_ticks"] == 1
+        assert listed_ticks(report) == [SPIKES[0]] and report["bad_ticks"] == 1 and report["anomalies_sealed"] is True
     assert upload(client, text, "XPTUSD")["report"] == before  # another market: nothing is sealed there
 
 
@@ -675,6 +677,30 @@ def test_a_bad_tick_judged_with_sealed_neighbours_is_hidden_too(dirs, minutes, h
     add_seal(dirs / "near", SPIKES[0] + (minutes - 1) * MIN, SPIKES[0] + 60 * MIN)
     report = ok(client.get("/api/datasets"))[0]["report"]
     assert (SPIKES[0] not in listed_ticks(report)) is hidden
+
+
+@pytest.mark.parametrize("minutes,hidden", [(5, True), (10, True), (11, False)])
+def test_a_bad_tick_judged_with_sealed_bars_behind_it_is_hidden_too(dirs, minutes, hidden):
+    client = new_world(dirs / "behind")
+    upload(client, market(0), "XAUUSD")
+    add_seal(dirs / "behind", SPIKES[0] - 60 * MIN, SPIKES[0] - minutes * MIN)
+    report = ok(client.get("/api/datasets"))[0]["report"]
+    assert (SPIKES[0] not in listed_ticks(report)) is hidden
+
+
+def test_a_warning_about_the_clock_stays_under_a_seal(dirs):
+    """It names hours of the day, no price: a feed read in the wrong time zone has to be said."""
+    client = new_world(dirs / "clock")
+    times = ms("2024-01-01 00:00") + MIN * np.arange(21 * 1440)
+    stamps = pd.to_datetime(times, unit="ms")
+    times = times[~(((stamps.dayofweek == 4) & (stamps.hour >= 12)) | (stamps.dayofweek == 5)
+                    | ((stamps.dayofweek == 6) & (stamps.hour < 12)))]
+    price = np.full(len(times), 2000.0)
+    dataset = upload(client, csv_text(times, price, price + 1, price - 1, price), "XAUUSD")
+    warned = [a for a in dataset["report"]["anomalies"] if a["kind"] == "offset"]
+    assert warned
+    add_seal(dirs / "clock", int(times[-100]), int(times[-1]))
+    assert ok(client.get("/api/datasets"))[0]["report"]["anomalies"] == warned
 
 
 def test_a_cut_list_of_bad_ticks_says_no_count_under_a_seal(dirs):
