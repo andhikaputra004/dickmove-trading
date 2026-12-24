@@ -35,10 +35,11 @@ def ms(text):
     return int(datetime.fromisoformat(text).replace(tzinfo=timezone.utc).timestamp() * 1000)
 
 
-def csv_text(times, o, h, l, c):
+def csv_text(times, o, h, l, c, volume=None):
     stamps = pd.to_datetime(times, unit="ms").strftime("%Y-%m-%d %H:%M")
     lines = ["time,open,high,low,close,volume"]
-    lines += ["%s,%.2f,%.2f,%.2f,%.2f,1" % row for row in zip(stamps, o, h, l, c)]
+    volume = np.full(len(times), 10) if volume is None else volume
+    lines += ["%s,%.2f,%.2f,%.2f,%.2f,%d" % row for row in zip(stamps, o, h, l, c, volume)]
     return "\n".join(lines) + "\n"
 
 
@@ -110,6 +111,8 @@ AFTER = ms("2024-02-05 12:00")
 AFTER_END = ms("2024-02-09 00:00")
 BEFORE_END = ms("2024-01-26 00:00")
 LAB_SYMBOLS = ("XAGUSD", "XZNUSD")
+# one bad tick in the open and one behind the seal: the import report lists such a bar with its prices
+SPIKES = (ms("2024-01-23 12:00"), ms("2024-01-30 12:00"))
 PAPER_SEAL = (ms("2025-02-11 12:00"), ms("2025-02-11 18:00"))
 
 
@@ -127,7 +130,15 @@ def market(shift, seed=5, days=45):
     high = np.maximum(opened, close) + rng.uniform(0, 0.3, n)
     low = np.minimum(opened, close) - rng.uniform(0, 0.3, n)
     inside = np.where((times >= SEAL[0]) & (times <= SEAL[1]), shift, 0.0)
-    return csv_text(times, opened + inside, high + inside, low + inside, close + inside)
+    opened, high, low, close = (values + inside for values in (opened, high, low, close))
+    volume = np.full(len(times), 10)
+    for spike in SPIKES:  # wide, back at its open, on thin volume, between calm neighbours
+        at = int(np.searchsorted(times, spike))
+        close[at] = opened[at]
+        opened[at + 1] = close[at]
+        high[at], low[at], volume[at] = opened[at] * 1.2, opened[at] - 0.1, 1
+        high[at + 1], low[at + 1] = max(high[at + 1], opened[at + 1]), min(low[at + 1], opened[at + 1])
+    return csv_text(times, opened, high, low, close, volume)
 
 
 def paper_segment(shift, start="2025-02-11 00:00", minutes=1560):
@@ -188,6 +199,7 @@ def build(client, shift):
     # the Lab has its own markets: its holdout must not be what closes a probe on XAUUSD
     silver, zinc = (upload(client, market(shift, seed=seed), symbol)["id"] for seed, symbol in zip((5, 9), LAB_SYMBOLS))
     w["ds"] = gold
+    w["upload"] = market(shift)
     w["project"] = ok(client.post("/api/projects", json={"name": "p"}))["id"]
     body = dict(dataset_id=gold, strategy="diag", timeframe="M15", config={"contract_size": 1, "lots": 1,
                                                                              "leverage": 0})
@@ -292,6 +304,8 @@ def probe(method, route, case, status, send):
     PROBES.append((method, route, case, status, send))
 
 
+# the import report
+probe("GET", "/api/datasets", "list", 200, get("/api/datasets"))
 # candles and replay
 for tf in ("M1", "H4", "D1", "W1"):
     probe("GET", "/api/datasets/{dataset_id}/candles", tf, 200,
@@ -442,11 +456,13 @@ probe("POST", PA + "/{attempt_id}/segments", "again", 403, lambda c, w: send_seg
 probe("POST", PA + "/{attempt_id}/segments", "new attempt", 422,
       lambda c, w: send_segment(c, w["paper_new"], w["segment"]))
 
+probe("POST", "/api/datasets", "report of an upload", 200,
+      lambda c, w: c.post("/api/datasets", data={"symbol": "XAUUSD"},
+                          files={"file": ("d.csv", w["upload"], "text/csv")}))
+
 # routes that hold no market data: what the person typed, or which things exist
 EXEMPT = {
     ("POST", "/api/preview"): "columns of the file just sent",
-    ("GET", "/api/datasets"): "description of the uploaded file",
-    ("POST", "/api/datasets"): "description of the uploaded file",
     ("DELETE", "/api/datasets/{dataset_id}"): "deletes",
     ("GET", "/api/drawings/{symbol}"): "the person's own drawings",
     ("PUT", "/api/drawings/{symbol}"): "the person's own drawings",
@@ -632,6 +648,47 @@ def test_a_final_evaluation_under_somebody_elses_seal_is_refused_and_not_spent(d
     with Store(dirs / "claim" / "data")._db() as db:
         db.execute("DELETE FROM lab_seals")
     ok(client.post(url + "/evaluate-final"))  # the one claim is still there
+
+
+def listed_ticks(report):
+    return [a["time"] for a in report["anomalies"] if a["kind"] == "bad_tick"]
+
+
+def test_the_import_report_keeps_bad_ticks_outside_the_seal_and_hides_the_rest(dirs):
+    client = new_world(dirs / "report")
+    text = market(0)
+    before = upload(client, text, "XAUUSD")["report"]
+    assert listed_ticks(before) == list(SPIKES) and before["bad_ticks"] == 2
+    add_seal(dirs / "report", *SEAL)
+    listed = ok(client.get("/api/datasets"))[0]["report"]
+    again = upload(client, text, "XAUUSD")["report"]
+    for report in (listed, again):
+        assert listed_ticks(report) == [SPIKES[0]] and report["bad_ticks"] == 1
+    assert upload(client, text, "XPTUSD")["report"] == before  # another market: nothing is sealed there
+
+
+@pytest.mark.parametrize("minutes,hidden", [(5, True), (11, True), (12, False)])
+def test_a_bad_tick_judged_with_sealed_neighbours_is_hidden_too(dirs, minutes, hidden):
+    """The detector looks ten bars to either side, so a tick just before a seal was judged with sealed bars."""
+    client = new_world(dirs / "near")
+    upload(client, market(0), "XAUUSD")
+    add_seal(dirs / "near", SPIKES[0] + (minutes - 1) * MIN, SPIKES[0] + 60 * MIN)
+    report = ok(client.get("/api/datasets"))[0]["report"]
+    assert (SPIKES[0] not in listed_ticks(report)) is hidden
+
+
+def test_a_cut_list_of_bad_ticks_says_no_count_under_a_seal(dirs):
+    """Only the first 50 are listed; how many of the others are sealed cannot be told, so none is shown."""
+    client = new_world(dirs / "many")
+    times = ms("2024-01-23 00:00") + MIN * np.arange(3000)
+    price = np.full(3000, 2000.0)
+    high, volume = price + 1, np.full(3000, 10)
+    high[20:2420:40], volume[20:2420:40] = 2400, 1
+    report = upload(client, csv_text(times, price, high, price - 1, price, volume), "XAUUSD")["report"]
+    assert report["bad_ticks"] == 60 and len(listed_ticks(report)) == 50
+    add_seal(dirs / "many", int(times[2900]), int(times[-1]))
+    shown = ok(client.get("/api/datasets"))[0]["report"]
+    assert shown["bad_ticks"] is None and listed_ticks(shown) == []
 
 
 # ---- 2b: candles around a clock change (a bar there is longer than its name)
