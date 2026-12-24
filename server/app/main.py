@@ -1199,7 +1199,7 @@ def create_app(data_dir, strategies_dir, indicators_dir, script_timeout: float =
         return gate.censor_study(view)
 
     def guard_development(study, what):
-        guard(study["symbol"], study["development"]["start"], gate.development_end(study), what, unseal=study["id"])
+        guard(study["symbol"], gate.development_start(study), gate.development_end(study), what, unseal=study["id"])
 
     def study_dev_range(info, request, tf_ms):
         start = info["start"] if request.start is None else request.start
@@ -1303,15 +1303,20 @@ def create_app(data_dir, strategies_dir, indicators_dir, script_timeout: float =
             ctl.progress(0, total, "Seleksi")
 
             matrix = [[{} for _ in grid] for _ in folds]
+            looked, floors = set(), []
+            # a coarse bar that reaches into the final period is left out, not asked for and refused
+            last_minute = final_start - 1 - (gate._bar_span({"dataset_id": study["dataset_id"]}) or 0)
             with scripts.batch_session():
                 def window(first, last, params, cfg):
                     first, last = low + first, low + last
                     end = int(base_time[int(full["first"][last]) - 1]) if last < len(times) else int(base_time[-1])
                     body = BacktestRequest(dataset_id=study["dataset_id"], strategy=study["strategy"],
                                            timeframe=study["timeframe"], params=params, config=cfg, start=int(times[first]),
-                                           end=min(end, final_start - 1), day_tz=study["day_tz"], day_hour=study["day_hour"])
+                                           end=min(end, last_minute), day_tz=study["day_tz"], day_hour=study["day_hour"])
                     ctl.check()
                     result = scripts.execute(job("backtest", path, body), script_timeout, ctl.event)
+                    looked.update(result.get("higher_timeframes") or [])
+                    floors.append(result.get("history_from"))
                     done[0] += 1
                     ctl.progress(done[0], total, "Seleksi")
                     return {key: result["metrics"].get(key) for key in ("trades", "net_profit", "max_drawdown_percent")}
@@ -1326,6 +1331,8 @@ def create_app(data_dir, strategies_dir, indicators_dir, script_timeout: float =
                             "fold": f + 1, "part": part, "candidates": len(grid),
                             "start": fold[span + "_start_time"], "end": fold[span + "_end_time"]})
             outcome = validation.finite_safe(selection.evaluate(grid, matrix, study["criteria"]))
+            outcome["overfitting"]["history"] = {"looked": bool(looked),
+                                                 "from": None if None in floors else min(floors, default=None)}
         except BaseException as error:
             store.transition(study["id"], ("running",), status="created")
             store.audit_add(study["id"], "run_failed", {"error": str(getattr(error, "detail", error))})
@@ -1427,20 +1434,30 @@ def create_app(data_dir, strategies_dir, indicators_dir, script_timeout: float =
                   "lab-plan": lab_api.PlanRunRequest,
                   "lab-study": lab_api.StudyJobRequest}
 
+    def look_back(dataset_id, symbol, start, unseal=None):
+        """How far back a run that begins at `start` would look, asked before it is made."""
+        return gate.look_back_start({"dataset_id": dataset_id,
+                                     "history_from": gate.history_floor(symbol, start, unseal)})
+
     def job_scope(kind, body):
         """[symbol, start, end] a job computes from, for the kinds whose result is kept inline. None: the result is a
         stored run (checked through it) or only names what was made (lab kinds, read again through the seals)."""
         try:
             if kind in ("sweep", "multi-timeframe"):
                 symbol = store.dataset(body.dataset_id)["symbol"]
-                return [symbol, gate.history_floor(symbol, body.start), gate.request_end(body.dataset_id, body.end)]
+                return [symbol, look_back(body.dataset_id, symbol, body.start), gate.request_end(body.dataset_id, body.end)]
             if kind in ("cost-sensitivity", "entry-variants", "experiment"):
                 run = store.run(body.run_id)
-                first = run.get("history_from") if kind == "entry-variants" else gate.data_start(run)
-                return [gate.symbol_of(run), first, gate.data_end(run)]
+                symbol = gate.symbol_of(run)
+                first = gate.look_back_start(run) if kind == "entry-variants" else gate.data_start(run)
+                if kind == "experiment":  # the variant may look back where the baseline did not
+                    behind = look_back(run["dataset_id"], symbol, run.get("start"))
+                    first = None if None in (first, behind) else min(first, behind)
+                return [symbol, first, gate.data_end(run)]
             if kind == "selection":
                 study = store.study(body.study_id)
-                return [study["symbol"], study["development"]["start"], gate.development_end(study)]
+                behind = look_back(study["dataset_id"], study["symbol"], study["development"]["start"], study["id"])
+                return [study["symbol"], behind, gate.development_end(study)]
         except NotFound:
             return None  # the job will fail for the same reason
         return None

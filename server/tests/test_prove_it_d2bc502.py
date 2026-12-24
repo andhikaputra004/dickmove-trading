@@ -286,3 +286,95 @@ def test_no_surface_names_the_final_candidate_of_a_sealed_development(client, di
         assert view["final"]["candidate"] is None and view["final"]["params"] is None, view["final"]
     markdown = client.get("/api/projects/%s/export.md" % project)
     assert markdown.status_code == 200 and "cand #" not in markdown.text
+
+
+# ---- found by the review of this fix
+
+
+def test_the_final_run_of_a_sealed_development_does_not_name_its_candidate(client, dirs):
+    from test_selection_api import ranked
+    _, study = ranked(client, dirs)
+    url = "/api/selection/%s" % study["id"]
+    eligible = next(r["index"] for r in study["ranking"] if r["eligible"])
+    ok(client.post(url + "/lock", json={"candidate": eligible}))
+    run_id = ok(client.post(url + "/evaluate-final"))["final"]["run_id"]
+    ok(client.get("/api/backtests/" + run_id))
+    seal(dirs, study["development"]["start"], study["development"]["end"])
+    assert client.get("/api/backtests/" + run_id).status_code == 403
+    listed = next(r for r in ok(client.get("/api/backtests")) if r["id"] == run_id)
+    assert listed["sealed"] is True and listed["params"] == {}
+
+
+TUNED_PEEK = """
+PARAMS = {'x': 1}
+def on_bar(ctx):
+    ctx.tf("H4")
+    if not ctx.position:
+        c = float(ctx.closes[-1])
+        ctx.buy(sl=c - 3.0, tp=c + 3.0)
+"""
+
+
+def test_a_study_that_looked_back_is_closed_by_a_seal_over_that_history(client, dirs):
+    write(dirs, "tuned", TUNED_PEEK)
+    dataset = ok(upload(client, wavy(2000.0), "XAUUSD"))
+    start = ms("2025-01-09 00:00")
+    study = ok(client.post("/api/selection", json=dict(
+        dataset_id=dataset["id"], strategy="tuned", timeframe="M15", start=start, axes=[{"param": "x", "values": [1, 2]}],
+        n_folds=2, final_fraction=.2, criteria={"min_test_trades": 1})))
+    url = "/api/selection/%s" % study["id"]
+    assert ok(client.post(url + "/run"))["ranking"]
+    seal(dirs, ms("2025-01-02 00:00"), start - 1)
+    shown = ok(client.get(url))
+    assert shown["ranking"] is None and shown["sealed"] is True
+    assert client.post(url + "/lock", json={"candidate": 0}).status_code == 403
+
+
+def test_an_experiment_job_is_refused_when_its_variant_looked_into_a_seal(client, dirs, pair):
+    import time
+    write(dirs, "maybe", """
+PARAMS = {"peek": 0}
+def on_bar(ctx):
+    if ctx.params["peek"]:
+        ctx.tf("D1")
+    if not ctx.position:
+        c = float(ctx.closes[-1])
+        ctx.buy(sl=c - 3.0, tp=c + 3.0)
+""")
+    base = ok(run(client, pair[1], "maybe"))
+    job = ok_job(client, dict(kind="experiment", request=dict(
+        run_id=base["id"], hypothesis="h", change={"type": "param", "name": "peek",
+                                                   "value": 1})))
+    for _ in range(200):
+        if client.get("/api/jobs/" + job).json()["status"] in ("done", "failed"):
+            break
+        time.sleep(.1)
+    ok(client.get("/api/jobs/%s/result" % job))
+    seal(dirs, *SEAL)
+    assert client.get("/api/jobs/%s/result" % job).status_code == 403
+
+
+@pytest.mark.parametrize("step,bars", [(24 * HOUR, 910), (4 * HOUR, 900)])
+def test_a_study_on_coarse_data_can_still_run_beside_its_own_seal(client, dirs, step, bars):
+    write(dirs, "tuned", "PARAMS = {'x': 1}\n" + HOLD)
+    rows, t = [], ms("2023-01-02 00:00" if step == 24 * HOUR else "2023-01-02 22:00")
+    while len(rows) < bars:
+        if datetime.fromtimestamp(t / 1000, timezone.utc).weekday() < 5:
+            price = 2000 + len(rows) % 11
+            rows.append((datetime.fromtimestamp(t / 1000, timezone.utc).strftime("%Y-%m-%d %H:%M"),
+                         price, price + 1, price - 1, price, 1))
+        t += step
+    dataset = ok(upload(client, csv(rows), "XAUUSD"))
+    study = ok(client.post("/api/selection", json=dict(
+        dataset_id=dataset["id"], strategy="tuned", timeframe="D1", axes=[{"param": "x", "values": [1, 2]}],
+        n_folds=2, final_fraction=.2, criteria={"min_test_trades": 1})))
+    assert ok(client.post("/api/selection/%s/run" % study["id"]))["status"] == "ranked"
+
+
+def test_a_seal_older_than_the_data_closes_no_old_run(client, dirs, pair):
+    made = ok(run(client, pair[0], "peek"))
+    from test_temuan_d65dbb6 import forget_last
+    forget_last(dirs, made["id"], True, history_from=None)
+    seal(dirs, ms("2020-01-01 00:00"), ms("2020-02-01 00:00"))
+    ok(client.get("/api/backtests/" + made["id"]))
+    ok(client.get("/api/runs/%s/diagnosis" % made["id"]))

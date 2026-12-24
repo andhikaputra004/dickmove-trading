@@ -83,7 +83,14 @@ class Gate:
         looked = run.get("higher_timeframes")
         if looked is not None and not looked:
             return run.get("start")
-        return run.get("history_from")
+        return self.look_back_start(run)
+
+    def look_back_start(self, run: dict):
+        """The earliest minute there was to look back to: the floor the run was given, else the first bar of the data."""
+        if run.get("history_from") is not None:
+            return run["history_from"]
+        info = self.store.dataset_optional(run.get("dataset_id"))
+        return info.get("start") if info else None
 
     def request_end(self, dataset_id, end):
         """The last minute a request up to `end` reads: a coarse base bar that opens by then reaches past it."""
@@ -125,6 +132,13 @@ class Gate:
         slack = HOUR if info["base_seconds"] >= TIMEFRAMES["H4"] else 0  # a day of a clock change is an hour longer
         return int(info["base_seconds"]) * 1000 - 1 + slack
 
+    def development_start(self, study: dict):
+        """The same for the start of a study's development data: its windows may have looked back past it (ctx.tf)."""
+        history = (study.get("overfitting") or {}).get("history")
+        if history is not None and not history["looked"]:
+            return (study.get("development") or {}).get("start")
+        return self.look_back_start({"dataset_id": study.get("dataset_id"), "history_from": history and history["from"]})
+
     def development_end(self, study: dict):
         """The same for the development period of a selection study, whose windows stop before the final period."""
         development, final = study.get("development") or {}, study.get("final_period") or {}
@@ -135,11 +149,21 @@ class Gate:
 
     def guard_run(self, run: dict, what: str) -> dict:
         self.guard(self.symbol_of(run), self.data_start(run), self.data_end(run), what)
+        self._guard_choice(run, what)
         return run
+
+    def _chose(self, run_id) -> list:
+        """The studies whose final run this is: its params are what their development data chose."""
+        return [study for study in self.store.studies() if run_id and (study.get("final") or {}).get("run_id") == run_id]
+
+    def _guard_choice(self, run: dict, what: str):
+        for study in self._chose(run.get("id")):
+            self.guard(study.get("symbol"), self.development_start(study), self.development_end(study), what, study["id"])
 
     def guard_look_back(self, run: dict, what: str) -> dict:
         """For a report that reads the bars before an entry, whether or not the strategy did."""
-        self.guard(self.symbol_of(run), run.get("history_from"), self.data_end(run), what)
+        self.guard(self.symbol_of(run), self.look_back_start(run), self.data_end(run), what)
+        self._guard_choice(run, what)
         return run
 
     def run_sealed(self, summary: dict) -> bool:
@@ -147,7 +171,8 @@ class Gate:
             symbol = self.symbol_of(summary)
         except (KeyError, NotFound):
             return True  # a run that cannot say which market it is from stays closed
-        return self.sealed(symbol, self.data_start(summary), self.data_end(summary))
+        return self.sealed(symbol, self.data_start(summary), self.data_end(summary)) \
+            or any(self.development_sealed(study) for study in self._chose(summary.get("id")))
 
     def censor_run(self, summary: dict) -> dict:
         if not self.run_sealed(summary):
@@ -179,8 +204,7 @@ class Gate:
 
     def development_sealed(self, study: dict) -> bool:
         """Under a seal of somebody else, over the data the ranking was computed from."""
-        development = study.get("development") or {}
-        return self.sealed(study.get("symbol"), development.get("start"), self.development_end(study), study.get("id"))
+        return self.sealed(study.get("symbol"), self.development_start(study), self.development_end(study), study.get("id"))
 
     def censor_audit(self, study: dict, rows: list) -> list:
         if not self.development_sealed(study):
