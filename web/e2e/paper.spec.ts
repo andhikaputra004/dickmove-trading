@@ -1,4 +1,4 @@
-import { expect, test } from '@playwright/test'
+import { expect, test, type TestInfo } from '@playwright/test'
 
 // Synthetic M1 bid/ask: a seeded random walk on weekdays in 2024 (already past: the protocol is exploration)
 const START = Date.UTC(2024, 0, 7, 22, 0)
@@ -22,7 +22,11 @@ function segments() {
   return [lines.slice(0, half), lines.slice(half)].map((part) => Buffer.from(head + part.join('\n') + '\n'))
 }
 
-test('paper works without a dataset: freeze, import two segments, pause, check replay', async ({ page }) => {
+// evidence stays in the run's own output folder; the tracked copies are rewritten only on request
+const shot = (info: TestInfo, name: string) =>
+  process.env.UPDATE_DOCS_SCREENSHOTS === '1' ? `../docs/paper/bukti/${name}` : info.outputPath(name)
+
+test('paper works without a dataset: freeze, import two segments, pause, check replay', async ({ page }, testInfo) => {
   test.setTimeout(120_000)
   const errors: string[] = []
   page.on('pageerror', (e) => errors.push(e.message))
@@ -34,7 +38,7 @@ test('paper works without a dataset: freeze, import two segments, pause, check r
   await page.getByLabel('Hak pakai data').fill('buatan sendiri')
   await page.getByLabel('Jendela mulai (UTC)').fill('2024-01-10T00:00')
   await page.getByLabel('Jendela akhir (UTC)').fill('2024-03-01T00:00')
-  await page.screenshot({ path: '../docs/paper/bukti/01-freeze.png' })
+  await page.screenshot({ path: shot(testInfo, '01-freeze.png') })
   await page.getByRole('button', { name: 'Bekukan protokol' }).click()
   await expect(page.getByTestId('paper-digest')).toHaveText(/^[0-9a-f]{64}$/)
   await expect(page.getByText('FROZEN ·', { exact: false }).first()).toBeVisible()
@@ -46,7 +50,7 @@ test('paper works without a dataset: freeze, import two segments, pause, check r
   await input.setInputFiles({ name: 'b.csv', mimeType: 'text/csv', buffer: second })
   await expect(page.getByText('Segmen 2: diterima', { exact: false })).toBeVisible({ timeout: 60_000 })
   await expect(page.getByTestId('paper-timeline').locator('li').first()).toBeVisible()
-  await page.screenshot({ path: '../docs/paper/bukti/02-berjalan.png' })
+  await page.screenshot({ path: shot(testInfo, '02-berjalan.png') })
 
   // another tab resumes behind this page: the first press is refused, the page reloads, the second one works
   const [attempt] = await (await page.request.get('/api/paper/attempts')).json()
@@ -61,9 +65,9 @@ test('paper works without a dataset: freeze, import two segments, pause, check r
   await expect(page.getByTestId('paper-replay')).toContainText('Replay konsisten: ya', { timeout: 60_000 })
   await expect(page.getByTestId('paper-evidence')).toContainText('tidak (mode deskriptif)')
   await page.getByTestId('paper-replay').scrollIntoViewIfNeeded()
-  await page.screenshot({ path: '../docs/paper/bukti/03-replay.png' })
+  await page.screenshot({ path: shot(testInfo, '03-replay.png') })
   await page.getByText('D harian berpasangan', { exact: false }).scrollIntoViewIfNeeded()
-  await page.screenshot({ path: '../docs/paper/bukti/04-harian.png' })
+  await page.screenshot({ path: shot(testInfo, '04-harian.png') })
 
   await page.reload()
   await page.getByRole('button', { name: 'Paper', exact: true }).click()

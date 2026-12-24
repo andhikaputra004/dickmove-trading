@@ -1,11 +1,24 @@
 #!/bin/sh
-# Every check: API tests, type check, unit tests, build, browser tests.
+# Every check, the same ones CI runs: invariants, Rust, API tests (Rust engine and pure Python), type check, unit
+# tests, build, browser tests. It fails when a tracked file differs afterwards.
 set -e
 cd "$(dirname "$0")"
+# what differs from the last commit before the run; on a clean tree this check is `git diff --exit-code`
+before=$(git diff HEAD --binary | git hash-object --stdin)
+.venv/bin/python scripts/check_invariants.py
+cargo test --workspace --locked
 .venv/bin/pytest -q server
-cd web
-npm run typecheck
-npx vitest run
-npx vite build
-npx playwright test
-npx playwright test -c playwright.diag.config.ts
+DICKMOVE_RUST_ENGINE=0 .venv/bin/pytest -q server
+(
+  cd web
+  npm run typecheck
+  npx vitest run
+  npx vite build
+  npx playwright test
+  npx playwright test -c playwright.diag.config.ts
+)
+if [ "$(git diff HEAD --binary | git hash-object --stdin)" != "$before" ]; then
+  git diff HEAD --stat
+  echo "test.sh: tes mengubah file terlacak" >&2
+  exit 1
+fi
