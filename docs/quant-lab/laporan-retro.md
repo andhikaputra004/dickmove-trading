@@ -4,7 +4,7 @@ Branch `Andhika/quant-lab-retro`, di atas `6baa1b6834f8949cf899e2aa7135bd7d1131b
 (`origin/Andhika/quant-lab-temuan-d65dbb6`). Tidak ada merge, rilis, promosi, holdout asli, broker, atau order.
 Semua data sintetis. Kalibrasi tetap `batch-t-v2`, `CALIBRATED = False`, v3 nonaktif.
 
-Kode yang diuji CI: `0d6f97e40bae93b18e96b8316ffbe9af8c49229a`. Sesudah commit itu hanya laporan ini yang ditambahkan.
+Kode yang diuji CI: `afbef75addb21163a779fa5f4e834d2c8e60bed4`. Sesudah commit itu hanya laporan ini yang berubah.
 
 ## Perubahan kode produksi (untuk uji ulang)
 
@@ -101,8 +101,9 @@ Reviewer baru di tiap putaran.
 | 4 | `944c15d` | 1 P1 (`setup.sh` memperingatkan juga saat build berhasil) |
 | 5 | `88affd7` | bersih |
 | 6 | `fb8bf1f` | 2 nit di laporan (keterangan angka rollback, satu nomor baris) |
+| 7 | `ee94857` | bersih |
 
-Perbaikan nit putaran 6 direview lagi sebelum di-push; hasil putaran itu ada di laporan penutup tugas, bukan di berkas ini.
+Commit sesudah `ee94857` direview lagi sebelum laporan penutup tugas dikirim.
 
 P0 putaran 1: 39 probe "403" kosong, karena holdout Lab juga menutup simbol yang dipakai probe.
 
@@ -125,6 +126,11 @@ P0 putaran 1: 39 probe "403" kosong, karena holdout Lab juga menutup simbol yang
   dan tidak punya Python 3.9. Perbaikan: pin `ubuntu-24.04` (`0d6f97e`).
 - Run kedua `51498998521` (`0d6f97e`): `rust`, `server-rust`, `server-python-only`, `web-e2e` **semuanya sukses**.
   <https://github.com/andhikaputra004/dickmove-trading/actions/runs/51498998521>
+- Run `51504916613` (`ee94857`, hanya mengubah laporan ini): `web-e2e` **gagal** di `npx playwright test`; tiga job
+  lain sukses. Tes yang gagal tidak diketahui: log butuh login dan tidak ada artifact.
+  Empat kali jalan lokal di bawah beban CPU semuanya lulus 29/29. Anggap ada satu tes flaky yang belum ditemukan.
+- Run `51508678473` (`afbef75`): keempat job **sukses**. Commit itu menambah reporter `github`, sehingga kegagalan
+  berikutnya menyebut nama tes di anotasi run.
 - Peringatan tersisa: Node 20 usang pada action.
 
 ## Rollback
@@ -137,6 +143,7 @@ Angka 18 itu dari 23 kriteria penilaian rilis; angka 58 di tabel poin 1 dihitung
 
 - Skill fase `plan-ke-pr` tidak ada di mesin ini; fase itu dijalankan manual.
 - `gh` belum login; PR tidak dibuat.
+- Satu kegagalan `web-e2e` di CI belum terjelaskan (lihat di atas).
 - `act` dan Docker tidak tersedia, jadi workflow tidak disimulasikan lokal selain menjalankan perintahnya.
 - Belum diuji: Windows, Linux di luar runner CI.
 - Belum di-merge dan belum dirilis.
