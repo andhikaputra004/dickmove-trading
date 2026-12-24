@@ -109,6 +109,7 @@ SEAL = (ms("2024-01-29 00:00"), ms("2024-02-02 23:59"))
 AFTER = ms("2024-02-05 12:00")
 AFTER_END = ms("2024-02-09 00:00")
 BEFORE_END = ms("2024-01-26 00:00")
+LAB_SYMBOLS = ("XAGUSD", "XZNUSD")
 PAPER_SEAL = (ms("2025-02-11 12:00"), ms("2025-02-11 18:00"))
 
 
@@ -184,7 +185,8 @@ def build(client, shift):
     """Everything a person could have made before anybody sealed the period. Returns the names of it."""
     w = {}
     gold = upload(client, market(shift), "XAUUSD")["id"]
-    silver = upload(client, market(shift, seed=9), "XAGUSD")["id"]
+    # the Lab has its own markets: its holdout must not be what closes a probe on XAUUSD
+    silver, zinc = (upload(client, market(shift, seed=seed), symbol)["id"] for seed, symbol in zip((5, 9), LAB_SYMBOLS))
     w["ds"] = gold
     w["project"] = ok(client.post("/api/projects", json={"name": "p"}))["id"]
     body = dict(dataset_id=gold, strategy="diag", timeframe="M15", config={"contract_size": 1, "lots": 1,
@@ -195,6 +197,9 @@ def build(client, shift):
     w["clean"] = ok(client.post("/api/backtests", json=dict(body, end=BEFORE_END)))["id"]
     w["logged"] = ok(client.post("/api/backtests", json=dict(
         dataset_id=gold, strategy="mtf_trend_pullback", timeframe="M15", decision_log=True)))["id"]
+    # after the sealed period, without ctx.tf: open itself, closed to whatever reads the bars before its entries
+    w["later"] = ok(client.post("/api/backtests", json=dict(body, strategy="plain", start=AFTER, end=AFTER_END)))["id"]
+    w["job_variants"] = finished(client, "entry-variants", {"run_id": w["later"]})
     w["wf"] = ok(client.post("/api/backtests/walk-forward", json=dict(body, n_folds=2)))["id"]
     w["experiment"] = ok(client.post("/api/experiments", json={
         "run_id": w["run"], "change": {"type": "param", "name": "every", "value": 9}}))["id"]
@@ -227,12 +232,12 @@ def build(client, shift):
         w["study_" + name] = made
 
     protocols = []
-    for dataset in (gold, silver):
+    for dataset in (silver, zinc):
         made = ok(client.post("/api/lab/protocols", json=lab_draft(dataset)))["id"]
         ok(client.post("/api/lab/protocols/%s/freeze" % made))
         protocols.append(made)
     w["protocol"], w["protocol2"] = protocols
-    w["loose"] = ok(client.post("/api/lab/protocols", json=lab_draft(gold, rule={"wait_bars": 6})))["id"]
+    w["loose"] = ok(client.post("/api/lab/protocols", json=lab_draft(silver, rule={"wait_bars": 6})))["id"]
     w["attempt"] = ok(client.post("/api/lab/protocols/%s/attempts" % w["protocol"],
                                   json={"idempotency_key": "a1"}))["attempt"]["id"]
     ok(client.post("/api/lab/protocols/%s/attempts" % w["protocol2"], json={"idempotency_key": "a2"}))
@@ -309,7 +314,7 @@ B = "/api/backtests"
 probe("POST", B, "over the seal", 403, post(B, lambda w: w["request"]))
 probe("POST", B, "before the seal", 200, post(B, lambda w: dict(w["request"], end=BEFORE_END)))
 probe("POST", B, "ctx.tf after the seal", 200, post(B, lambda w: later(w, strategy="peek")))
-probe("POST", B, "W1 after the seal", 200, post(B, lambda w: later(w, strategy="hold", timeframe="H4")))
+probe("POST", B, "W1 after the seal", 200, post(B, lambda w: dict(later(w, strategy="hold", timeframe="W1"), end=None)))
 probe("POST", B + "/walk-forward", "after the seal", 200,
       post(B + "/walk-forward", lambda w: later(w, strategy="peek", n_folds=2)))
 probe("POST", B + "/walk-forward", "over the seal", 403, post(B + "/walk-forward", lambda w: dict(w["request"], n_folds=2)))
@@ -352,6 +357,13 @@ probe("GET", "/api/experiments", "list", 200, get("/api/experiments"))
 probe("GET", "/api/experiments/{experiment_id}", "over", 403, get("/api/experiments/{experiment}"))
 probe("POST", "/api/experiments", "over", 403, post("/api/experiments", lambda w: {
     "run_id": w["run"], "change": {"type": "param", "name": "every", "value": 13}}))
+
+probe("GET", B + "/{run_id}", "after the seal, read no history", 200, get(B + "/{later}"))
+for name in ("diagnosis", "diagnosis.csv", "entry-exit", "findings"):
+    probe("GET", "/api/runs/{run_id}/" + name, "looks back into it", 403, get("/api/runs/{later}/" + name))
+probe("POST", "/api/runs/{run_id}/entry-variants", "looks back into it", 403,
+      post("/api/runs/{later}/entry-variants", lambda w: {"run_id": w["later"]}))
+probe("GET", "/api/jobs/{job_id}/result", "looks back into it", 403, get("/api/jobs/{job_variants}/result"))
 
 # jobs that finished before the seal
 probe("GET", "/api/jobs", "list", 200, get("/api/jobs"))
@@ -489,28 +501,33 @@ def told(response):
     return re.sub(r"\b%d-\d\d-\d\d[T ]\d\d:\d\d(:\d\d(\.\d+)?)?(Z|\+00:00)?" % datetime.now().year, "<time>", text)
 
 
+def seal_everything(root):
+    add_seal(root, *SEAL)
+    for symbol in ("XCUUSD", "XPTUSD", "XPDUSD") + LAB_SYMBOLS:
+        add_seal(root, *SEAL, symbol=symbol, name="probe-" + symbol)
+    add_seal(root, *PAPER_SEAL, symbol="EURUSD", name="probe-paper")
+
+
 @pytest.fixture(scope="module")
 def answers(tmp_path_factory):
-    """Both worlds, built the same way, sealed the same way, asked the same things in the same order."""
-    out = []
-    for name, shift in (("a", 0), ("b", 7000)):
+    """Three worlds built and asked the same way: A and B are sealed and differ only inside the seal; the control is
+    never sealed, so whatever it refuses is not refused because of a seal."""
+    out = {}
+    for name, shift, sealed in (("a", 0, True), ("b", 7000, True), ("control", 0, False)):
         root = tmp_path_factory.mktemp(name)
         logged = (SERVER.parent / "strategies" / "mtf_trend_pullback.py").read_text()
         with new_world(root) as client:
             (root / "strategies" / "mtf_trend_pullback.py").write_text(logged)
             world = build(client, shift)
-            sealed_price = client.get("/api/datasets/%s/candles" % world["ds"],
-                                      params={"timeframe": "D1", "limit": 50000}).json()["candles"]
-            visible = max(c["high"] for c in sealed_price)
-            add_seal(root, *SEAL)
-            for symbol in ("XCUUSD", "XPTUSD", "XPDUSD"):
-                add_seal(root, *SEAL, symbol=symbol, name="probe-" + symbol)
-            add_seal(root, *PAPER_SEAL, symbol="EURUSD", name="probe-paper")
+            candles = client.get("/api/datasets/%s/candles" % world["ds"],
+                                 params={"timeframe": "D1", "limit": 50000}).json()["candles"]
+            if sealed:
+                seal_everything(root)
             got = {}
             for method, route, case, _, send in PROBES:
                 response = send(client, world)
                 got[method, route, case] = (response.status_code, told(response), response.text[:600])
-        out.append((got, visible))
+        out[name] = (got, max(c["high"] for c in candles))
     return out
 
 
@@ -529,18 +546,25 @@ def test_every_api_route_is_probed_or_exempt(dirs):
 
 
 def test_the_two_worlds_really_differ_before_the_seal(answers):
-    assert answers[0][1] < 5000 < answers[1][1]
+    assert answers["a"][1] < 5000 < answers["b"][1]
+
+
+def test_only_the_seal_makes_a_probe_refuse(answers):
+    hollow = ["%s %s [%s]" % (method, route, case) for method, route, case, status, _ in PROBES
+              if status == 403 and answers["control"][0][method, route, case][0] == 403]
+    assert not hollow, "probe ini 403 juga tanpa segel, jadi tidak menguji segel: %s" % hollow
 
 
 @pytest.mark.parametrize("method,route,case,status",
                          [p[:4] for p in PROBES], ids=["%s %s [%s]" % p[:3] for p in PROBES])
 def test_a_sealed_period_changes_no_answer(answers, method, route, case, status):
-    (status_a, said_a, raw_a), (status_b, said_b, raw_b) = (world[0][method, route, case] for world in answers)
+    (status_a, said_a, raw_a), (status_b, said_b, raw_b) = (answers[name][0][method, route, case] for name in "ab")
     if status_a == status_b == 403:
         assert status == 403, "ditolak, padahal kontrolnya harus %d: %s" % (status, raw_a)
         return
     assert (status_a, status_b) == (status, status), "A %s %s | B %s %s" % (status_a, raw_a, status_b, raw_b)
-    assert said_a == said_b, first_difference(said_a, said_b)
+    if said_a != said_b:  # not `assert ==`: pytest would spend minutes diffing megabytes
+        pytest.fail(first_difference(said_a, said_b), pytrace=False)
 
 
 def first_difference(a, b):
@@ -570,6 +594,46 @@ def test_a_sealed_development_names_no_choice(dirs):
     assert client.get("/api/backtests/" + run_id).status_code == 403
 
 
+def locked_study(dirs, name):
+    client = new_world(dirs / name)
+    dataset = upload(client, small_market(), "XAUUSD")["id"]
+    study = ok(client.post("/api/selection", json=dict(
+        dataset_id=dataset, strategy="plain", timeframe="M15", axes=[{"param": "every", "values": [7, 9]}], n_folds=2,
+        final_fraction=.2, criteria={"min_test_trades": 1})))
+    url = "/api/selection/%s" % study["id"]
+    ranking = ok(client.post(url + "/run"))["ranking"]
+    ok(client.post(url + "/lock", json={"candidate": next(r["index"] for r in ranking if r["eligible"])}))
+    return client, study, url
+
+
+def test_the_audit_of_a_sealed_development_tells_no_result(dirs):
+    client, study, url = locked_study(dirs, "audit")
+    assert any(row["detail"] for row in ok(client.get(url + "/audit")) if row["action"] == "ranked")
+    add_seal(dirs / "audit", study["development"]["start"], study["development"]["end"])
+    for row in ok(client.get(url + "/audit")):
+        assert row["action"] in ("created", "criteria_saved", "access_denied") or row["detail"] == {}, row
+
+
+def test_a_seal_over_the_final_period_hides_the_final_result(dirs):
+    client, study, url = locked_study(dirs, "final")
+    assert ok(client.post(url + "/evaluate-final"))["final"]["run_id"]
+    period = study["final_period"]
+    add_seal(dirs / "final", period["start"], period["end"])
+    view = ok(client.get(url))
+    assert view["final"] is None and view["sealed"] is True and view["ranking"]
+
+
+def test_a_final_evaluation_under_somebody_elses_seal_is_refused_and_not_spent(dirs):
+    client, study, url = locked_study(dirs, "claim")
+    period = study["final_period"]
+    add_seal(dirs / "claim", period["start"], period["end"])
+    assert client.post(url + "/evaluate-final").status_code == 403
+    assert ok(client.get(url))["status"] == "locked"
+    with Store(dirs / "claim" / "data")._db() as db:
+        db.execute("DELETE FROM lab_seals")
+    ok(client.post(url + "/evaluate-final"))  # the one claim is still there
+
+
 # ---- 2b: candles around a clock change (a bar there is longer than its name)
 
 
@@ -593,7 +657,8 @@ def fall_back(request, tmp_path_factory):
 def test_no_candle_of_a_clock_change_shows_a_sealed_minute(fall_back, timeframe, day_hour):
     shown = [ok(client.get("/api/datasets/%s/candles" % dataset, params={
         "timeframe": timeframe, "day_hour": day_hour, "limit": 50000}))["candles"] for client, dataset in fall_back]
-    assert shown[0] and shown[0] == shown[1], "lilin %s yang menyeberangi segel ikut tampil" % timeframe
+    same = shown[0] == shown[1]
+    assert shown[0] and same, "lilin %s yang menyeberangi segel ikut tampil" % timeframe
 
 
 def test_a_week_is_judged_by_its_last_minute_not_the_open_of_its_last_candle(dirs):
@@ -673,6 +738,12 @@ def files_of(root):
     return out
 
 
+def unchanged(root, before):
+    now = files_of(root)
+    changed = sorted(str(key) for key in set(now) | set(before) if now.get(key) != before.get(key))
+    assert not changed, "berubah: %s" % changed
+
+
 def small_market(days=30):
     return market(0, days=days)
 
@@ -742,7 +813,7 @@ def test_a_seal_writer_times_out_on_the_lock_of_another_process_and_leaves_nothi
     finally:
         release(holder)
     assert response.status_code == 503, "%d %s" % (response.status_code, response.text[:300])
-    assert files_of(root) == before
+    unchanged(root, before)
     monkeypatch.setattr(storage, "SEAL_WAIT_SECONDS", 30)
     ok(write())
     assert not list((root / "data").rglob("*.tmp"))
@@ -761,7 +832,7 @@ def test_a_seal_writer_waits_for_another_process_and_then_writes(dirs, monkeypat
             pending = pool.submit(write)
             time.sleep(1.5)
             assert not pending.done(), "menulis selagi proses lain memegang kunci segel"
-            assert files_of(root) == before
+            unchanged(root, before)
         finally:
             release(holder)
         ok(pending.result(60))
@@ -788,5 +859,5 @@ def test_a_seal_writer_that_fails_leaves_no_file_behind(dirs, monkeypatch, write
         patched.setattr("%s.%s" % (owner, name), broken)
         with pytest.raises(OSError):
             write()
-    assert files_of(root) == before
+    unchanged(root, before)
     ok(write())
