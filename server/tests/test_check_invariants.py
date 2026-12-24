@@ -38,6 +38,7 @@ def findings(tmp_path, source, name="lab/extra.py"):
     "def f(t):\n    step: int = TIMEFRAMES[t]\n    return step * 1000\n",
     "def f(t):\n    step, other = TIMEFRAMES[t], 1\n    return step * 1000\n",
     "def f(t, x):\n    x *= TIMEFRAMES[t]\n    return x\n",
+    "def f(t):\n    s = TIMEFRAMES[t]\n    s *= 1000\n    return s\n",
     "def f(self):\n    led = self.ledger\n    led.freeze('x', {})\n",
 ])
 def test_a_regression_is_a_finding(tmp_path, source):

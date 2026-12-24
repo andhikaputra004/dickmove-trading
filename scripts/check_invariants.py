@@ -132,7 +132,7 @@ def check_sources(root):
                         yield "%s: CALIBRATED harus False tanpa praregistrasi (calibration)" % where(node.lineno)
             product = isinstance(node, ast.BinOp) and isinstance(node.op, ast.Mult) and nominal_length(node, aliases)
             grown = isinstance(node, ast.AugAssign) and isinstance(node.op, ast.Mult) \
-                and timeframe_lookup(node.value, aliases)
+                and (timeframe_lookup(node.value, aliases) or timeframe_lookup(node.target, aliases))
             if (product or grown) and node.lineno not in seen and rel not in ("aggregate.py", "sealing.py"):
                 seen.add(node.lineno)
                 used[function] = used.get(function, 0) + 1
