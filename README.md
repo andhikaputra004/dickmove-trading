@@ -11,6 +11,9 @@ which is a React + [KLineChart](https://klinecharts.com) front end. Everything r
 | Python | 3.9 or newer (with `venv` and `pip`) | `python3 --version` |
 | Node.js | 20.19+ or 22.12+ (includes `npm`) | `node --version` |
 | Git | any recent version | `git --version` |
+| Rust (`cargo`) | stable, from <https://rustup.rs> | `cargo --version` |
+
+Rust is optional for running the app and required for `./test.sh`. Without it the server uses the pure Python engine.
 
 Supported on macOS and Linux. On Windows, use WSL or Git Bash, because `setup.sh`, `start.sh` and `test.sh` are
 shell scripts. About 500 MB of disk space is needed (Python packages, `node_modules` and the Chromium browser used by
@@ -36,6 +39,9 @@ If the scripts are not executable, run `chmod +x setup.sh start.sh test.sh` firs
 3. Runs `npm install` in `web/`.
 4. Downloads Chromium for the Playwright end-to-end tests (`npx playwright install chromium`).
 
+Between steps 2 and 3, when `cargo` is installed, it installs `maturin` and builds the Rust engine with
+`maturin develop --release` (module `_dickmove_rs`). Run `./setup.sh` again after changing `rust/`.
+
 ## Manual install
 
 Use this if you cannot run the scripts.
@@ -44,6 +50,8 @@ Use this if you cannot run the scripts.
 python3 -m venv .venv
 .venv/bin/pip install --upgrade pip
 .venv/bin/pip install -r server/requirements.txt
+.venv/bin/pip install "maturin>=1.7,<2.0"          # optional, needs cargo
+VIRTUAL_ENV="$PWD/.venv" .venv/bin/maturin develop --release -m rust/dickmove-py/Cargo.toml
 
 cd web
 npm install
@@ -86,8 +94,9 @@ Set these environment variables before starting the server:
 ./test.sh
 ```
 
-This runs the Python API tests, the TypeScript type check, the unit tests, a production build and the Playwright
-browser tests. For a quicker check, run only the fast parts:
+This runs the static invariant checks, `cargo test`, the Python API tests twice (Rust engine, then pure Python), the
+TypeScript type check, the unit tests, a production build and the Playwright browser tests. It stops with an error
+when `_dickmove_rs` is not built, and when a tracked file was changed by the tests. For a quicker check, run only the fast parts:
 
 ```sh
 .venv/bin/pytest -q server

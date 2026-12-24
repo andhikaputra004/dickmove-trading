@@ -7,7 +7,8 @@ cd "$(dirname "$0")"
 before=$(git diff HEAD --binary | git hash-object --stdin)
 .venv/bin/python scripts/check_invariants.py
 cargo test --workspace --locked
-.venv/bin/pytest -q server
+# Rust mode is asked for by name: without _dickmove_rs (./setup.sh builds it) conftest.py stops the run
+DICKMOVE_RUST_ENGINE=1 .venv/bin/pytest -q server
 DICKMOVE_RUST_ENGINE=0 .venv/bin/pytest -q server
 (
   cd web

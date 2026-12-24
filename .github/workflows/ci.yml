@@ -33,7 +33,9 @@ jobs:
         with: { python-version: "3.9", cache: pip, cache-dependency-path: server/requirements.txt }
       - run: python -m venv .venv
       - run: .venv/bin/pip install -q -r server/requirements.txt
-      - run: DICKMOVE_RUST_ENGINE=0 .venv/bin/pytest -q server
+      - run: .venv/bin/python scripts/check_invariants.py
+      # no native module here; test_rust_parity.py compares against it and runs in server-rust
+      - run: DICKMOVE_RUST_ENGINE=0 .venv/bin/pytest -q server --ignore=server/tests/test_rust_parity.py
       - run: git diff --exit-code
 
   web-e2e:
