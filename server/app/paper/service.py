@@ -223,6 +223,8 @@ class Paper:
             total += len(steps)
 
     def resume_processing(self, attempt_id: str) -> dict:
+        self._attempt(attempt_id)
+        self._open(attempt_id)
         self._locked(attempt_id, lambda *a: None)
         return self.view(attempt_id)
 
@@ -232,6 +234,9 @@ class Paper:
             digest = hashlib.sha256(data).hexdigest()
             known = self.journal.one("SELECT * FROM segment WHERE attempt_id=? AND sha256=?", attempt_id, digest)
             if known:
+                with self.lock():  # even "you sent this before" is not said of a sealed attempt
+                    self._open(attempt_id)
+                    self.committed()
                 return dict(known, status="duplicate" if known["status"] == "accepted" else known["status"], applied=0)
             bars = parse_segment(data, tuple(manifest["holidays"]))
             start, stop = bars[0][0], bars[-1][0] + calendar.MINUTE
@@ -262,6 +267,7 @@ class Paper:
                        "applied": 0 if reason else len(fresh), "received_at": self.clock(),
                        "status": "quarantined" if reason else "accepted", "reason": reason}
             with self.lock():  # asked again where it counts: no seal can appear between this and the commit
+                self._open(attempt_id)
                 if self.sealed(SYMBOL, start, stop - 1):
                     raise Refused("Segmen menyentuh periode yang disegel Lab/seleksi.")
                 self.journal.append_inputs(attempt_id, token, [] if reason else [["bar"] + b for b in fresh],
@@ -270,6 +276,8 @@ class Paper:
             self._process(attempt_id, token, engine)
             return segment
 
+        self._attempt(attempt_id)
+        self._open(attempt_id)  # before anything is looked up or processed: a sealed attempt answers nothing
         return self._locked(attempt_id, work)
 
     def command(self, attempt_id: str, name: str, reason: str, expected_seq: int, key: str = None) -> dict:

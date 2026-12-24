@@ -114,7 +114,7 @@ class Lab:
         gate = Gate(self.store)
         touched = [run["id"] for run in self.store.runs()
                    if canonical_symbol(gate.symbol_or_none(run)) == symbol
-                   and selection.intersects(run.get("start"), gate.data_end(run), boundary, info["end"])]
+                   and selection.intersects(gate.data_start(run), gate.data_end(run), boundary, info["end"])]
         opened = [study["id"] for study in self.store.studies()
                   if canonical_symbol(study.get("symbol")) == symbol and study.get("status") == "final_evaluated"
                   and study["final_period"]["end"] >= boundary]

@@ -68,6 +68,32 @@ class Gate:
         except (KeyError, NotFound):
             return None
 
+    def history_floor(self, symbol, start, unseal=None):
+        """The first minute a computation that begins at `start` may look back to: a period sealed before it is not
+        history to it (warmup, ctx.tf). None: the beginning of the data."""
+        if start is None:
+            return None
+        ends = [seal["final_end"] for seal in self.store.seals(symbol)
+                if seal["study_id"] != unseal and seal["final_end"] < start]
+        return max(ends) + 1 if ends else None
+
+    def data_start(self, run: dict):
+        """The first minute the result was computed from: `start`, or where its history began when it could look back
+        (ctx.tf; a record that does not say is taken to have looked). None: the beginning of the data."""
+        looked = run.get("higher_timeframes")
+        if looked is not None and not looked:
+            return run.get("start")
+        return run.get("history_from")
+
+    def request_end(self, dataset_id, end):
+        """The last minute a request up to `end` reads: a coarse base bar that opens by then reaches past it."""
+        span = None if end is None else self._bar_span({"dataset_id": dataset_id})
+        if span is None:
+            return end
+        times = self.store.base(dataset_id)["time"]
+        at = int(np.searchsorted(times, end, side="right")) - 1
+        return end if at < 0 else max(int(end), int(times[at]) + span)
+
     def data_end(self, run: dict):
         """The last minute the result of a run was computed from. `end` is only the OPEN of its last candle; `last` is
         the last base minute it used. A list summary of an older run has no `last`, so the whole record is read; a
@@ -108,7 +134,12 @@ class Gate:
         return max(int(development["end"]), min(bound, int(final["start"]) - 1))
 
     def guard_run(self, run: dict, what: str) -> dict:
-        self.guard(self.symbol_of(run), run.get("start"), self.data_end(run), what)
+        self.guard(self.symbol_of(run), self.data_start(run), self.data_end(run), what)
+        return run
+
+    def guard_look_back(self, run: dict, what: str) -> dict:
+        """For a report that reads the bars before an entry, whether or not the strategy did."""
+        self.guard(self.symbol_of(run), run.get("history_from"), self.data_end(run), what)
         return run
 
     def run_sealed(self, summary: dict) -> bool:
@@ -116,7 +147,7 @@ class Gate:
             symbol = self.symbol_of(summary)
         except (KeyError, NotFound):
             return True  # a run that cannot say which market it is from stays closed
-        return self.sealed(symbol, summary.get("start"), self.data_end(summary))
+        return self.sealed(symbol, self.data_start(summary), self.data_end(summary))
 
     def censor_run(self, summary: dict) -> dict:
         if not self.run_sealed(summary):
@@ -164,7 +195,8 @@ class Gate:
         if view.get("ranking") and self.development_sealed(view):
             out.update(ranking=None, overfitting=None, locked=None)  # which candidate was chosen is a result too
             if view.get("final"):
-                view = dict(view, final=dict(view["final"], development_expectancy=None, gap=None))
+                view = dict(view, final=dict(view["final"], candidate=None, params=None, development_expectancy=None,
+                                             gap=None))
                 out["final"] = view["final"]
             closed.append("ranking")
         if view.get("final") and self.sealed(symbol, final.get("start"), final.get("end"), own):

@@ -31,6 +31,7 @@ from .aggregate import TIMEFRAMES, BadRequest, check_day, to_candles, truncated
 from .backtest import DEFAULT_CONFIG, TEXT_CONFIG
 from .control import NO_CONTROL
 from .storage import ANSWER, NotFound, SealBusy, Store, body_is_final, canonical_symbol
+from .worker import since
 
 LOOPBACK = ["127.0.0.1", "localhost", "testserver"]
 DAY_TZ = "America/New_York"
@@ -469,7 +470,7 @@ def create_app(data_dir, strategies_dir, indicators_dir, script_timeout: float =
         else:
             now = seen
         new_cursor = int(base["time"][now - 1]) if now else cursor
-        guard(store.dataset(dataset_id)["symbol"], None, new_cursor, "replay chart")
+        guard(store.dataset(dataset_id)["symbol"], None, gate.request_end(dataset_id, new_cursor), "replay chart")
         bars = truncated(base, full, new_cursor, timeframe, day_tz, day_hour)
         start = max(0, int(np.searchsorted(bars["first"], max(seen - 1, 0), side="right")) - 1)
         return {"cursor": new_cursor, "candles": to_candles(bars, start, len(bars["time"])), "at_end": now >= total}
@@ -505,15 +506,20 @@ def create_app(data_dir, strategies_dir, indicators_dir, script_timeout: float =
             ends = [e for e in (end, until) if e is not None]
             end = min(ends) if ends else None
             if end is None:
+                span = gate._bar_span({"dataset_id": request.dataset_id}) or 0
                 for seal in store.seals(symbol):
-                    body["end"] = min(seal["final_start"] - 1, body["end"] if body["end"] is not None else seal["final_start"] - 1)
+                    if start is None or seal["final_end"] >= start:  # a seal behind the range only limits the history
+                        cut = seal["final_start"] - 1 - span
+                        body["end"] = cut if body["end"] is None else min(cut, body["end"])
                 end = body["end"]
-        guard(symbol, start, end, kind, unseal)
+        guard(symbol, start, gate.request_end(request.dataset_id, end), kind, unseal)
         return dict(body, kind=kind, script=str(path.resolve()), symbol=symbol,
+                    history_from=gate.history_floor(symbol, start, unseal),
                     candles=str(store.candle_path(request.dataset_id).resolve()))
 
     def guard_request(request, what):
-        guard(store.dataset(request.dataset_id)["symbol"], request.start, request.end, what)
+        guard(store.dataset(request.dataset_id)["symbol"], request.start,
+              gate.request_end(request.dataset_id, request.end), what)
 
     @app.post("/api/indicators/{name}")
     def indicator(name: str, request: IndicatorRequest):
@@ -599,13 +605,16 @@ def create_app(data_dir, strategies_dir, indicators_dir, script_timeout: float =
         result = scripts.execute(task, script_timeout, ctl.event)
         ctl.check()  # a cancelled run is never stored
         symbol = store.dataset(request.dataset_id)["symbol"]
-        guard(symbol, request.start, request.end, "backtest (dicek ulang sebelum disimpan)", unseal)  # a study may have appeared meanwhile
+        looked_from = gate.data_start(dict(result, start=request.start))
+        guard(symbol, looked_from, gate.request_end(request.dataset_id, request.end),
+              "backtest (dicek ulang sebelum disimpan)", unseal)  # a study may have appeared meanwhile
         summary = {"strategy": request.strategy, "symbol": symbol, "dataset_id": request.dataset_id,
                    "timeframe": request.timeframe, "day_tz": request.day_tz, "day_hour": request.day_hour,
                    "part": request.part, "split": request.split}
         for key in ("params", "config", "start", "end", "last", "metrics"):
             summary[key] = result[key]
         summary["higher_timeframes"] = result.get("higher_timeframes") or []
+        summary["history_from"] = result.get("history_from")
         log = result.pop("decision_log", None)
         if log:
             guard(symbol, log["evidence_from"], log["evidence_to"], "catatan keputusan")
@@ -892,7 +901,7 @@ def create_app(data_dir, strategies_dir, indicators_dir, script_timeout: float =
         except ValueError as error:
             raise BadRequest(str(error))
 
-        folds, pnl, used = [], [], []
+        folds, pnl, used, looked, floors = [], [], [], set(), []
         total = 2 * len(splits)
         ctl.progress(0, total, "Walk-forward")
         with scripts.batch_session():
@@ -911,6 +920,8 @@ def create_app(data_dir, strategies_dir, indicators_dir, script_timeout: float =
                 for part in ("train", "test"):
                     result = window(split[part + "_start"], split[part + "_end"])
                     used.append(result["last"])
+                    looked.update(result.get("higher_timeframes") or [])
+                    floors.append(result.get("history_from"))
                     fold[part] = {name: result["metrics"].get(name) for name in WALK_FORWARD_FIELDS}
                     fold[part + "_start_time"] = int(times[low + split[part + "_start"]])
                     fold[part + "_end_time"] = int(times[low + split[part + "_end"] - 1])
@@ -928,6 +939,7 @@ def create_app(data_dir, strategies_dir, indicators_dir, script_timeout: float =
                    "dataset_id": request.dataset_id, "timeframe": request.timeframe, "day_tz": request.day_tz,
                    "day_hour": request.day_hour, "params": request.params, "config": request.config,
                    "start": int(times[low]), "end": int(times[high - 1]), "last": max(used), "metrics": metrics,
+                   "higher_timeframes": sorted(looked), "history_from": None if None in floors else min(floors),
                    "n_folds": request.n_folds, "train_ratio": request.train_ratio,
                    "embargo_bars": request.embargo_bars}
         guard_request(request, "walk-forward (dicek ulang sebelum disimpan)")
@@ -961,6 +973,10 @@ def create_app(data_dir, strategies_dir, indicators_dir, script_timeout: float =
         return Response(body, media_type=media_type, headers={
             "Content-Disposition": 'attachment; filename="%s-%s.%s"' % (name, run_id, ext), **headers})
 
+    def history(run: dict) -> dict:
+        """The base bars the run itself had: its trade positions count from the first of them."""
+        return since(store.base(run["dataset_id"]), run.get("history_from"))
+
     def bounded(run: dict) -> dict:
         """What looks past a trade stops where the run's own data did."""
         return run if run.get("last") is not None else dict(run, last=gate.data_end(run))
@@ -968,17 +984,17 @@ def create_app(data_dir, strategies_dir, indicators_dir, script_timeout: float =
     def diagnosable(run_id: str, htf: Optional[str], min_sample: int):
         if not diagnosis.tab_enabled():
             raise NotFound("Fitur Diagnosis dimatikan (DICKMOVE_DIAG_TAB=0).")
-        run = exportable(run_id)
+        run = gate.guard_look_back(exportable(run_id), "diagnosis")
         if capture.summary(run)["legacy"]:
             raise HTTPException(409, "Run ini dibuat sebelum data capture ada (tanpa ID, risiko awal, MFE/MAE): "
                                      "jalankan ulang backtest untuk memakai Diagnosis.")
         if htf is not None and htf not in TIMEFRAMES:
             raise BadRequest("Timeframe HTF tidak dikenal: %s" % htf)
         try:
-            report = diagnosis.diagnose(run, store.base(run["dataset_id"]), htf, min_sample)
+            report = diagnosis.diagnose(run, history(run), htf, min_sample)
         except diagnosis.DatasetChanged as error:
             raise HTTPException(409, str(error))
-        guard_run(run, "diagnosis (dicek ulang)")
+        gate.guard_look_back(run, "diagnosis (dicek ulang)")
         return report
 
     @app.get("/api/runs/{run_id}/diagnosis")
@@ -998,7 +1014,7 @@ def create_app(data_dir, strategies_dir, indicators_dir, script_timeout: float =
         if capture.summary(run)["legacy"]:
             raise HTTPException(409, "Run ini dibuat sebelum data capture ada: jalankan ulang backtest.")
         try:
-            report = replay_sl.replay(bounded(run), store.base(run["dataset_id"]), n, include_trail)
+            report = replay_sl.replay(bounded(run), history(run), n, include_trail)
         except ValueError as error:
             raise BadRequest(str(error))
         guard_run(run, "replay SL (dicek ulang)")
@@ -1017,7 +1033,7 @@ def create_app(data_dir, strategies_dir, indicators_dir, script_timeout: float =
     def entry_exit_run(run_id: str) -> dict:
         if not entry_exit.enabled():
             raise NotFound("Analisis entry/exit dimatikan (DICKMOVE_DIAG_ENTRYEXIT=0).")
-        run = exportable(run_id)
+        run = gate.guard_look_back(exportable(run_id), "entry/exit")
         if capture.summary(run)["legacy"]:
             raise HTTPException(409, "Run ini dibuat sebelum data capture ada: jalankan ulang backtest.")
         return run
@@ -1028,21 +1044,21 @@ def create_app(data_dir, strategies_dir, indicators_dir, script_timeout: float =
         run = entry_exit_run(run_id)
         bridge = entry_exit.cost_bridge(run)
         report = {"version": entry_exit.VERSION, "run_id": run_id, "definitions": entry_exit.DEFINITIONS,
-                  "timing": entry_exit.entry_timing(run, store.base(run["dataset_id"])),
+                  "timing": entry_exit.entry_timing(run, history(run)),
                   "efficiency": entry_exit.efficiency(run["trades"]), "cost_bridge": bridge}
         if stress:
             replay = do_cost_sensitivity(CostSensitivityRequest(run_id=run_id, multipliers=[0, 1]), NO_CONTROL)
             report["stress"] = entry_exit.stress_vs_bridge(bridge, replay)
-        guard_run(run, "entry/exit (dicek ulang)")
+        gate.guard_look_back(run, "entry/exit (dicek ulang)")
         return validation.finite_safe(report)
 
     def do_entry_variants(request, ctl):
         run = entry_exit_run(request.run_id)
         try:
-            found = entry_exit.entry_variants(bounded(run), store.base(run["dataset_id"]), request.max_trades, ctl)
+            found = entry_exit.entry_variants(bounded(run), history(run), request.max_trades, ctl)
         except entry_exit.MissingCapture as error:
             raise HTTPException(409, str(error))
-        guard_run(run, "variasi entry (dicek ulang)")
+        gate.guard_look_back(run, "variasi entry (dicek ulang)")
         return found
 
     class VariantsBody(BaseModel):
@@ -1064,15 +1080,15 @@ def create_app(data_dir, strategies_dir, indicators_dir, script_timeout: float =
     @app.get("/api/runs/{run_id}/findings")
     def run_findings(run_id: str, seed: int = 42):
         """Rule based findings with evidence, sample size, uncertainty and a hypothesis; weak evidence gets no recommendation."""
-        run = experimental(run_id)
-        base = store.base(run["dataset_id"])
+        run = gate.guard_look_back(experimental(run_id), "temuan")
+        base = history(run)
         try:
             report = diagnosis.diagnose(run, base)
         except diagnosis.DatasetChanged as error:
             raise HTTPException(409, str(error))
         found = validation.finite_safe(findings.build(
             run, report, replay_sl.replay(bounded(run), base), entry_exit.efficiency(run["trades"]), entry_exit.cost_bridge(run), seed))
-        guard_run(run, "temuan (dicek ulang)")
+        gate.guard_look_back(run, "temuan (dicek ulang)")
         return found
 
     def do_experiment(request, ctl):
@@ -1236,7 +1252,7 @@ def create_app(data_dir, strategies_dir, indicators_dir, script_timeout: float =
         symbol = info["symbol"]
         market = canonical_symbol(symbol)
         touched = [run["id"] for run in store.runs() if canonical_symbol(gate.symbol_or_none(run)) == market
-                   and selection.intersects(run.get("start"), gate.data_end(run), final_start, end)]
+                   and selection.intersects(gate.data_start(run), gate.data_end(run), final_start, end)]
         study = {"id": uuid.uuid4().hex[:12], "created": saved_at, "status": "created", "name": request.name,
                  "version": selection.VERSION, "symbol": symbol, "dataset_id": request.dataset_id,
                  "strategy": request.strategy, "timeframe": request.timeframe, "day_tz": request.day_tz,
@@ -1416,10 +1432,12 @@ def create_app(data_dir, strategies_dir, indicators_dir, script_timeout: float =
         stored run (checked through it) or only names what was made (lab kinds, read again through the seals)."""
         try:
             if kind in ("sweep", "multi-timeframe"):
-                return [store.dataset(body.dataset_id)["symbol"], body.start, body.end]
+                symbol = store.dataset(body.dataset_id)["symbol"]
+                return [symbol, gate.history_floor(symbol, body.start), gate.request_end(body.dataset_id, body.end)]
             if kind in ("cost-sensitivity", "entry-variants", "experiment"):
                 run = store.run(body.run_id)
-                return [gate.symbol_of(run), run.get("start"), gate.data_end(run)]
+                first = run.get("history_from") if kind == "entry-variants" else gate.data_start(run)
+                return [gate.symbol_of(run), first, gate.data_end(run)]
             if kind == "selection":
                 study = store.study(body.study_id)
                 return [study["symbol"], study["development"]["start"], gate.development_end(study)]

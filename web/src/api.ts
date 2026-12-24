@@ -196,7 +196,7 @@ export interface SelectionOverfitting {
   mean_degradation_percent: number | null; walk_forward_efficiency: number | null; mean_oos_percentile: number | null; share_below_median: number | null
 }
 export interface SelectionFinal {
-  status: 'ok' | 'failed'; candidate: number; params: Record<string, unknown>; start: number; end: number; run_id?: string
+  status: 'ok' | 'failed'; candidate: number | null; params: Record<string, unknown> | null; start: number; end: number; run_id?: string
   error?: string; expectancy?: number | null; development_expectancy?: number | null; gap?: number | null
 }
 export interface SelectionStudy {

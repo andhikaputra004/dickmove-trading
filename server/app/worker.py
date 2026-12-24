@@ -51,17 +51,28 @@ def load_base(candles_path: str, requested_end=None):
     return base
 
 
+def since(base, floor):
+    """Drop the history before `floor`: it belongs to a sealed period or lies behind one."""
+    if floor is None:
+        return base
+    drop = int(np.searchsorted(base["time"], floor, side="left"))
+    if drop == len(base["time"]):
+        raise ValueError("Tidak ada candle pada rentang yang dipilih.")
+    return {field: values[drop:] for field, values in base.items()}
+
+
 def perform(job, cache=None):
+    floor = job.get("history_from")
     requested_end = job.get("end")
     candles_path = job["candles"]
     script_path = job["script"]
     timeframe, day = job["timeframe"], (job["day_tz"], job["day_hour"])
 
     if cache is not None:
-        base_key = ("base", candles_path, requested_end)
+        base_key = ("base", candles_path, requested_end, floor)
         base = cache.get(base_key)
         if base is None:
-            base = load_base(candles_path, requested_end)
+            base = since(load_base(candles_path, requested_end), floor)
             if len(cache) > 16:
                 cache.clear()
             cache[base_key] = base
@@ -70,13 +81,13 @@ def perform(job, cache=None):
         if module is None:
             module = load_script(script_path)
             cache[mod_key] = module
-        agg_key = ("agg", candles_path, requested_end, timeframe, day[0], day[1])
+        agg_key = ("agg", candles_path, requested_end, floor, timeframe, day[0], day[1])
         full = cache.get(agg_key)
         if full is None:
             full = aggregate(base, timeframe, *day)
             cache[agg_key] = full
     else:
-        base = load_base(candles_path, requested_end)
+        base = since(load_base(candles_path, requested_end), floor)
         module = load_script(script_path)
         full = aggregate(base, timeframe, *day)
 
@@ -103,7 +114,7 @@ def perform(job, cache=None):
         result = run_backtest(sliced, bars, on_bar, params, job["config"],
                               job.get("symbol", ""), timeframe, day, decision_log=job.get("decision_log", False))
         result.update(params=params, start=int(bars["time"][0]), end=int(bars["time"][-1]), candles=high - low,
-                      last=int(sliced["time"][-1]), part=job.get("part"),
+                      last=int(sliced["time"][-1]), part=job.get("part"), history_from=floor,
                       requested_end=requested_end, effective_end=int(base["time"][-1]))
         return result
 
