@@ -1469,6 +1469,8 @@ def create_app(data_dir, strategies_dir, indicators_dir, script_timeout: float =
         elif job.get("scope"):
             unseal = value.get("id") if job["kind"] == "selection" else None
             guard(*job["scope"], "hasil job %s" % job["kind"], unseal)
+            if isinstance(value, dict) and value.get("run_id"):  # computed from a run that may be closed by itself
+                gate.guard_choice({"id": value["run_id"]}, "hasil job %s" % job["kind"])
         return value
 
     @app.post("/api/jobs", status_code=202)

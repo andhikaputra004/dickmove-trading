@@ -36,8 +36,9 @@ describe('RankingView', () => {
 
 describe('FinalView', () => {
   it('renders a final whose candidate is hidden by a later seal', () => {
-    const html = renderToStaticMarkup(<FinalView study={study({ status: 'final_evaluated', final: { status: 'ok', candidate: null, params: null, start: 1, end: 2, run_id: 'r9' } })} />)
+    const html = renderToStaticMarkup(<FinalView study={study({ status: 'final_evaluated', final: { status: 'ok', candidate: null, params: null, start: 1, end: 2 } })} />)
     expect(html).toContain('disembunyikan')
+    expect(html).not.toContain('Run ')
   })
   it('keeps the final result hidden until it was evaluated', () => {
     const html = renderToStaticMarkup(<FinalView study={study({ final: { status: 'ok', candidate: 1, params: {}, start: 1, end: 2, expectancy: 5 } })} />)

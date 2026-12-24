@@ -149,21 +149,21 @@ class Gate:
 
     def guard_run(self, run: dict, what: str) -> dict:
         self.guard(self.symbol_of(run), self.data_start(run), self.data_end(run), what)
-        self._guard_choice(run, what)
+        self.guard_choice(run, what)
         return run
 
     def _chose(self, run_id) -> list:
         """The studies whose final run this is: its params are what their development data chose."""
         return [study for study in self.store.studies() if run_id and (study.get("final") or {}).get("run_id") == run_id]
 
-    def _guard_choice(self, run: dict, what: str):
+    def guard_choice(self, run: dict, what: str):
         for study in self._chose(run.get("id")):
             self.guard(study.get("symbol"), self.development_start(study), self.development_end(study), what, study["id"])
 
     def guard_look_back(self, run: dict, what: str) -> dict:
         """For a report that reads the bars before an entry, whether or not the strategy did."""
         self.guard(self.symbol_of(run), self.look_back_start(run), self.data_end(run), what)
-        self._guard_choice(run, what)
+        self.guard_choice(run, what)
         return run
 
     def run_sealed(self, summary: dict) -> bool:
@@ -219,8 +219,10 @@ class Gate:
         if view.get("ranking") and self.development_sealed(view):
             out.update(ranking=None, overfitting=None, locked=None)  # which candidate was chosen is a result too
             if view.get("final"):
-                view = dict(view, final=dict(view["final"], candidate=None, params=None, development_expectancy=None,
-                                             gap=None))
+                # what was chosen, and every figure of the run that used the choice: that run is closed as well
+                hidden = dict.fromkeys(("candidate", "params", "run_id", "metrics", "expectancy",
+                                        "development_expectancy", "gap", "error"))
+                view = dict(view, final=dict(view["final"], **hidden))
                 out["final"] = view["final"]
             closed.append("ranking")
         if view.get("final") and self.sealed(symbol, final.get("start"), final.get("end"), own):

@@ -284,6 +284,9 @@ def test_no_surface_names_the_final_candidate_of_a_sealed_development(client, di
     for view in (ok(client.get(url)), listed, summary, exported["summary"]["items"]["selection_studies"][0]):
         assert view["locked"] is None
         assert view["final"]["candidate"] is None and view["final"]["params"] is None, view["final"]
+        for key in ("metrics", "expectancy", "run_id"):  # its run is closed; its figures are the same figures
+            assert view["final"].get(key) is None, (key, view["final"])
+    assert "exp=–" in client.get("/api/projects/%s/export.md" % project).text
     markdown = client.get("/api/projects/%s/export.md" % project)
     assert markdown.status_code == 200 and "cand #" not in markdown.text
 
@@ -378,3 +381,21 @@ def test_a_seal_older_than_the_data_closes_no_old_run(client, dirs, pair):
     seal(dirs, ms("2020-01-01 00:00"), ms("2020-02-01 00:00"))
     ok(client.get("/api/backtests/" + made["id"]))
     ok(client.get("/api/runs/%s/diagnosis" % made["id"]))
+
+
+def test_a_job_on_the_final_run_is_refused_once_its_development_is_sealed(client, dirs):
+    import time
+    from test_selection_api import ranked
+    _, study = ranked(client, dirs)
+    url = "/api/selection/%s" % study["id"]
+    eligible = next(r["index"] for r in study["ranking"] if r["eligible"])
+    ok(client.post(url + "/lock", json={"candidate": eligible}))
+    run_id = ok(client.post(url + "/evaluate-final"))["final"]["run_id"]
+    job = ok_job(client, dict(kind="cost-sensitivity", request=dict(run_id=run_id, multipliers=[0, 1])))
+    for _ in range(200):
+        if client.get("/api/jobs/" + job).json()["status"] in ("done", "failed"):
+            break
+        time.sleep(.1)
+    ok(client.get("/api/jobs/%s/result" % job))
+    seal(dirs, study["development"]["start"], study["development"]["end"])
+    assert client.get("/api/jobs/%s/result" % job).status_code == 403
