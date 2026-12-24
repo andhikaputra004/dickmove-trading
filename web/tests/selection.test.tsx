@@ -35,6 +35,11 @@ describe('RankingView', () => {
 })
 
 describe('FinalView', () => {
+  it('does not print null for the hidden error of a failed final', () => {
+    const html = renderToStaticMarkup(<FinalView study={study({ status: 'final_evaluated', final: { status: 'failed', candidate: null, params: null, start: 1, end: 2, error: null } as never })} />)
+    expect(html).not.toContain('null')
+    expect(html).toContain('disembunyikan')
+  })
   it('renders a final whose candidate is hidden by a later seal', () => {
     const html = renderToStaticMarkup(<FinalView study={study({ status: 'final_evaluated', final: { status: 'ok', candidate: null, params: null, start: 1, end: 2 } })} />)
     expect(html).toContain('disembunyikan')

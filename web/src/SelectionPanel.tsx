@@ -49,7 +49,7 @@ export function FinalView({ study }: { study: SelectionStudy }) {
       <h5>Hasil final (satu kali)</h5>
       {f.status === 'ok'
         ? <p>Kandidat {f.params ? label(f.params) : 'disembunyikan (periode pengembangan disegel)'}: expectancy final {n(f.expectancy)} vs {n(f.development_expectancy)} di pengembangan (selisih {n(f.gap)}).{f.run_id ? ` Run ${f.run_id}.` : ''}</p>
-        : <Callout variant="warning" description={`Evaluasi final gagal dan klaim sudah terpakai: ${f.error}`} />}
+        : <Callout variant="warning" description={`Evaluasi final gagal dan klaim sudah terpakai: ${f.error ?? 'rincian disembunyikan'}`} />}
     </section>
   )
 }
