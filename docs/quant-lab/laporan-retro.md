@@ -14,7 +14,7 @@ Kode produksi berbeda dari `6baa1b6` **hanya pada sensor anomali di laporan impo
 | Berkas | Baris | Isi |
 |---|---|---|
 | `server/app/main.py` | 420-438, dipakai di 418 dan 442 | `shown_dataset()` untuk `POST` dan `GET /api/datasets` |
-| `web/src/ImportDialog.tsx` | 12-38, 117 | komponen `ImportReport` dipisah, ditambah satu kalimat |
+| `web/src/ImportDialog.tsx` | 12-37, 117 | komponen `ImportReport` dipisah, ditambah satu kalimat |
 | `web/src/api.ts` | 15-16 | `bad_ticks?: number \| null`, `anomalies_sealed?: boolean` |
 
 Masalahnya sudah ada sebelum branch ini: `GET /api/datasets` menampilkan harga OHLC bad tick dari periode tersegel.
@@ -100,6 +100,9 @@ Reviewer baru di tiap putaran.
 | 3 | `f56b220` | 2 nit |
 | 4 | `944c15d` | 1 P1 (`setup.sh` memperingatkan juga saat build berhasil) |
 | 5 | `88affd7` | bersih |
+| 6 | `fb8bf1f` | 2 nit di laporan (keterangan angka rollback, satu nomor baris) |
+
+Perbaikan nit putaran 6 direview lagi sebelum di-push; hasil putaran itu ada di laporan penutup tugas, bukan di berkas ini.
 
 P0 putaran 1: 39 probe "403" kosong, karena holdout Lab juga menutup simbol yang dipakai probe.
 
@@ -128,6 +131,7 @@ P0 putaran 1: 39 probe "403" kosong, karena holdout Lab juga menutup simbol yang
 
 Menurut penilaian rilis pada `26f5dec`: rollback ke `d65dbb6` mengembalikan 18 kegagalan segel dan menolak (409)
 attempt pada protokol buatan kandidat. Jadi rollback hanya untuk darurat.
+Angka 18 itu dari 23 kriteria penilaian rilis; angka 58 di tabel poin 1 dihitung dari set tes yang berbeda.
 
 ## Kendala dan sisa
 
