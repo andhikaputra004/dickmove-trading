@@ -64,8 +64,8 @@ jobs:
         working-directory: web
       - run: npx vite build
         working-directory: web
-      - run: npx playwright test
+      - run: npx playwright test --reporter=list,github
         working-directory: web
-      - run: npx playwright test -c playwright.diag.config.ts
+      - run: npx playwright test -c playwright.diag.config.ts --reporter=list,github
         working-directory: web
       - run: git diff --exit-code && test -z "$(git status --porcelain)"
