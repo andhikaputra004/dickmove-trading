@@ -71,7 +71,12 @@ Hasil lama yang dihitung dengan metode itu kini terbaca `insufficient`.
 - **Akhir rentang run** = bar data terakhir yang dipakai (`last` + panjang bar), bukan `end` (open candle terakhir).
   Arsip tanpa `last` dibatasi akhir candle-nya; bila tidak bisa dipastikan, rentangnya dianggap terbuka.
 - **Paper**: attempt yang segmennya menyentuh segel disensor di daftar; detail, daily, events, reconciliation, evidence,
-  dan perintah dijawab 403. Cek segel dan commit segmen berjalan di bawah kunci segel.
+  perintah, dan impor segmen (termasuk unggah ulang) dijawab 403. Cek segel dan commit berjalan di bawah kunci segel.
+- **Riwayat sebelum `start`** (pemanasan indikator, `ctx.tf`) dimulai sesudah periode tersegel terakhir di belakang
+  rentang. Run lama yang melihat ke sana, dan diagnosis/entry-exit/temuan atas run yang datanya mencakupnya, ditolak.
+- **Data dasar kasar**: POST dan replay memakai batas yang sama dengan GET run tersimpan (open bar + panjang bar), jadi jendela
+  study seleksi bisa kehilangan bar terakhir sebelum periode final.
+- **Development tersegel**: ranking, kandidat final, angka final run, run final itu, dan job atasnya disembunyikan.
 - **Segel dicek ulang** saat menyimpan hasil, membaca event, dan ekspor. Ejaan simbol lain (`XAU_USD`, `XAUUSD.m`,
   `GOLD`) dianggap pasar yang sama.
 
@@ -126,8 +131,8 @@ cd server && ../.venv/bin/python bench_lab.py bench     # kalibrasi: calibrate_i
   (segel pasar mana pun). Permintaan tulis yang ditolak mungkin sudah tersimpan (`stored_id` disebut bila ada).
 - Antrean FIFO hanya berlaku dalam satu `Store` (satu proses server). Antarproses, antrean SQLite tidak FIFO.
 - Teks error di luar Lab (job backtest/sweep, eksperimen gagal) tidak disensor sesudah segel yang sudah ada.
-- Riwayat candle sebelum `start` run tidak dinilai: run yang mulai sesudah `final_end` sebuah segel masih melihat
-  periode itu sebagai pemanasan indikator.
+- Salinan parameter terpilih tidak dikenali: eksperimen atas run final membuat run varian yang tetap terbuka, begitu
+  pula backtest manual dengan parameter yang sama.
 - Byte jawaban yang sedang terkirim saat freeze tidak bisa ditarik lagi.
 - Draf dan bukti p buatan kode lama tidak mencatat keluarga koreksinya: p-nya tidak diulang lagi.
 - Di keluarga campuran (satu anggota tersegel), katalog, draf baru, dan simpan ditolak untuk seluruh keluarga; riwayat

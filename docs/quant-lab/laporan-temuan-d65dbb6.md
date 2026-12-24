@@ -48,8 +48,8 @@ tes "freeze lebih dulu" gagal; tanpa kunci `freeze`, tes freeze ganda gagal (has
 
 ## Sisa risiko yang tidak diperbaiki
 
-- Run yang mulai sesudah `final_end` sebuah segel masih melihat periode tersegel sebagai riwayat pemanasan indikator
-  (dari baca kode, tidak direproduksi; di luar temuan ini).
+- (Sudah diperbaiki sesudah `d2bc502`, lihat bagian Prove It Works di bawah.) Riwayat pemanasan indikator atas
+  periode tersegel.
 - Teks error di luar Lab (job backtest/sweep, eksperimen gagal) tidak disensor bila segelnya sudah ada.
 - Berkas yang diunduh sebelum segel dan byte yang sedang terkirim tidak bisa ditarik. Antrean kunci FIFO hanya dalam
   satu proses.
@@ -72,3 +72,69 @@ Satu reviewer segar membaca diff. Tidak ada P0 baru atau deadlock. Ditemukan dan
 seleksi bocor lewat `lock` dan audit, batas run terlalu rendah pada data kasar, kontaminasi alias, serta dua kelompok
 tes yang lolos di kode lama. Perintah Paper yang ditolak dipertahankan (lihat di atas). **Perbaikan sesudah review tidak
 direview ulang.**
+
+## Lanjutan: empat kegagalan Prove It Works pada `d2bc502`
+
+Acuan: laporan Prove It Works Elli atas `d2bc502`. Before = `d2bc502218a65e2a661b94cec1aca733dc6e7a2e`, after = SHA
+kode `c53464a5a0f5ce4e741b44dc3dce855e6262c35c`. Data sintetis saja; tanpa merge, rilis, promosi, holdout asli, broker, atau order.
+
+### Matriks sebelum/sesudah
+
+| Kriteria | Sebelum (`d2bc502`) | Sesudah | Tes (`server/tests/test_prove_it_d2bc502.py`) |
+|---|---|---|---|
+| P0 indikator sesudah `final_end`, pasangan A(2000)/B(9000) | berbeda: 2000.0 vs 8125.0 | identik: 2000.0 vs 2000.0 | `…indicator_after_a_seal…` |
+| P0 `ctx.tf` sesudah `final_end` | berbeda: 0 vs 1 trade | identik: 0 vs 0 | `…higher_timeframe…`, `…walk_forward_after…`, `…report_of_a_run…` |
+| P0 bar H1 kasar: POST backtest `end` = segel − 1 ms | 200, `exit_price` 7777, run tersimpan | 403, tidak tersimpan | `…never_takes_the_bar…` (end eksplisit dan terbuka) |
+| P0 bar H1 kasar: POST indikator | 200 memuat 7777 (eksplisit dan terbuka) | eksplisit 403; terbuka berhenti di bar 09:00 | `…explicit_end…`, `…open_ended…`, `…replay…` |
+| P1 Paper: unggah ulang segmen tersegel | 200 `duplicate` + metadata | 403, hanya `detail` | `…import_into_a_sealed_attempt…` |
+| P1 Paper: segmen baru ke attempt tersegel | 200 `quarantined`, tersimpan | 403, tidak tersimpan | sama, plus `…duplicate_is_not_confirmed…` |
+| P1 `censor_study`: `final.candidate`/`params` | `0` / `{'step': 4.0}` | `None` / `None`, juga di ringkasan dan ekspor | `…no_surface_names…` |
+
+Probe Elli (`probe_d2bc502_new_bugs.py` dan `prove_it_works.py`) dijalankan pada salinan `git archive` kedua SHA:
+empat kriteria yang gagal (lima baris di matriksnya) lulus, 21/21 lulus di after. Label kolom skrip itu masih menyebut
+SHA lama. Merah lalu hijau: `efa2c09` berisi tes saja (21 server dan 1 web merah, 6 kontrol lulus).
+
+### Ditemukan reviewer dan diperbaiki (tes merah dulu)
+
+Tes dan perbaikannya ada dalam commit yang sama (`4ca725c`, `549045e`, `c53464a`); merahnya dilihat dengan
+menjalankan tes pada kode sebelumnya, tidak tercermin di riwayat commit.
+
+- Regresi dari perbaikan ini sendiri: study seleksi pada data dasar H4/D1 ditolak segelnya sendiri, sehingga segelnya
+  tidak pernah lepas. Jendela kini berhenti satu bar dasar sebelum periode final.
+- Run final masih menyebut parameternya; riwayat `ctx.tf` sebelum `development.start` tidak dinilai; job eksperimen
+  dan `cost-sensitivity` atas run tertutup masih dilepas; angka final run masih tampil di tampilan study.
+- Run lama terlalu banyak ditolak: batasnya kini bar pertama dataset.
+
+### Perubahan perilaku yang perlu diketahui
+
+- Segel di belakang rentang **memotong riwayat**, bukan menolak: hasil run sesudah segel bisa berbeda dari sebelumnya.
+- Indikator dengan `end` terbuka yang mulai sesudah segel kini mengembalikan data (dulu kosong).
+- Run lama yang memakai `ctx.tf` (atau tidak mencatatnya) tertutup bila ada segel di riwayatnya; diagnosis,
+  entry-exit, dan temuan tertutup untuk run lama walaupun tidak memakai `ctx.tf`.
+- Study yang diranking sebelum perubahan ini tidak mencatat riwayatnya, jadi dianggap melihat sampai bar pertama,
+  walaupun tidak memakai `ctx.tf`. Segel sebelum `development.start` menyembunyikan rankingnya dan menolak `lock`;
+  bila segel itu permanen (holdout Lab), study itu tidak bisa sampai evaluasi final dan segelnya tidak lepas.
+- Saat development tersegel, `final.run_id`, `metrics`, `expectancy`, dan `error` juga disembunyikan.
+
+### Sisa risiko
+
+- Salinan parameter terpilih (run varian eksperimen atas run final, atau backtest manual yang sama) tetap terbuka.
+- Gerbang run membaca semua study per baris daftar; biayanya tidak diukur.
+- Data H4 ke atas: kelonggaran satu jam untuk pergantian jam bisa membuang, atau menolak (403) pada POST dengan `end`
+  di bar itu, bar yang berakhir tepat di batas.
+
+### Tes
+
+| Perintah | Hasil |
+|---|---|
+| `pytest server` (Rust release) | 1220 lulus, 0 gagal |
+| `DICKMOVE_RUST_ENGINE=0 pytest server` | 1152 lulus, 31 dilewati, 0 gagal |
+| `cargo test --workspace --release --locked` | 28 lulus |
+| typecheck, Vite build, Vitest | bersih, lulus, 144 lulus |
+| Playwright umum / diag | 29/29, 1/1 |
+
+### Review
+
+Satu reviewer segar membaca diff, lalu membaca ulang tiap perbaikan sesudahnya (tiga putaran). Putaran pertama: empat temuan
+terkonfirmasi dan satu minor. Putaran kedua: dua kebocoran sisa. Putaran ketiga: keduanya tertutup, dan perbaikan teks
+UI terakhir dikonfirmasi. Koreksi dokumen dari putaran terakhir sudah diterapkan; koreksi itu tidak dibaca ulang.
