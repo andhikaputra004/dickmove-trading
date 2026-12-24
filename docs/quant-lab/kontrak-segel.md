@@ -15,6 +15,9 @@ dilepas sesudah evaluasi final) dan holdout Lab (`lab_seals`, permanen). Kodenya
 
 Cek saat **membaca**, sebelum menghitung atau menulis, dan cek ulang sebelum menyimpan.
 
+Laporan impor dataset (`GET`/`POST /api/datasets`) tidak memuat bad tick dari periode tersegel atau dari sepuluh
+bar di sekitarnya, dan menandai `anomalies_sealed`.
+
 ## Batas waktu
 
 - `data_end`: menit terakhir yang dipakai hasil = `last` + panjang bar dasar − 1 (data H4 ke atas + 1 jam).
@@ -28,7 +31,8 @@ Cek saat **membaca**, sebelum menghitung atau menulis, dan cek ulang sebelum men
 
 - Semua penulis segel (`Lab.freeze`, `Lab.migrate`, `POST /api/selection`) dan semua keputusan yang tidak boleh
   lebih tua dari segel (impor dan perintah Paper, jawaban berangka Lab) memegang `Store.seal_lock()`.
-- Antarproses, tidak reentrant. Gagal mendapat kunci: 503, tanpa berkas atau baris baru.
+- Antarproses, tidak reentrant. Gagal mendapat kunci: 503. Penulis segel dan Paper tidak meninggalkan berkas atau
+  baris baru; percobaan Lab yang sudah dihitung tetap tersimpan (yang gagal hanya jawabannya).
 - Berkas sementara memakai `tempfile.mkstemp`.
 - Middleware: jawaban yang tidak dibuat di bawah kunci dibuang (409) bila segel baru muncul. `carries_results`
   memeriksa semua baca, dan semua tulis kecuali `/api/preview`, `/api/datasets`, `/api/jobs`, `/api/drawings`,

@@ -11,24 +11,25 @@ import sys
 from pathlib import Path
 
 # 1: a candle can be longer than its name says (DST), so a nominal length never bounds a seal. Each use left is named
-NOMINAL_OK = {
-    ("backtest.py", "_advance"): "only for bars without an `end`",
-    ("backtest.py", "_deadline"): "expiry of a pending order, not a read",
-    ("replay_sl.py", "replay"): "a window of N candles, cut at the run's own `last`",
-    ("main.py", "create_study"): "window count; the last minute read is cut in do_selection_run",
+NOMINAL_OK = {  # (file, function): (how many uses, why); one more use there is a finding again
+    ("backtest.py", "_advance"): (1, "only for bars without an `end`"),
+    ("backtest.py", "_deadline"): (1, "expiry of a pending order, not a read"),
+    ("replay_sl.py", "replay"): (1, "a window of N candles, cut at the run's own `last`"),
+    ("main.py", "create_study"): (1, "window count; the last minute read is cut in do_selection_run"),
 }
 
-# 2: functions that write a seal (or its partition) without taking the lock: every call of them must hold it
+# 2: functions that write a seal (or its partition) without taking the lock: every call of them must hold it.
+# name of the function -> the file it is defined in
 CALLER_HOLDS_THE_LOCK = {
-    ("lab/service.py", "_frozen"): "self._frozen",
-    ("lab/service.py", "_store_frozen"): "self._store_frozen",
-    ("lab/service.py", "_migrated"): "self._migrated",
-    ("lab/service.py", "_store_migrated"): "self._store_migrated",
-    ("lab/ledger.py", "freeze"): "self.ledger.freeze",
-    ("lab/ledger.py", "add_frozen"): "self.ledger.add_frozen",
-    ("lab/ledger.py", "_seal"): "self._seal",
+    "_frozen": "lab/service.py",
+    "_store_frozen": "lab/service.py",
+    "_migrated": "lab/service.py",
+    "_store_migrated": "lab/service.py",
+    "add_frozen": "lab/ledger.py",
+    "_seal": "lab/ledger.py",
+    "freeze": "lab/ledger.py",  # only as `ledger.freeze`: Lab.freeze and Paper.freeze take care of themselves
 }
-SEAL_INSERT = re.compile(r"INSERT\s+(OR\s+\w+\s+)?INTO\s+(lab_)?seals\b", re.I)
+SEAL_INSERT = re.compile(r"(INSERT(\s+OR\s+\w+)?|REPLACE)\s+INTO\s+(lab_)?seals\b", re.I)
 
 # 4: an entry here is the explicit preregistration that lets calibration be switched on (name the document)
 PREREGISTERED = {}
@@ -52,13 +53,29 @@ def walk(node, function=None, locked=False):
             name, held = child.name, False  # a function defined under the lock may be called without it
         elif isinstance(child, ast.With):
             held = locked or any(isinstance(item.context_expr, ast.Call)
-                                 and dotted(item.context_expr.func).split(".")[-1] in ("seal_lock", "lock")
+                                 and (dotted(item.context_expr.func).split(".")[-1] == "seal_lock"
+                                      or dotted(item.context_expr.func) == "self.lock")  # Paper is given it
                                  for item in child.items)
         yield child, name, held
         yield from walk(child, name, held)
 
 
-def nominal_length(node):
+def timeframe_lookup(node, aliases=()):
+    """TIMEFRAMES[...], TIMEFRAMES.get(...), or a name that was given one of them."""
+    if isinstance(node, ast.Name):
+        return node.id in aliases
+    if isinstance(node, ast.Subscript):
+        return dotted(node.value).split(".")[-1] == "TIMEFRAMES"
+    return isinstance(node, ast.Call) and dotted(node.func).split(".")[-2:] == ["TIMEFRAMES", "get"]
+
+
+def aliases_of(tree):
+    return {t.id for n in ast.walk(tree) if isinstance(n, ast.Assign) and timeframe_lookup(n.value)
+            for t in n.targets if isinstance(t, ast.Name)}
+
+
+def nominal_length(node, aliases):
+    """A product with a timeframe length in it: seconds turned into the milliseconds of a candle."""
     factors, todo = [], [node]
     while todo:
         part = todo.pop()
@@ -66,8 +83,26 @@ def nominal_length(node):
             todo += [part.left, part.right]
         else:
             factors.append(part)
-    return any(isinstance(f, ast.Subscript) and dotted(f.value).split(".")[-1] == "TIMEFRAMES" for f in factors) \
-        and any(isinstance(f, ast.Constant) and f.value == 1000 for f in factors)
+    return any(timeframe_lookup(f, aliases) for f in factors)
+
+
+def assigned(node):
+    """(name, value) of every single target, tuples taken apart."""
+    pairs = [(t, node.value) for t in (node.targets if isinstance(node, ast.Assign) else [node.target])]
+    while pairs:
+        target, value = pairs.pop()
+        if isinstance(target, (ast.Tuple, ast.List)):
+            values = value.elts if isinstance(value, (ast.Tuple, ast.List)) else [None] * len(target.elts)
+            pairs += list(zip(target.elts, values))
+        else:
+            yield dotted(target).split(".")[-1], value
+
+
+def names_a_fixed_temporary(node):
+    called = dotted(node.func).split(".")[-1]
+    return called in ("with_suffix", "with_name") and any(
+        isinstance(part, ast.Constant) and isinstance(part.value, str) and part.value.endswith(".tmp")
+        for argument in node.args for part in ast.walk(argument))
 
 
 def check_sources(root):
@@ -78,33 +113,38 @@ def check_sources(root):
         for number, line in enumerate(text.splitlines(), 1):
             if "prewhite-hac-v3" in line and rel not in PREREGISTERED:
                 yield "%s: prewhite-hac-v3 tanpa praregistrasi (calibration)" % where(number)
-        seen = set()
-        for node, function, locked in walk(ast.parse(text)):
+        tree = ast.parse(text)
+        aliases, seen, used = aliases_of(tree), set(), {}
+        for node, function, locked in walk(tree):
             if isinstance(node, (ast.Assign, ast.AnnAssign)) and rel not in PREREGISTERED:
-                targets = node.targets if isinstance(node, ast.Assign) else [node.target]
-                if any(dotted(t).split(".")[-1] == "CALIBRATED" for t in targets) \
-                        and not (isinstance(node.value, ast.Constant) and node.value.value is False):
-                    yield "%s: CALIBRATED harus False tanpa praregistrasi (calibration)" % where(node.lineno)
-            if isinstance(node, ast.BinOp) and node.lineno not in seen and nominal_length(node) \
-                    and rel not in ("aggregate.py", "sealing.py") and (rel, function) not in NOMINAL_OK:
+                for name, value in assigned(node):
+                    if name == "CALIBRATED" and not (isinstance(value, ast.Constant) and value.value is False):
+                        yield "%s: CALIBRATED harus False tanpa praregistrasi (calibration)" % where(node.lineno)
+            if isinstance(node, ast.BinOp) and isinstance(node.op, ast.Mult) and node.lineno not in seen \
+                    and nominal_length(node, aliases) and rel not in ("aggregate.py", "sealing.py"):
                 seen.add(node.lineno)
-                yield "%s: TIMEFRAMES[...] * 1000 di %s(); pakai bars['end'] atau sealing (duration)" % (where(node.lineno),
-                                                                                                      function)
-            holds = locked or (rel, function) in CALLER_HOLDS_THE_LOCK
+                used[function] = used.get(function, 0) + 1
+                if used[function] > NOMINAL_OK.get((rel, function), (0,))[0]:
+                    yield "%s: durasi nominal TIMEFRAMES di %s(); pakai bars['end'] atau sealing (duration)" % (
+                        where(node.lineno), function)
+            holds = locked or CALLER_HOLDS_THE_LOCK.get(function) == rel
             if isinstance(node, ast.Constant) and isinstance(node.value, str) and SEAL_INSERT.search(node.value) \
                     and not holds:
                 yield "%s: INSERT seal di luar seal_lock, di %s() (lock)" % (where(node.lineno), function)
             if not isinstance(node, ast.Call):
                 continue
-            called = dotted(node.func)
-            if called.split(".")[-1] == "write_partition" and not holds:
+            called = dotted(node.func).split(".")
+            if called[-1] == "write_partition" and not holds:
                 yield "%s: write_partition di luar seal_lock, di %s() (lock)" % (where(node.lineno), function)
-            for (file, name), expression in CALLER_HOLDS_THE_LOCK.items():
-                if rel == file and called == expression and not holds:
-                    yield "%s: %s() dipanggil tanpa seal_lock, di %s() (lock)" % (where(node.lineno), name, function)
-            if called.endswith(".with_suffix") and node.args and isinstance(node.args[0], ast.Constant) \
-                    and node.args[0].value == ".tmp":
-                yield "%s: .with_suffix('.tmp') dipakai dua penulis; pakai tempfile.mkstemp (tmp)" % where(node.lineno)
+            helper = called[-1] in CALLER_HOLDS_THE_LOCK and len(called) > 1
+            if helper and called[-1] == "freeze":
+                helper = called[-2] == "ledger"
+            if helper and called[-1] == "_seal":
+                helper = rel == "lab/ledger.py"  # Gate has a `_seal` of its own, which only reads
+            if helper and not holds:
+                yield "%s: %s() dipanggil tanpa seal_lock, di %s() (lock)" % (where(node.lineno), called[-1], function)
+            if names_a_fixed_temporary(node):
+                yield "%s: nama .tmp tetap dipakai dua penulis; pakai tempfile.mkstemp (tmp)" % where(node.lineno)
 
 
 def declared_routes(path):
