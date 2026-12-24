@@ -415,11 +415,31 @@ def create_app(data_dir, strategies_dir, indicators_dir, script_timeout: float =
         except ValueError:
             raise HTTPException(400, "Pemetaan kolom bukan JSON yang valid.")
         bars, report = importer.read(file.file, parsed, timezone)
-        return store.add_dataset(symbol, bars, report)
+        return shown_dataset(store.add_dataset(symbol, bars, report))
+
+    def shown_dataset(info):
+        """The import report gives a bad tick with its prices: none from a sealed period, and none judged beside one
+        (the detector looks ten bars to either side). A list that was cut off cannot be counted, so no count."""
+        symbol = info["symbol"]
+        if not store.seals(symbol) or not gate.sealed(symbol, info["start"], info["end"] + 59_999):
+            return info
+        report = dict(info["report"], anomalies_sealed=True)
+        ticks = [a for a in report["anomalies"] if a["kind"] == "bad_tick"]
+        complete = report.get("bad_ticks", len(ticks)) == len(ticks)
+        times = store.base(info["id"])["time"] if ticks and complete else None
+        kept = []
+        for tick in ticks if complete else []:
+            at = int(np.searchsorted(times, tick["time"]))
+            if not gate.sealed(symbol, int(times[max(at - 10, 0)]), int(times[min(at + 10, len(times) - 1)]) + 59_999):
+                kept.append(tick)
+        report["anomalies"] = [a for a in report["anomalies"] if a["kind"] != "bad_tick"] + kept
+        if "bad_ticks" in report:
+            report["bad_ticks"] = len(kept) if complete else None
+        return dict(info, report=report)
 
     @app.get("/api/datasets")
     def datasets():
-        return store.datasets()
+        return [shown_dataset(info) for info in store.datasets()]
 
     @app.delete("/api/datasets/{dataset_id}")
     def delete_dataset(dataset_id: str):

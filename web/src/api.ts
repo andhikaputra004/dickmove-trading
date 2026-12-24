@@ -12,7 +12,8 @@ export interface Report {
     minor: { count: number; minutes: number }
   }
   anomalies?: { kind: 'bad_tick' | 'offset'; message: string; time?: number }[]
-  bad_ticks?: number
+  bad_ticks?: number | null  // null: the list was cut off and a seal hides part of it
+  anomalies_sealed?: boolean
 }
 export interface Dataset { id: string; symbol: string; rows: number; base_seconds: number; start: number; end: number; report: Report }
 export interface Mapping { delimiter: string; has_header: boolean; datetime_format: string | null; columns: Record<string, number | number[] | null> }
